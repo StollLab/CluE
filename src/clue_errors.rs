@@ -8,6 +8,8 @@ use std::fmt;
 pub enum CluEError{
   AllSignalsNotSameLength(String),
   AllVectorsNotSameLength(String),
+  AnalyticCCEPairNotSpinHalf(String,usize,usize,usize,usize),
+  AnalyticCCEPairZeemanMismatch(String,usize,usize,f64),
   BondsAreNotDefined(String),
   BothStevensAndIST,
   CannotAddPointToGrid(usize,usize),
@@ -220,7 +222,7 @@ pub enum CluEError{
   UnrecognizedUnit(String,String,String),
   VectorSpecifierDoesNotSpecifyUniqueVector(String),
   WrongBatchSignalLength(String,usize,usize),
-  WrongClusterSizeForAnalyticCCE(usize),
+  WrongClusterSizeForAnalyticCCE(String,usize),
   WrongDelayDimension(usize),
   WrongNumberOfBatchSignals(String,usize,usize),
   WrongNumberOfAxes(usize,usize),
@@ -241,6 +243,24 @@ impl fmt::Display for CluEError{
       CluEError::AllVectorsNotSameLength(filename) => write!(f,
           "cannot write \"{}\": all data columns must have the same length",
           filename),
+
+      CluEError::AnalyticCCEPairNotSpinHalf(method, idx0, idx1, mult0, mult1)
+        => write!(f,
+          "cluster_expansion.method = \"{}\" treats pairs of spin-1/2 bath \
+spins only, but spins {} and {} (indices among the active spins, with 0 for \
+the detected spin) have multiplicities {} and {}; use \
+cluster_expansion.method = \"cce\" or \"gcce\", or exclude these spins",
+          method, idx0, idx1, mult0, mult1),
+
+      CluEError::AnalyticCCEPairZeemanMismatch(method, idx0, idx1, delta_z)
+        => write!(f,
+          "cluster_expansion.method = \"{}\" treats pairs of spins with \
+equal nuclear Zeeman frequencies only, but the Zeeman vectors of spins {} \
+and {} (indices among the active spins, with 0 for the detected spin) \
+differ by {} Hz (different isotopes or chemical shifts); use \
+cluster_expansion.method = \"cce\" or \"gcce\", or keep the default \
+cluster_expansion.clustering.pair_cutoffs.delta_zeeman",
+          method, idx0, idx1, delta_z),
 
       CluEError:: BondsAreNotDefined(label) => write!(f,
           "{} needs bonds, but the particle has none; bonds are read \
@@ -1031,8 +1051,15 @@ sequence numbers", chain_id, filename, max),
         => write!(f,
           "vector specifier does not specify a unique vector: {}",specifier),
 
-      CluEError::WrongClusterSizeForAnalyticCCE(given_size) => write!(f,
-          "analytic 2-CCE cannot work with clusters of size {}",given_size),
+      CluEError::WrongClusterSizeForAnalyticCCE(method, given_size) 
+        => write!(f,
+          "cluster_expansion.method = \"{}\" treats clusters of one or two \
+spins only, but got a cluster of {} spins; with \
+cluster_expansion.max_cluster_size <= 2 and \
+cluster_expansion.clustering.partitioning = \"singles\", such a cluster \
+comes from a cluster_expansion.clustering.partition_table block with \
+several spins or from a cluster_expansion.clustering.file",
+          method, given_size),
 
       CluEError::WrongDelayDimension(d_given) => write!(f,
           "delay{} was provided, but only 1 and 2 are available",d_given),
@@ -1108,6 +1135,25 @@ position among the active bath particles"),
        "for \"a.csv\", signals must all have the same length"),
       (CluEError::CannotFindParticleForRefIndex(7),
        "no active bath particle matches reference index \"7\""),
+      (CluEError::AnalyticCCEPairNotSpinHalf(s("appa"),1,2,3,3),
+       "cluster_expansion.method = \"appa\" treats pairs of spin-1/2 bath \
+spins only, but spins 1 and 2 (indices among the active spins, with 0 for \
+the detected spin) have multiplicities 3 and 3; use \
+cluster_expansion.method = \"cce\" or \"gcce\", or exclude these spins"),
+      (CluEError::AnalyticCCEPairZeemanMismatch(s("lce"),1,2,0.5),
+       "cluster_expansion.method = \"lce\" treats pairs of spins with equal \
+nuclear Zeeman frequencies only, but the Zeeman vectors of spins 1 and 2 \
+(indices among the active spins, with 0 for the detected spin) differ by \
+0.5 Hz (different isotopes or chemical shifts); use \
+cluster_expansion.method = \"cce\" or \"gcce\", or keep the default \
+cluster_expansion.clustering.pair_cutoffs.delta_zeeman"),
+      (CluEError::WrongClusterSizeForAnalyticCCE(s("appa"),3),
+       "cluster_expansion.method = \"appa\" treats clusters of one or two \
+spins only, but got a cluster of 3 spins; with \
+cluster_expansion.max_cluster_size <= 2 and \
+cluster_expansion.clustering.partitioning = \"singles\", such a cluster \
+comes from a cluster_expansion.clustering.partition_table block with \
+several spins or from a cluster_expansion.clustering.file"),
       (CluEError::PulseSequenceNotSupported(s("lce"),s("hahn")),
        "cluster method \"lce\" only supports pulse_sequence.sequence = \
 \"hahn\""),

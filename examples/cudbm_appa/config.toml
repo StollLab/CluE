@@ -1,0 +1,40 @@
+[output]  
+  directory = "CluE-Sim_Cudbm"
+
+[conditions]
+  magnetic_field = 1.2
+
+[pulse_sequence]
+  sequence = "hahn"
+  number_timepoints = [101]
+  tau_increments = [1e-1]
+
+[structure]
+  file = "cudbm.pdb"
+  radius = 37
+  replicate_unit_cell = true
+
+[detected_spin]
+  position = [9.484e-10, 2.99e-10 , 7.473e-10]
+
+[cluster_expansion]
+  method = "appa"
+  max_cluster_size = 2
+
+[cluster_expansion.clustering.pair_cutoffs]
+  hahn_mod_depth = 2e-9
+  hahn_taylor_4 = 4e-15
+  
+[orientations]
+  grid = "circle"
+  vector = [-0.61011963, -0.48524742,  0.61579735]
+  number = 6
+
+[[groups]]
+  name = "non-hydrogen"
+  forbid.elements = "H"
+  drop_probability = 1.0
+
+
+
+

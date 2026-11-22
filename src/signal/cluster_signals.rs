@@ -302,7 +302,7 @@ mod tests{
 
   use crate::cluster::adjacency::AdjacencyList;
   use crate::find_clusters;
-  use crate::physical_constants::ONE;
+  use crate::physical_constants::{ONE,PI};
   use crate::quantum::tensors::*;
   use crate::cluster_methods::appa;
   use crate::structure::particle::Particle;
@@ -384,6 +384,198 @@ mod tests{
       let v0 = ref_signal.data[ii];
       assert!((v-v0*v0).norm() < 1e-12);
       assert!((order_n_signals[0].data[ii]-ONE).norm() < 1e-12);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // APPA and LCE give signals for the empty cluster, single spins (both
+  // one), and pairs; the product of the auxiliary signals is the product of
+  // the pair signals. Pairs without a coupling tensor give one.
+  #[test]
+  fn test_calculate_cluster_signals_pair_methods(){
+    let z0 = 33.0e9;
+    let z1 = 80.0e6;
+    let a1 = 10.0e6;
+    let a2 = -10.0e6;
+    let b = 10.0e3;
+    let tensors = build_restricted_three_spin_tensors(z0, z1, a1, a2, b);
+
+    let mut config = Config::new();
+    config.set_defaults().unwrap();
+    let det_h = (Array1::<f64>::zeros(1) ,CxMat::eye(1));
+    let spin_ops = ClusterSpinOperators::new(det_h,&[2],3, &config).unwrap();
+
+    let mut adjacency_list = AdjacencyList::with_capacity(5);
+    for (m,n) in [(1,2), (1,3), (1,4), (2,3), (2,4), (3,4)]{
+      adjacency_list.connect(m,n);
+    }
+
+    let structure = Structure::new(Vec::<Particle>::with_capacity(4), 
+        AdjacencyList::with_capacity(4), vec![Vector3D::zeros()]);
+
+    for method in [ClusterMethod::APPA, ClusterMethod::LCE]{
+      let mut config = Config::new();
+      config.cluster_method = Some(method.clone());
+      config.number_timepoints = vec![21];
+      let freq = appa::appa_hahn_frequency(a1 - a2,b);
+      config.tau_increments = vec![0.05/freq];
+      config.pulse_sequence = Some(PulseSequence::CarrPurcell(1));
+      config.set_defaults().unwrap();
+      config.set_tau_axis().unwrap();
+      config.ensemble_cce = Some(true);
+      config.temperature = None;
+
+      let mut rng = ChaCha20Rng::seed_from_u64(5);
+      let states = SpinStates::generate(&mut rng, &tensors,&config).unwrap();
+
+      // Pairs (1,2) and (3,4) are coupled; the other pairs have no
+      // dipole-dipole tensor.
+      let mut cluster_set = find_clusters(&adjacency_list, 2).unwrap();
+      let order_n_signals = calculate_cluster_signals(&mut cluster_set, 
+          &states, &spin_ops, &tensors, &config, &None, &structure).unwrap();
+      assert_eq!(order_n_signals.len(), 3);
+
+      let ref_signal = evaluate_cluster(&[1,2], &states, &spin_ops, &tensors,
+          &config, &method).unwrap().unwrap();
+      assert_eq!(ref_signal.len(), 21);
+      // The pair signal is modulated (depth ≈ (2b/ΔA)^2 = 1e-6), so the
+      // test is not trivial.
+      let max_dev = ref_signal.data.iter().map(|v| (v - ONE).norm())
+        .fold(0.0, f64::max);
+      assert!(max_dev > 1e-7, "{:?}: {}", method, max_dev);
+
+      for (ii,v0) in ref_signal.data.iter().enumerate(){
+        assert!((order_n_signals[0].data[ii]-ONE).norm() < 1e-12);
+        assert!((order_n_signals[1].data[ii]-ONE).norm() < 1e-12);
+        assert!((order_n_signals[2].data[ii]-v0*v0).norm() < 1e-12);
+      }
+
+      // Clusters of three spins are not supported.
+      let mut cluster_set = find_clusters(&adjacency_list, 3).unwrap();
+      match calculate_cluster_signals(&mut cluster_set, &states, &spin_ops,
+          &tensors, &config, &None, &structure)
+      {
+        Err(CluEError::WrongClusterSizeForAnalyticCCE(name, 3)) 
+          => assert_eq!(name, format!("{:?}", method).to_lowercase()),
+        other => panic!("{:?}: expected a size-3 error, got {:?}", method,
+            other.map(|signals| signals.len())),
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // The LCE exponent is evaluated in a form that is continuous at ΔA = 0:
+  // it agrees with the documented formula -(2b/ΔA)^2 sin^4(2π ΔA 2τ/8) 
+  // for ΔA ≠ 0, and gives one (the limit) for ΔA = 0 and for a ΔA so 
+  // small that 1/ΔA overflows. APPA also gives one for ΔA = 0.
+  #[test]
+  fn test_lce_hyperfine_difference_limit(){
+    let z0 = 33.0e9;
+    let z1 = 80.0e6;
+    let a1 = 10.0e6;
+    let a2 = -10.0e6;
+    let b = 1.0e6;
+    let mut config = Config::new();
+    config.number_timepoints = vec![41];
+    config.tau_increments = vec![0.05*8.0/(a1 - a2)];
+    config.pulse_sequence = Some(PulseSequence::CarrPurcell(1));
+    config.set_defaults().unwrap();
+    config.set_tau_axis().unwrap();
+    let tau_axis = config.get_tau_axis_as_ref().unwrap().clone();
+
+    // ΔA ≠ 0: the documented formula, written out here.
+    let tensors = build_restricted_three_spin_tensors(z0, z1, a1, a2, b);
+    let signal = lce(&[1,2], &tensors, &config).unwrap().unwrap();
+    assert_eq!(signal.len(), tau_axis.len());
+    let delta_hf = a1 - a2;
+    let k = (2.0*b/delta_hf).powi(2);
+    let omega = 2.0*PI*delta_hf/8.0;
+    let mut max_dev = 0.0f64;
+    for (v, t) in signal.data.iter().zip(tau_axis.iter()){
+      let expected = (-k*(omega*2.0*t).sin().powi(4)).exp();
+      assert!((v - Complex64::new(expected, 0.0)).norm() < 1e-14,
+          "{}: {} vs {}", t, v, expected);
+      max_dev = max_dev.max(1.0 - expected);
+    }
+    // k = 0.01, so the comparison is not trivial.
+    assert!(max_dev > 5e-3, "{}", max_dev);
+
+    // ΔA = 0, and ΔA = 1e-310 Hz (1/ΔA = ∞): the limit, one.
+    for (a, a_other) in [(a1, a1), (1e-310, 0.0)]{
+      let tensors = build_restricted_three_spin_tensors(z0, z1, a, a_other, 
+          b);
+      let signal = lce(&[1,2], &tensors, &config).unwrap().unwrap();
+      assert_eq!(signal.len(), tau_axis.len());
+      for v in signal.data.iter(){
+        assert!((v-ONE).norm() < 1e-12, "{}, {}: {}", a, a_other, v);
+      }
+    }
+
+    // ΔA → 0: continuous approach to one. At ΔA = 1 Hz (with b = 1 MHz,
+    // 2τ ≤ 2 μs) the exponent is ≈ (2b·c·2τ)^2·(c·ΔA·2τ)^2 ≤ 1e-11.
+    let tensors = build_restricted_three_spin_tensors(z0, z1, a1, a1 - 1.0, 
+        b);
+    let signal = lce(&[1,2], &tensors, &config).unwrap().unwrap();
+    for v in signal.data.iter(){
+      assert!(v.re.is_finite() && (v-ONE).norm() < 1e-10, "{}", v);
+    }
+
+    // For ΔA = 0, the APPA modulation depth is zero.
+    let tensors = build_restricted_three_spin_tensors(z0, z1, a1, a1, b);
+    let signal = appa::appa_hahn(&[1,2], &tensors, &config).unwrap().unwrap();
+    for v in signal.data.iter(){
+      assert!((v-ONE).norm() < 1e-12);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // APPA and LCE reject pairs that are not two spin-1/2 spins, or whose
+  // nuclear Zeeman vectors differ; rounding-level differences are accepted.
+  #[test]
+  fn test_analytic_pair_methods_reject_unsupported_pairs(){
+    let z1 = 80.0e6;
+    let mut config = Config::new();
+    config.number_timepoints = vec![11];
+    config.tau_increments = vec![1e-7];
+    config.pulse_sequence = Some(PulseSequence::CarrPurcell(1));
+    config.set_defaults().unwrap();
+    config.set_tau_axis().unwrap();
+
+    type PairFn = fn(&[usize], &HamiltonianTensors, &Config) 
+      -> Result<Option<Signal>,CluEError>;
+    let methods: [(&str, PairFn); 2] = [("appa", appa::appa), ("lce", lce)];
+    for (name, method) in methods{
+      let mut config = config.clone();
+      config.cluster_method = Some(ClusterMethod::from(name).unwrap());
+
+      let base = build_restricted_three_spin_tensors(33.0e9, z1, 10.0e6, 
+          -10.0e6, 10.0e3);
+      assert!(method(&[1,2], &base, &config).is_ok());
+
+      // A spin-1 bath spin.
+      let mut tensors = base.clone();
+      tensors.spin_multiplicities[2] = 3;
+      assert_eq!(method(&[1,2], &tensors, &config), 
+          Err(CluEError::AnalyticCCEPairNotSpinHalf(name.to_string(), 
+              1, 2, 2, 3)));
+      // Single spins are still one.
+      let signal = method(&[2], &tensors, &config).unwrap().unwrap();
+      assert!(signal.data.iter().all(|v| (v-ONE).norm() < 1e-15));
+
+      // A Zeeman mismatch of 1e-9 relative (0.08 Hz), and one at rounding
+      // level (4e-16 relative), which is accepted.
+      let mut tensors = base.clone();
+      tensors.spin1_tensors.set(2, Vector3D::from([0.0, 0.0, 
+            z1*(1.0 + 1e-9)]));
+      match method(&[1,2], &tensors, &config){
+        Err(CluEError::AnalyticCCEPairZeemanMismatch(n, 1, 2, d)) => {
+          assert_eq!(n, name);
+          assert!((d - z1*1e-9).abs() < 1e-3*z1*1e-9, "{}", d);
+        },
+        other => panic!("{}: expected a Zeeman mismatch, got {:?}", name,
+            other.map(|s| s.map(|s| s.len()))),
+      }
+      let mut tensors = base.clone();
+      tensors.spin1_tensors.set(2, Vector3D::from([0.0, 0.0, 
+            z1*(1.0 + 4e-16)]));
+      assert!(method(&[1,2], &tensors, &config).is_ok());
     }
   }
   //----------------------------------------------------------------------------

@@ -169,7 +169,46 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
-  gCCE: the detected-spin state, the detection operator and the pulses 
+  cluster_expansion.method = "appa" and "lce" now run. Every run stopped
+  with "analytic 2-CCE cannot work with clusters of size 1": the cluster
+  expansion evaluates the empty cluster and the single spins, and
+  appa_hahn and lce_hahn_2spin_2order rejected every cluster that was not
+  a pair. Only the secular hyperfine couplings and the flip-flop coupling
+  of pairs enter these methods, so the signal of the empty cluster and of
+  a single spin is now one, and the signal is the product of the pair
+  signals. A pair without a coupling tensor now also gives a signal of
+  one; it gave an empty signal, which would have stopped the run.
+  The input check (Config::check_completeness, also used by --check) now
+  reports "appa" and "lce" with cluster_expansion.max_cluster_size > 2,
+  or with a cluster_expansion.clustering.partitioning other than
+  "singles", since their clusters must be single spins and spin pairs.
+  The input check also reports "appa" and "lce" with
+  detected_spin.multiplicity > 2, since their pair formulas are those of
+  an S = 1/2 detected spin, and with conditions.temperature, since they
+  give the infinite-temperature bath. A run with "appa" or "lce" and
+  cluster_expansion.ensemble not true (the default is false) prints a
+  warning and continues: the result is the ensemble average, and the
+  sampled bath states are not used.
+  "appa" and "lce" now stop with the new errors 
+  AnalyticCCEPairNotSpinHalf for a pair with a bath spin that is not
+  spin-1/2 (e.g. 2H, 14N, 63Cu), and AnalyticCCEPairZeemanMismatch for a
+  pair whose nuclear Zeeman vectors differ by more than 1e-12 relative 
+  (different isotopes or chemical shifts; such pairs are not neighbors 
+  with the default cluster_expansion.clustering.pair_cutoffs.delta_zeeman,
+  but can come from a looser cutoff or a cluster file). Their pair 
+  formulas contain no Zeeman mismatch and hold for spin-1/2 pairs only.
+  The error for a cluster of more than two spins 
+  (WrongClusterSizeForAnalyticCCE) now names the method and the
+  partition table or cluster file that can cause it.
+  "lce": a pair whose secular hyperfine couplings are equal (ΔA = 0) gave
+  a NaN signal (k = (2b/ΔA)^2 = ∞ times sin^4 = 0). The exponent
+  -(2b/ΔA)^2 sin^4(2π ΔA 2τ/8) is now evaluated as
+  -(2b·c·2τ·sinc(x))^2 sin^2(x), x = c·ΔA·2τ, c = 2π/8, which is the same
+  for ΔA ≠ 0 (results change at rounding level) and gives the limit, a
+  signal of one, as ΔA → 0. The second-order LCE still assumes 
+  |b| ≪ |ΔA|; pairs with 0 < |ΔA| ≲ |b| are not reported.
+
+  gCCE: the detected-spin state, the detection operator and the pulses
   now follow the orientation (report.md N05; plan_populations.md, Stage 2).
   They were built once, from the detected-spin Hamiltonian H_S (Zeeman and
   zero-field terms) of the unrotated tensors, and used for every

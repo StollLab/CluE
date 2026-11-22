@@ -6,6 +6,7 @@ use crate::config::{
   ClusterMethod, ClusterSource, Config,
   DetectedPopulation, DetectionOp, PartitionTableConfig,
 };
+use crate::cluster::partition::PartitioningMethod;
 use crate::config::toml_keys::*;
 use crate::isotopes::Isotope;
 
@@ -781,6 +782,48 @@ impl Config{
       problems.push(CluEError::MeanFieldECCENotImplemented.to_string());
     }
 
+    // APPA and LCE (`appa_hahn()`, `lce_hahn_2spin_2order()`) give
+    // signals for the empty cluster, single spins and spin pairs only, so
+    // the clusters must have at most two units, and each unit must be one
+    // spin. (Blocks of a partition table, and clusters of a cluster file,
+    // can still hold several spins; that is found only by a run, as are
+    // pairs that are not spin-1/2 or have different Zeeman frequencies,
+    // `check_analytic_cce_pair()`.)
+    // Their pair formulas are those of an S = 1/2 detected spin 
+    // (m_S = ±1/2) and of the infinite-temperature bath state, so
+    // detected_spin.multiplicity must be 2 and conditions.temperature must
+    // not be set. (cluster_expansion.ensemble = false is only reported by
+    // `Config::warnings()`.)
+    let pair_method = self.analytic_pair_method();
+    if let Some(method) = pair_method{
+      if let Some(m) = self.detected_spin_multiplicity{
+        // Multiplicities below 2 are reported below for every method.
+        if m > 2{
+          problems.push(format!("cluster_expansion.method = \"{}\" \
+requires detected_spin.multiplicity = 2 (S = 1/2), but it is {}", method, m));
+        }
+      }
+      if let Some(temperature) = self.temperature{
+        problems.push(format!("cluster_expansion.method = \"{}\" uses the \
+infinite-temperature bath state and cannot use conditions.temperature \
+(= {} K); remove it, or use cluster_expansion.method = \"cce\"", 
+              method, temperature));
+      }
+      if let Some(size) = self.max_cluster_size{
+        if size > 2{
+          problems.push(format!("cluster_expansion.max_cluster_size = {} \
+is not supported by cluster_expansion.method = \"{}\", which treats \
+clusters of at most 2 spins", size, method));
+        }
+      }
+      match self.partitioning{
+        None | Some(PartitioningMethod::Particles) => (),
+        Some(_) => problems.push(format!("cluster_expansion.method = \"{}\" \
+requires cluster_expansion.clustering.partitioning = \"{}\", since its \
+clusters must be single spins and spin pairs", method, KEY_PARTITION_PARTICLE)),
+      }
+    }
+
     // The detected spin needs at least two levels to have a coherence
     // that a pulse sequence can create and detect.
     // A multiplicity of 1 also follows from a spin-0 detected_spin.identity.
@@ -907,6 +950,36 @@ one structure", key, number_structure_files);
     }else{
       Err(CluEError::IncompleteConfig(problems))
     }
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the name of the cluster method if it is one of
+  /// the analytic pair methods, "appa" or "lce", and `None` otherwise.
+  fn analytic_pair_method(&self) -> Option<&'static str>{
+    match self.cluster_method{
+      Some(ClusterMethod::APPA) => Some("appa"),
+      Some(ClusterMethod::LCE) => Some("lce"),
+      _ => None,
+    }
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns warnings about settings that a run accepts but
+  /// that may not give what the user expects. `clue_oxide::run` prints
+  /// them; they do not stop the run.
+  pub fn warnings(&self) -> Vec::<String>{
+    let mut warnings = Vec::<String>::new();
+
+    // APPA and LCE give the ensemble average over the infinite-temperature 
+    // bath state; they do not use the sampled bath states of 
+    // cluster_expansion.ensemble = false.
+    if let Some(method) = self.analytic_pair_method(){
+      if self.ensemble_cce != Some(true){
+        warnings.push(format!("cluster_expansion.method = \"{}\" gives \
+the ensemble average over the infinite-temperature bath state; \
+cluster_expansion.ensemble is not true, but the sampled bath states are not \
+used", method));
+      }
+    }
+    warnings
   }
   //----------------------------------------------------------------------------
 }
@@ -1555,6 +1628,101 @@ cluster_expansion.method = \"gcce\" with cluster_expansion.ensemble = false"
   }
   //----------------------------------------------------------------------------
   #[test]
+  fn test_pair_methods_need_pairs_of_single_spins(){
+    let mut config = Config::from_toml_file(
+        "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
+    // APPA and LCE reject a temperature
+    // (test_pair_methods_spin_half_and_infinite_temperature); the 1omp 
+    // input sets one.
+    config.temperature = None;
+
+    for (method, name) in [(ClusterMethod::APPA, "appa"),
+        (ClusterMethod::LCE, "lce")]
+    {
+      config.cluster_method = Some(method);
+      config.partitioning = Some(PartitioningMethod::Particles);
+      for size in [1,2]{
+        config.max_cluster_size = Some(size);
+        assert_eq!(problems_of(&config), Vec::<String>::new(), "{}", size);
+      }
+
+      config.max_cluster_size = Some(3);
+      assert_eq!(problems_of(&config), vec![format!(
+            "cluster_expansion.max_cluster_size = 3 is not supported by \
+cluster_expansion.method = \"{}\", which treats clusters of at most 2 spins",
+            name)]);
+
+      config.max_cluster_size = Some(2);
+      for partitioning in [PartitioningMethod::ExchangeGroupsAndParticles,
+          PartitioningMethod::KMeans(2), 
+          PartitioningMethod::RestrictedKMeans(2)]
+      {
+        config.partitioning = Some(partitioning);
+        assert_eq!(problems_of(&config), vec![format!(
+              "cluster_expansion.method = \"{}\" requires \
+cluster_expansion.clustering.partitioning = \"singles\", since its clusters \
+must be single spins and spin pairs", name)]);
+      }
+    }
+
+    // CCE and gCCE handle clusters of any size.
+    config.cluster_method = Some(ClusterMethod::CCE);
+    config.max_cluster_size = Some(3);
+    assert_eq!(problems_of(&config), Vec::<String>::new());
+  }
+  //----------------------------------------------------------------------------
+  // APPA and LCE need an S = 1/2 detected spin and the infinite-temperature
+  // bath; cluster_expansion.ensemble = false only gives a warning.
+  #[test]
+  fn test_pair_methods_spin_half_and_infinite_temperature(){
+    let mut config = Config::from_toml_file(
+        "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
+    config.partitioning = Some(PartitioningMethod::Particles);
+    assert_eq!(config.detected_spin_multiplicity, Some(2));
+    assert_eq!(config.temperature, Some(50.0));
+    assert_eq!(config.ensemble_cce, Some(true));
+
+    // CCE uses the temperature.
+    assert_eq!(problems_of(&config), Vec::<String>::new());
+    assert_eq!(config.warnings(), Vec::<String>::new());
+
+    for name in ["appa", "lce"]{
+      config.cluster_method = Some(ClusterMethod::from(name).unwrap());
+      config.temperature = Some(50.0);
+      config.detected_spin_multiplicity = Some(2);
+      config.ensemble_cce = Some(true);
+      assert_eq!(problems_of(&config), vec![format!(
+            "cluster_expansion.method = \"{}\" uses the \
+infinite-temperature bath state and cannot use conditions.temperature \
+(= 50 K); remove it, or use cluster_expansion.method = \"cce\"", name)]);
+
+      config.temperature = None;
+      assert_eq!(problems_of(&config), Vec::<String>::new());
+      assert_eq!(config.warnings(), Vec::<String>::new());
+
+      for m in [3,4]{
+        config.detected_spin_multiplicity = Some(m);
+        config.detected_spin_transition = Some([0,1]);
+        assert_eq!(problems_of(&config), vec![format!(
+              "cluster_expansion.method = \"{}\" requires \
+detected_spin.multiplicity = 2 (S = 1/2), but it is {}", name, m)]);
+      }
+      config.detected_spin_multiplicity = Some(2);
+      config.detected_spin_transition = None;
+
+      for ensemble in [None, Some(false)]{
+        config.ensemble_cce = ensemble;
+        assert_eq!(problems_of(&config), Vec::<String>::new());
+        assert_eq!(config.warnings(), vec![format!(
+              "cluster_expansion.method = \"{}\" gives the ensemble \
+average over the infinite-temperature bath state; \
+cluster_expansion.ensemble is not true, but the sampled bath states are not \
+used", name)]);
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
   fn test_detected_spin_levels(){
     let cce_str = std::fs::read_to_string(
         "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
@@ -1578,10 +1746,20 @@ detected_spin.multiplicity = 3".to_string()]);
         "detected_spin.transition is required for \
 detected_spin.multiplicity = 3".to_string()]);
 
-    // APPA and LCE do not use the transition.
-    for method in [ClusterMethod::APPA, ClusterMethod::LCE]{
+    // APPA and LCE do not use the transition, but they need an S = 1/2 
+    // detected spin. They also need clusters of single spins and no 
+    // temperature (test_pair_methods_need_pairs_of_single_spins, 
+    // test_pair_methods_spin_half_and_infinite_temperature), while the 1omp
+    // input uses exchange groups and a temperature.
+    config.partitioning = Some(PartitioningMethod::Particles);
+    let temperature = config.temperature.take();
+    for (method, name) in [(ClusterMethod::APPA, "appa"), 
+        (ClusterMethod::LCE, "lce")]
+    {
       config.cluster_method = Some(method);
-      assert_eq!(problems_of(&config), Vec::<String>::new());
+      assert_eq!(problems_of(&config), vec![format!(
+            "cluster_expansion.method = \"{}\" requires \
+detected_spin.multiplicity = 2 (S = 1/2), but it is 3", name)]);
     }
 
     // A transition between two different levels 0..=2.
@@ -1598,7 +1776,8 @@ levels from 0 to 2", levels[0], levels[1])], "{:?}", levels);
     }
 
     // A detected spin with one level has no coherence, for every method;
-    // the transition is then not checked.
+    // the transition is then not checked. (The temperature is still unset
+    // for APPA and LCE.)
     for method in [ClusterMethod::CCE, ClusterMethod::GCCE, 
         ClusterMethod::APPA, ClusterMethod::LCE]
     {
@@ -1608,6 +1787,7 @@ levels from 0 to 2", levels[0], levels[1])], "{:?}", levels);
           "detected_spin.multiplicity must be at least 2, but is 1"
             .to_string()]);
     }
+    config.temperature = temperature;
 
     // A spin-0 identity gives multiplicity 1 by default.
     let spin_0 = cce_str.replace("[detected_spin]",

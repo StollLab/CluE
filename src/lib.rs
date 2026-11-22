@@ -121,7 +121,13 @@ the saved instances.", dir);
     },
   }
 
-  let order_n_signals 
+  // Settings that the run accepts but that may not give what the user
+  // expects (`Config::warnings()`).
+  for warning in config.warnings(){
+    clue_println!("Warning: {}.", warning);
+  }
+
+  let order_n_signals
     = calculate_signal::calculate_signals(&config, &mut output, &tau_axes)?;
 
   let max_size = order_n_signals.len();
