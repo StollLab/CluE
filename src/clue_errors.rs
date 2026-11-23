@@ -53,6 +53,8 @@ pub enum CluEError{
   CannotWriteFile(String,String),
   CentroidGroupHasDistanceSelection(String),
   CentroidOfNoParticles,
+  CifSyntax(String,usize,String),
+  CifVersion2NotSupported(String),
   ClusterFileContainsNoHeader(String),
   ClusterHasNoSignal(String),
   ClusterLineFormatError(String),
@@ -392,6 +394,14 @@ followed by a column for the weights", filename,reason),
 
       CluEError::CannotReadFile(file,reason) => write!(f,
           "cannot read \"{}\": {}", file, reason),
+
+      CluEError::CifSyntax(file,line_number,reason) => write!(f,
+          "cannot read line {} of the CIF file \"{}\": {}",
+          line_number, file, reason),
+
+      CluEError::CifVersion2NotSupported(file) => write!(f,
+          "\"{}\" is a CIF 2.0 file (its first line is #\\#CIF_2.0), but \
+this version of CluE reads CIF 1.1 files only", file),
 
       CluEError::ClusterFileContainsNoHeader(file) => write!(f,
           "cluster file \"{}\" does not contain the correct header: \
@@ -1242,6 +1252,12 @@ atoms; require = {} selects all atoms (of the cells set by cells)"),
        "expected 3 unit cell edges, but got 2"),
       (CluEError::CannotParseLineInFile(s("a.pdb"),5,s("CONECT x")),
        "cannot parse line 5 of \"a.pdb\": \"CONECT x\""),
+      (CluEError::CifSyntax(s("a.cif"),7,s("loop_ has no data names")),
+       "cannot read line 7 of the CIF file \"a.cif\": loop_ has no data \
+names"),
+      (CluEError::CifVersion2NotSupported(s("a.cif")),
+       "\"a.cif\" is a CIF 2.0 file (its first line is #\\#CIF_2.0), but \
+this version of CluE reads CIF 1.1 files only"),
       (CluEError::NoRngSeed, "run.rng_seed is not set"),
       (CluEError::CannotParseManifest(s("out/clue_manifest.toml"),
           s("missing field `rng_seed`")),

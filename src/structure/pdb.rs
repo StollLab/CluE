@@ -2,7 +2,8 @@ use crate::{clue_print,clue_println};
 use crate::clue_errors::CluEError;
 use crate::cluster::adjacency::AdjacencyList;
 use crate::elements::Element;
-use crate::physical_constants::{ANGSTROM,PI};
+use crate::physical_constants::ANGSTROM;
+use crate::structure::cell::cell_edges_from_parameters;
 use crate::isotopes::Isotope;
 use crate::structure::{Structure, particle::Particle};
 use crate::space_3d::Vector3D;
@@ -32,17 +33,7 @@ pub fn parse_pdb(filename: &str,target_model: usize)
    let ParticleMap{ particles: bath_particles, map : serial_to_index,
      hydrogen_symbol_counts} = particle_map;
 
-   // D and T are read as hydrogen.
-   for (n, symbol, isotope, name) in [
-       (hydrogen_symbol_counts[0], "D", "2H", "deuterium"),
-       (hydrogen_symbol_counts[1], "T", "3H", "tritium")]
-   {
-     if n > 0{
-       clue_println!("{} atoms with element symbol \"{}\" were read as hydrogen, \
-starting as 1H; to make them {}, put them in a group with {}.abundance = 1.0.",
-           n, symbol, name, isotope);
-     }
-   }
+   report_hydrogen_symbols(hydrogen_symbol_counts);
 
    let connections = parse_connections(filename,serial_to_index)?;
 
@@ -55,6 +46,23 @@ starting as 1H; to make them {}, put them in a group with {}.abundance = 1.0.",
    structure.space_group = space_group;
 
    Ok(structure)
+}
+//------------------------------------------------------------------------------
+/// This function prints how many atoms with the element symbols D and T, 
+/// counted in `hydrogen_symbol_counts` in that order, were read as hydrogen.
+/// D and T are read as hydrogen, starting as 1H, so that the isotope is set
+/// by the groups of the config.
+pub(crate) fn report_hydrogen_symbols(hydrogen_symbol_counts: [usize;2]){
+   for (n, symbol, isotope, name) in [
+       (hydrogen_symbol_counts[0], "D", "2H", "deuterium"),
+       (hydrogen_symbol_counts[1], "T", "3H", "tritium")]
+   {
+     if n > 0{
+       clue_println!("{} atoms with element symbol \"{}\" were read as hydrogen, \
+starting as 1H; to make them {}, put them in a group with {}.abundance = 1.0.",
+           n, symbol, name, isotope);
+     }
+   }
 }
 //------------------------------------------------------------------------------
 // This function tries to parse the crystallographic data, and returns 
@@ -475,7 +483,7 @@ fn parse_crystal_line(line: &str)
       _ => Err(CluEError::CannotParseLine(line.to_string())),
     }
   };
-  if let (Ok(a),Ok(b),Ok(c),Ok(mut alpha),Ok(mut beta),Ok(mut gamma)) = (
+  if let (Ok(a),Ok(b),Ok(c),Ok(alpha),Ok(beta),Ok(gamma)) = (
       parse_columns(7,15),
       parse_columns(16,24),
       parse_columns(25,33),
@@ -486,30 +494,7 @@ fn parse_crystal_line(line: &str)
     let space_group = pdb_columns(line, 56, 66)?
       .map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
-    // Placeholder cell for structures without a unit cell.
-    if [a,b,c] == [1.0,1.0,1.0] && [alpha,beta,gamma] == [90.0,90.0,90.0]{
-      return Ok((Vec::<Vector3D>::new(), space_group));
-    }
-
-    alpha *= PI/180.0;
-    beta *= PI/180.0;
-    gamma *= PI/180.0;
-
-    let a = a*ANGSTROM;
-    let b = b*ANGSTROM;
-    let c = c*ANGSTROM;
-
-    let a_vec = Vector3D::from([a, 0.0, 0.0]);
-    let b_vec = Vector3D::from([b*f64::cos(gamma), b*f64::sin(gamma), 0.0]);
-    let cx = c * f64::cos(beta);
-    let cy = c*(f64::cos(alpha) - f64::cos(beta)*f64::cos(gamma))/f64::sin(gamma);
-    let cz = f64::sqrt( c*c -cx*cx - cy*cy);
-    let c_vec = Vector3D::from([cx, cy, cz]);
-  
-    let cell_edges = vec![a_vec,b_vec,c_vec];
-    if crate::structure::reciprocal_vectors(&cell_edges).is_none(){
-      return Ok((Vec::<Vector3D>::new(), space_group));
-    }
+    let cell_edges = cell_edges_from_parameters(a, b, c, alpha, beta, gamma);
 
     return Ok((cell_edges, space_group));
   }
@@ -626,7 +611,7 @@ fn pdb_columns(line: &str, first: usize, last: usize)
 // This function writes an element symbol with an upper case first letter and
 // lower case other letters, since PDB files write symbols in upper case,
 // for example "FE" for "Fe".
-fn capitalize_element_symbol(symbol: &str) -> String{
+pub(crate) fn capitalize_element_symbol(symbol: &str) -> String{
   let mut chars = symbol.chars();
   match chars.next(){
     Some(first) => first.to_uppercase().chain(chars.flat_map(|c| 
@@ -663,7 +648,7 @@ fn capitalize_element_symbol(symbol: &str) -> String{
 // is used. In rules 5-7, two letters are read as an element only up to 
 // uranium (Z = 92), so that names such as "OG" or "SG" in a residue are not
 // read as the synthetic elements Og or Sg.
-fn element_symbol_from_atom_name(name: &str, single_atom_residue: bool, 
+pub(crate) fn element_symbol_from_atom_name(name: &str, single_atom_residue: bool, 
     names_follow_layout: bool) -> (Option<String>, Option<String>)
 {
   let chars = name.chars().collect::<Vec::<char>>();
