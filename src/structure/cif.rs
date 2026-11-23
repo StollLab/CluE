@@ -1,4 +1,277 @@
 //! Reading of Crystallographic Information Files (CIF), the format of
 //! PDBx/mmCIF and core (small-molecule) CIF files.
 //! `syntax` reads a CIF file into data blocks of data items and loops.
+//! `core_cif` reads the structure of a core CIF data block, and `mmcif`
+//! that of a PDBx/mmCIF data block.
 pub mod syntax;
+pub mod core_cif;
+pub mod mmcif;
+
+use crate::clue_errors::CluEError;
+use crate::structure::Structure;
+use crate::structure::cif::syntax::{Column, DataBlock, Document, Value,
+  read_cif_text};
+use crate::structure::raw_structure::RawStructure;
+use crate::structure::symmetry::{SymmetryCode, SymmetryOperation};
+
+// Data names that show that a data block has atoms, in core CIF and in
+// mmCIF spellings.
+const ATOM_SITE_TAGS: [&str;6] = ["_atom_site_fract_x", "_atom_site.fract_x",
+  "_atom_site_cartn_x", "_atom_site.cartn_x", "_atom_site_label",
+  "_atom_site.id"];
+// Symmetry operators, their IDs, and the space group, in the spellings of
+// core CIF and mmCIF.
+const OPERATOR: [&str;4] = ["_space_group_symop_operation_xyz",
+  "_space_group_symop.operation_xyz", "_symmetry_equiv_pos_as_xyz",
+  "_symmetry_equiv.pos_as_xyz"];
+const OPERATOR_ID: [&str;4] = ["_space_group_symop_id",
+  "_space_group_symop.id", "_symmetry_equiv_pos_site_id",
+  "_symmetry_equiv.id"];
+pub(crate) const SPACE_GROUP: [&str;4] = ["_space_group_name_H-M_alt",
+  "_space_group.name_H-M_alt", "_symmetry_space_group_name_H-M",
+  "_symmetry.space_group_name_H-M"];
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+/// This function reads the structure of model `model_idx` (0 for the first)
+/// from the CIF file `filename`: a PDBx/mmCIF file if the data block with
+/// atoms has Cartesian coordinates (`_atom_site.Cartn_x`), and a core CIF
+/// file if it has fractional coordinates (`_atom_site_fract_x`).
+/// Symmetry operators are applied with `RawStructure::into_structure()`,
+/// with the site tolerance `site_tolerance` (meters).
+pub fn parse_cif(filename: &str, model_idx: usize, site_tolerance: f64)
+  -> Result<Structure,CluEError>
+{
+  let text = read_cif_text(filename)?;
+  let document = Document::parse(&text, filename)?;
+  let block = atom_block(&document, filename)?;
+  let raw_structure = read_block(block, filename, model_idx)?;
+  raw_structure.into_structure(site_tolerance)
+}
+//------------------------------------------------------------------------------
+// This function reads the structure of the data block `block` into a
+// `RawStructure`, as described in `parse_cif()`.
+// mmCIF is tested first, since an mmCIF block may also have fractional
+// coordinates.
+fn read_block(block: &DataBlock, filename: &str, model_idx: usize)
+  -> Result<RawStructure,CluEError>
+{
+  if mmcif::is_mmcif(block){
+    mmcif::read_mmcif(block, filename, model_idx)
+  }else if core_cif::is_core_cif(block){
+    core_cif::read_core_cif(block, filename, model_idx)
+  }else{
+    Err(CluEError::CifMissingItem(filename.to_string(),
+          block.name().to_string(),
+          "_atom_site.Cartn_x or _atom_site_fract_x".to_string()))
+  }
+}
+//------------------------------------------------------------------------------
+/// This function returns the data block of `document` that has atoms
+/// (`_atom_site` items).
+/// It errs if no data block or several data blocks have atoms;
+/// `filename` is used in the messages.
+pub fn atom_block<'d,'a>(document: &'d Document<'a>, filename: &str)
+  -> Result<&'d DataBlock<'a>,CluEError>
+{
+  let blocks = document.blocks().iter()
+    .filter(|block| block.find_tag(&ATOM_SITE_TAGS).is_some())
+    .collect::<Vec::<&DataBlock>>();
+  match blocks.len(){
+    0 => Err(CluEError::CifNoAtomBlock(filename.to_string())),
+    1 => Ok(blocks[0]),
+    _ => Err(CluEError::CifMultipleAtomBlocks(filename.to_string(),
+          blocks.iter().map(|block| block.name().to_string()).collect())),
+  }
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// Helpers for the readers of `core_cif` and `mmcif`.
+//------------------------------------------------------------------------------
+// This function reads the symmetry operators and their IDs;
+// IDs are `None` if the file does not give them.
+pub(crate) fn read_operators(block: &DataBlock, filename: &str)
+  -> Result<(Vec::<SymmetryOperation>, Option<Vec::<String>>),CluEError>
+{
+  let Some(operators) = optional_column(block, &OPERATOR, filename)? else{
+    return Ok((Vec::new(), None));
+  };
+  let mut list = Vec::<SymmetryOperation>::with_capacity(
+      operators.column.len());
+  for (row, value) in operators.column.iter().enumerate(){
+    let Some(text) = value.as_str() else{
+      return Err(CluEError::CifSyntax(filename.to_string(),
+            operators.column.line(row).unwrap_or(0),
+            format!("{} has no value", operators.tag)));
+    };
+    list.push(SymmetryOperation::parse(text)?);
+  }
+
+  // IDs are only used if they are in the loop of the operators.
+  let ids = optional_column(block, &OPERATOR_ID, filename)?
+    .filter(|ids| ids.column.len() == operators.column.len()
+        && match (block.loop_of(ids.tag), block.loop_of(operators.tag)){
+          (Some(loop_ids), Some(loop_ops)) => std::ptr::eq(loop_ids, loop_ops),
+          _ => false,
+        })
+    .map(|ids| ids.column.iter()
+        .map(|value| value.as_str().unwrap_or_default().trim().to_string())
+        .collect::<Vec::<String>>());
+
+  Ok((list, ids))
+}
+//------------------------------------------------------------------------------
+// This function reads the symmetry code `text`, whose number n is an
+// operator ID if `operator_ids` is given, and the operator number from 1
+// otherwise.
+pub(crate) fn read_code(text: &str, filename: &str,
+    operators: &[SymmetryOperation], operator_ids: &Option<Vec::<String>>)
+  -> Result<SymmetryCode,CluEError>
+{
+  let mut code = SymmetryCode::parse(text)?;
+  if let Some(ids) = operator_ids{
+    let number = (code.operator + 1).to_string();
+    match ids.iter().position(|id| *id == number){
+      Some(idx) => code.operator = idx,
+      None => return Err(CluEError::SymmetryCodeUnknownOperator(
+            filename.to_string(), text.trim().to_string(), operators.len())),
+    }
+  }
+  Ok(code)
+}
+//------------------------------------------------------------------------------
+// This function returns the code of the identity operator in `operators`
+// without translation; the code of the first operator if there is no
+// identity or no operator.
+pub(crate) fn identity_code(operators: &[SymmetryOperation]) -> SymmetryCode{
+  SymmetryCode{
+    operator: operators.iter().position(|op| op.is_identity()).unwrap_or(0),
+    translation: [0;3],
+  }
+}
+//------------------------------------------------------------------------------
+// `TaggedColumn` is a column with the data name it was found under.
+pub(crate) struct TaggedColumn<'b,'a>{
+  pub(crate) tag: &'static str,
+  pub(crate) column: Column<'b,'a>,
+}
+//------------------------------------------------------------------------------
+impl TaggedColumn<'_,'_>{
+  // This function returns the text of row `row`, or `None` if the value is
+  // `?` or `.` or the row does not exist.
+  pub(crate) fn text(&self, row: usize) -> Option<&str>{
+    self.column.get(row).and_then(|value| value.as_str())
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the line of row `row`, or 0.
+  pub(crate) fn line(&self, row: usize) -> usize{
+    self.column.line(row).unwrap_or(0)
+  }
+  //----------------------------------------------------------------------------
+}
+//------------------------------------------------------------------------------
+// This function returns the column of the first spelling in `aliases`
+// that the block has, or `None`.
+// It errs if a value of the column is a CIF 2.0 list or table, since the
+// items that CluE reads have single values.
+pub(crate) fn optional_column<'b,'a>(block: &'b DataBlock<'a>,
+    aliases: &[&'static str], filename: &str)
+  -> Result<Option<TaggedColumn<'b,'a>>,CluEError>
+{
+  let Some(tag) = block.find_tag(aliases) else{
+    return Ok(None);
+  };
+  let Some(column) = block.column(tag) else{
+    return Ok(None);
+  };
+  if let Some(row) = column.iter().position(|value| value.is_compound()){
+    return Err(CluEError::CifUnexpectedValueType(filename.to_string(),
+          tag.to_string(), column.line(row).unwrap_or(0)));
+  }
+  Ok(Some(TaggedColumn{tag, column}))
+}
+//------------------------------------------------------------------------------
+// This function returns the single value of the data item `tag`, or `None`
+// if the block does not have it or it has several values.
+// It errs if the value is a CIF 2.0 list or table.
+pub(crate) fn single_value<'b,'a>(block: &'b DataBlock<'a>, tag: &str,
+    filename: &str) -> Result<Option<&'b Value<'a>>,CluEError>
+{
+  match block.value(tag){
+    Some(value) if value.is_compound() => Err(
+        CluEError::CifUnexpectedValueType(filename.to_string(), 
+          tag.to_string(), block.column(tag).and_then(|c| c.line(0))
+          .unwrap_or(0))),
+    other => Ok(other),
+  }
+}
+//------------------------------------------------------------------------------
+// This function returns the column of the first spelling in `aliases`
+// that the block has, or errs if it has none.
+pub(crate) fn required_column<'b,'a>(block: &'b DataBlock<'a>,
+    aliases: &[&'static str], filename: &str)
+  -> Result<TaggedColumn<'b,'a>,CluEError>
+{
+  optional_column(block, aliases, filename)?.ok_or_else(|| 
+      CluEError::CifMissingItem(filename.to_string(), 
+        block.name().to_string(), aliases[0].to_string()))
+}
+//------------------------------------------------------------------------------
+// This function errs if a column of `columns` does not have as many values
+// as `first`, since the items of one category must be in one loop.
+pub(crate) fn check_same_loop(first: &TaggedColumn,
+    columns: &[&TaggedColumn], category: &str, filename: &str)
+  -> Result<(),CluEError>
+{
+  let n_rows = first.column.len();
+  for column in columns.iter(){
+    if column.column.len() != n_rows{
+      return Err(CluEError::CifSyntax(filename.to_string(), column.line(0),
+            format!("{} has {} values, but {} has {}; the {} items must be \
+in one loop", column.tag, column.column.len(), first.tag, n_rows, category)));
+    }
+  }
+  Ok(())
+}
+//------------------------------------------------------------------------------
+// This function returns the number in row `row` of `column`, without its
+// standard uncertainty.
+pub(crate) fn column_number(column: &TaggedColumn, row: usize,
+    filename: &str) -> Result<f64,CluEError>
+{
+  let value = column.column.get(row).unwrap_or(&Value::Unknown);
+  value.as_f64().ok_or_else(|| CluEError::CifValueNotANumber(
+        filename.to_string(), column.tag.to_string(), column.line(row),
+        value_text(value)))
+}
+//------------------------------------------------------------------------------
+// This function returns the number of the data item with a spelling in
+// `aliases`, which must have one value.
+pub(crate) fn single_number(block: &DataBlock, aliases: &[&'static str],
+    filename: &str) -> Result<f64,CluEError>
+{
+  let column = required_column(block, aliases, filename)?;
+  if column.column.len() != 1{
+    return Err(CluEError::CifSyntax(filename.to_string(), column.line(0),
+          format!("{} has {} values, but it must have one", column.tag,
+            column.column.len())));
+  }
+  column_number(&column, 0, filename)
+}
+//------------------------------------------------------------------------------
+// This function returns `value` as it is written in the file, without
+// quotes; lists and tables are written in CIF 2.0 form.
+pub(crate) fn value_text(value: &Value) -> String{
+  match value{
+    Value::Text(text, _) => text.to_string(),
+    Value::Unknown => "?".to_string(),
+    Value::Inapplicable => ".".to_string(),
+    Value::List(values) => format!("[{}]", values.iter().map(value_text)
+        .collect::<Vec::<String>>().join(" ")),
+    Value::Table(entries) => format!("{{{}}}", entries.iter()
+        .map(|(key, value)| format!("'{}':{}", key, value_text(value)))
+        .collect::<Vec::<String>>().join(" ")),
+  }
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>

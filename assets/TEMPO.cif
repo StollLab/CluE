@@ -1,0 +1,97 @@
+data_TEMPO
+#
+_cell.length_a 72.5676
+_cell.length_b 72.5676
+_cell.length_c 72.5676
+_cell.angle_alpha 90.00
+_cell.angle_beta 90.00
+_cell.angle_gamma 90.00
+#
+_symmetry.space_group_name_H-M 'P 1'
+#
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.auth_seq_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_atom_id
+_atom_site.pdbx_PDB_model_num
+ATOM 1 C C1 . TEM A 1 1 ? 37.700 36.150 37.340 1.00 0.00 1 TEM ' ' C1 1
+ATOM 2 C C3 . TEM A 1 1 ? 38.190 36.290 38.760 1.00 0.00 1 TEM ' ' C3 1
+ATOM 3 H H6 . TEM A 1 1 ? 38.970 35.510 38.800 1.00 0.00 1 TEM ' ' H6 1
+ATOM 4 H H4 . TEM A 1 1 ? 37.380 36.130 39.500 1.00 0.00 1 TEM ' ' H4 1
+ATOM 5 H H5 . TEM A 1 1 ? 38.800 37.180 39.010 1.00 0.00 1 TEM ' ' H5 1
+ATOM 6 C C2 . TEM A 1 1 ? 37.560 34.690 37.010 1.00 0.00 1 TEM ' ' C2 1
+ATOM 7 H H2 . TEM A 1 1 ? 37.110 34.140 37.860 1.00 0.00 1 TEM ' ' H2 1
+ATOM 8 H H3 . TEM A 1 1 ? 38.560 34.210 37.060 1.00 0.00 1 TEM ' ' H3 1
+ATOM 9 H H1 . TEM A 1 1 ? 37.060 34.520 36.030 1.00 0.00 1 TEM ' ' H1 1
+ATOM 10 C C4 . TEM A 1 1 ? 38.750 36.510 36.330 1.00 0.00 1 TEM ' ' C4 1
+ATOM 11 H H8 . TEM A 1 1 ? 39.670 35.930 36.540 1.00 0.00 1 TEM ' ' H8 1
+ATOM 12 H H7 . TEM A 1 1 ? 38.270 36.150 35.400 1.00 0.00 1 TEM ' ' H7 1
+ATOM 13 C C5 . TEM A 1 1 ? 39.060 37.980 36.160 1.00 0.00 1 TEM ' ' C5 1
+ATOM 14 H H10 . TEM A 1 1 ? 39.870 38.140 35.410 1.00 0.00 1 TEM ' ' H10 1
+ATOM 15 H H9 . TEM A 1 1 ? 39.480 38.270 37.150 1.00 0.00 1 TEM ' ' H9 1
+ATOM 16 C C6 . TEM A 1 1 ? 37.750 38.770 35.970 1.00 0.00 1 TEM ' ' C6 1
+ATOM 17 H H11 . TEM A 1 1 ? 37.560 38.530 34.900 1.00 0.00 1 TEM ' ' H11 1
+ATOM 18 H H12 . TEM A 1 1 ? 37.810 39.880 36.010 1.00 0.00 1 TEM ' ' H12 1
+ATOM 19 C C7 . TEM A 1 1 ? 36.610 38.380 36.850 1.00 0.00 1 TEM ' ' C7 1
+ATOM 20 C C9 . TEM A 1 1 ? 36.650 39.170 38.230 1.00 0.00 1 TEM ' ' C9 1
+ATOM 21 H H18 . TEM A 1 1 ? 37.570 38.870 38.780 1.00 0.00 1 TEM ' ' H18 1
+ATOM 22 H H16 . TEM A 1 1 ? 35.840 38.870 38.940 1.00 0.00 1 TEM ' ' H16 1
+ATOM 23 H H17 . TEM A 1 1 ? 36.850 40.260 38.120 1.00 0.00 1 TEM ' ' H17 1
+ATOM 24 C C8 . TEM A 1 1 ? 35.340 38.820 36.150 1.00 0.00 1 TEM ' ' C8 1
+ATOM 25 H H14 . TEM A 1 1 ? 35.260 38.370 35.140 1.00 0.00 1 TEM ' ' H14 1
+ATOM 26 H H13 . TEM A 1 1 ? 35.270 39.920 36.060 1.00 0.00 1 TEM ' ' H13 1
+ATOM 27 H H15 . TEM A 1 1 ? 34.530 38.470 36.820 1.00 0.00 1 TEM ' ' H15 1
+ATOM 28 N N . TEM A 1 1 ? 36.440 36.900 37.100 1.00 0.00 1 TEM ' ' N 1
+ATOM 29 O O . TEM A 1 1 ? 35.290 36.430 37.810 1.00 0.00 1 TEM ' ' O 1
+#
+loop_
+_chem_comp_bond.comp_id
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+TEM C1 C2 SING
+TEM C1 C3 SING
+TEM C1 C4 SING
+TEM C1 N SING
+TEM C2 H1 SING
+TEM C2 H2 SING
+TEM C2 H3 SING
+TEM C3 H4 SING
+TEM C3 H5 SING
+TEM C3 H6 SING
+TEM C4 C5 SING
+TEM C4 H7 SING
+TEM C4 H8 SING
+TEM C5 C6 SING
+TEM C5 H10 SING
+TEM C5 H9 SING
+TEM C6 C7 SING
+TEM C6 H11 SING
+TEM C6 H12 SING
+TEM C7 C8 SING
+TEM C7 C9 SING
+TEM C7 N SING
+TEM C8 H13 SING
+TEM C8 H14 SING
+TEM C8 H15 SING
+TEM C9 H16 SING
+TEM C9 H17 SING
+TEM C9 H18 SING
+TEM N O SING
+#

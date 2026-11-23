@@ -10,6 +10,18 @@ use std::collections::HashMap;
 // A file is a list of data blocks (data_<name>), each holding data items:
 // a data name (_tag) followed by its value, or a loop_ of data names
 // followed by their values, row by row.
+// Files that start with the magic code #\#CIF_2.0 are read with the CIF 2.0
+// syntax: J. C. Bernstein et al., J. Appl. Cryst. 49, 277 (2016),
+// DOI 10.1107/S1600576715021871. Its rules are implemented as in the lexer
+// of the public-domain CIF API (cif-api 0.4.2, extras/cif_scanner.l), since
+// the specification could not be read when this was written:
+// - quoted strings end at the first matching quote, on the same line;
+// - triple-quoted strings ('''...''' and """...""") may span lines;
+// - [ ] { } end unquoted strings and delimit lists [v1 v2 ...] and tables
+//   {'key':value ...}, whose keys are quoted strings followed directly by a
+//   colon.
+// Text fields are read as in CIF 1.1 in both versions; the CIF 2.0 text
+// prefix and line folding conventions are not applied.
 
 // The magic code that starts a CIF 2.0 file.
 const CIF_2_MAGIC: &str = "#\\#CIF_2.0";
@@ -19,38 +31,50 @@ const CIF_2_MAGIC: &str = "#\\#CIF_2.0";
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum CifVersion{
   V1_1,
+  V2_0,
 }
 //------------------------------------------------------------------------------
 /// `Delimiter` is how a text value was written: without delimiters, in
-/// single or double quotes, or as a text field between lines starting with
-/// a semicolon.
+/// single or double quotes, in triple single or double quotes (CIF 2.0), or
+/// as a text field between lines starting with a semicolon.
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum Delimiter{
   Bare,
   SingleQuote,
   DoubleQuote,
+  TripleSingleQuote,
+  TripleDoubleQuote,
   TextField,
 }
 //------------------------------------------------------------------------------
 /// `Value` is the value of a data item.
 /// `Unknown` is a bare `?`, and `Inapplicable` a bare `.`; quoted, they
 /// are the text "?" and ".".
+/// `List` and `Table` are the lists and tables of CIF 2.0; table entries
+/// keep the order of the file.
 #[derive(Debug,Clone,PartialEq)]
 pub enum Value<'a>{
   Text(Cow<'a,str>,Delimiter),
   Unknown,
   Inapplicable,
+  List(Vec::<Value<'a>>),
+  Table(Vec::<(Cow<'a,str>,Value<'a>)>),
 }
 //------------------------------------------------------------------------------
 impl Value<'_>{
   /// This function returns `true` if the value is unknown (`?`) or
   /// inapplicable (`.`).
   pub fn is_null(&self) -> bool{
-    !matches!(self, Value::Text(..))
+    matches!(self, Value::Unknown | Value::Inapplicable)
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns `true` if the value is a CIF 2.0 list or table.
+  pub fn is_compound(&self) -> bool{
+    matches!(self, Value::List(_) | Value::Table(_))
   }
   //----------------------------------------------------------------------------
   /// This function returns the text of the value, or `None` if the value is
-  /// unknown (`?`) or inapplicable (`.`).
+  /// unknown (`?`), inapplicable (`.`), a list, or a table.
   pub fn as_str(&self) -> Option<&str>{
     match self{
       Value::Text(text,_) => Some(text),
@@ -356,27 +380,29 @@ pub struct Document<'a>{
 //------------------------------------------------------------------------------
 impl<'a> Document<'a>{
   /// This function reads `text`, the contents of the CIF file `filename`,
-  /// with the CIF 1.1 syntax.
+  /// with the CIF 2.0 syntax if its first line is the magic code 
+  /// `#\#CIF_2.0` (see `is_cif_2()`), and with the CIF 1.1 syntax otherwise.
   /// `filename` is only used in error messages.
   /// A leading UTF-8 byte order mark is ignored, and lines may end in
   /// "\n" or "\r\n".
   /// Save frames are skipped, since they are used by dictionaries, not by
   /// data files.
-  /// It errs if the file is a CIF 2.0 file or if it does not follow the
-  /// CIF 1.1 syntax.
+  /// It errs if the file does not follow the syntax of its version.
   pub fn parse(text: &'a str, filename: &str) -> Result<Self,CluEError>{
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if text.starts_with(CIF_2_MAGIC){
-      return Err(CluEError::CifVersion2NotSupported(filename.to_string()));
-    }
+    let version = if is_cif_2(text.as_bytes()){
+      CifVersion::V2_0
+    }else{
+      CifVersion::V1_1
+    };
 
     let mut parser = Parser{
-      lexer: Lexer{text, pos: 0, line: 1, filename},
+      lexer: Lexer{text, pos: 0, line: 1, filename, version},
       pending: None,
     };
     let blocks = parser.parse_blocks()?;
 
-    Ok(Document{version: CifVersion::V1_1, blocks})
+    Ok(Document{version, blocks})
   }
   //----------------------------------------------------------------------------
   /// This function returns the CIF version the file was read with.
@@ -399,6 +425,8 @@ impl<'a> Document<'a>{
 /// CIF 1.1 files are ASCII; bytes that are not valid UTF-8, such as Latin-1
 /// letters in author names, are replaced by U+FFFD, so that such files can
 /// still be read.
+/// CIF 2.0 files must be UTF-8, so it errs at the line of the first byte 
+/// that is not.
 pub fn read_cif_text(filename: &str) -> Result<String,CluEError>{
   let bytes = match std::fs::read(filename){
     Ok(bytes) => bytes,
@@ -407,7 +435,27 @@ pub fn read_cif_text(filename: &str) -> Result<String,CluEError>{
   };
   match String::from_utf8(bytes){
     Ok(text) => Ok(text),
-    Err(err) => Ok(String::from_utf8_lossy(err.as_bytes()).into_owned()),
+    Err(err) => {
+      let bytes = err.as_bytes();
+      let without_bom = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+      if is_cif_2(without_bom){
+        let valid = err.utf8_error().valid_up_to();
+        let line = bytes[..valid].iter().filter(|&&c| c == b'\n').count() + 1;
+        return Err(CluEError::CifSyntax(filename.to_string(), line,
+              "a CIF 2.0 file must be UTF-8, but this line is not".to_string()));
+      }
+      Ok(String::from_utf8_lossy(bytes).into_owned())
+    },
+  }
+}
+//------------------------------------------------------------------------------
+/// This function returns `true` if `text`, without a byte order mark, 
+/// starts with the CIF 2.0 magic code `#\#CIF_2.0` (in this case), followed
+/// by whitespace or the end of the text.
+pub fn is_cif_2(text: &[u8]) -> bool{
+  match text.strip_prefix(CIF_2_MAGIC.as_bytes()){
+    Some(rest) => rest.first().is_none_or(|&c| is_whitespace(c)),
+    None => false,
   }
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -443,6 +491,7 @@ struct Lexer<'a,'f>{
   pos: usize,
   line: usize,
   filename: &'f str,
+  version: CifVersion,
 }
 //------------------------------------------------------------------------------
 impl<'a> Lexer<'a,'_>{
@@ -486,12 +535,178 @@ impl<'a> Lexer<'a,'_>{
     }
     let line = self.line;
 
-    let token = match bytes[self.pos]{
-      b';' if self.at_line_start() => self.text_field()?,
-      quote @ (b'\'' | b'"') => self.quoted_string(quote)?,
-      _ => self.bare_word(),
+    let token = match (bytes[self.pos], self.version){
+      (b';', _) if self.at_line_start() => self.text_field()?,
+      (quote @ (b'\'' | b'"'), CifVersion::V1_1) 
+        => self.quoted_string(quote)?,
+      (b'\'' | b'"' | b'[' | b'{', CifVersion::V2_0) 
+        => Token::Value(self.value_2()?),
+      (close @ (b']' | b'}'), CifVersion::V2_0) => return Err(self.error(
+            line, &format!("{} closes no list or table", close as char))),
+      (_, CifVersion::V2_0) => {
+        let token = self.bare_word();
+        if matches!(self.text.as_bytes().get(self.pos), Some(b'[' | b'{')){
+          return Err(self.error(line, "a list or table must be separated \
+from the value before it by whitespace"));
+        }
+        token
+      },
+      (_, CifVersion::V1_1) => self.bare_word(),
     };
     Ok(Some((token, line)))
+  }
+  //----------------------------------------------------------------------------
+  // This function reads a value that starts with a quote, [, or {, or 
+  // inside a list or table, any value (CIF 2.0).
+  fn value_2(&mut self) -> Result<Value<'a>,CluEError>{
+    let bytes = self.text.as_bytes();
+    let line = self.line;
+    let value = match bytes[self.pos]{
+      b';' if self.at_line_start() => match self.text_field()?{
+        Token::Value(value) => return Ok(value),
+        _ => unreachable!("text_field() returns a value"),
+      },
+      quote @ (b'\'' | b'"') => self.quoted_string_2(quote)?.0,
+      b'[' => self.list()?,
+      b'{' => self.table()?,
+      _ => match self.bare_word(){
+        Token::Value(value) => value,
+        _ => return Err(self.error(line, "a data name or reserved word \
+cannot be a value in a list or table")),
+      },
+    };
+    self.check_value_end(line)?;
+    Ok(value)
+  }
+  //----------------------------------------------------------------------------
+  // This function errs if the value that ended at `pos` (which started on
+  // line `line`) is not followed by whitespace, the end of the text, ], or }
+  // (CIF 2.0).
+  fn check_value_end(&self, line: usize) -> Result<(),CluEError>{
+    match self.text.as_bytes().get(self.pos){
+      None => Ok(()),
+      Some(&c) if is_whitespace(c) || c == b']' || c == b'}' => Ok(()),
+      Some(&c) => Err(self.error(line, &format!("a value is followed by \
+\"{}\" without whitespace", c as char))),
+    }
+  }
+  //----------------------------------------------------------------------------
+  // This function reads a string in the quotes `quote` or in triple quotes
+  // (CIF 2.0), and returns it with the line it started on.
+  // A string in single quotes ends at the next quote `quote` and cannot
+  // span lines; a string in triple quotes ends at the next three quotes 
+  // and can span lines. There are no escapes.
+  fn quoted_string_2(&mut self, quote: u8) 
+    -> Result<(Value<'a>,usize),CluEError>
+  {
+    let bytes = self.text.as_bytes();
+    let line = self.line;
+    let triple = [quote; 3];
+    if bytes[self.pos..].starts_with(&triple){
+      let start = self.pos + 3;
+      let delimiter_text = if quote == b'\''{ "'''" }else{ "\"\"\"" };
+      let Some(offset) = self.text[start..].find(delimiter_text) else{
+        return Err(self.error(line, &format!("the string that starts here \
+with {} is not closed", delimiter_text)));
+      };
+      let end = start + offset;
+      self.line += self.text[start..end].matches('\n').count();
+      self.pos = end + 3;
+      let delimiter = if quote == b'\''{
+        Delimiter::TripleSingleQuote
+      }else{
+        Delimiter::TripleDoubleQuote
+      };
+      return Ok((Value::Text(Cow::Borrowed(&self.text[start..end]), 
+            delimiter), line));
+    }
+
+    let start = self.pos + 1;
+    let mut idx = start;
+    while idx < bytes.len(){
+      match bytes[idx]{
+        b'\n' | b'\r' => break,
+        c if c == quote => {
+          self.pos = idx + 1;
+          let delimiter = if quote == b'\''{
+            Delimiter::SingleQuote
+          }else{
+            Delimiter::DoubleQuote
+          };
+          return Ok((Value::Text(Cow::Borrowed(&self.text[start..idx]), 
+                delimiter), line));
+        },
+        _ => idx += 1,
+      }
+    }
+    Err(self.error(line, &format!(
+          "the string that starts with {} is not closed on this line",
+          quote as char)))
+  }
+  //----------------------------------------------------------------------------
+  // This function reads a list, [v1 v2 ...] (CIF 2.0).
+  fn list(&mut self) -> Result<Value<'a>,CluEError>{
+    let line = self.line;
+    self.pos += 1;
+    let mut values = Vec::<Value>::new();
+    loop{
+      self.skip_whitespace_and_comments();
+      match self.text.as_bytes().get(self.pos){
+        None => return Err(self.error(line, 
+              "the list that starts here has no closing ]")),
+        Some(b']') => {
+          self.pos += 1;
+          return Ok(Value::List(values));
+        },
+        Some(b'}') => return Err(self.error(self.line, 
+              "} closes no table inside a list")),
+        Some(_) => values.push(self.value_2()?),
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // This function reads a table, {'key':value ...} (CIF 2.0). A key is a 
+  // string in quotes or triple quotes, followed directly by a colon; 
+  // whitespace may follow the colon.
+  fn table(&mut self) -> Result<Value<'a>,CluEError>{
+    let line = self.line;
+    self.pos += 1;
+    let mut entries = Vec::<(Cow<'a,str>,Value)>::new();
+    loop{
+      self.skip_whitespace_and_comments();
+      let bytes = self.text.as_bytes();
+      let key_line = self.line;
+      let key = match bytes.get(self.pos){
+        None => return Err(self.error(line, 
+              "the table that starts here has no closing }")),
+        Some(b'}') => {
+          self.pos += 1;
+          return Ok(Value::Table(entries));
+        },
+        Some(&quote @ (b'\'' | b'"')) => {
+          match self.quoted_string_2(quote)?.0{
+            Value::Text(key, _) => key,
+            _ => unreachable!("quoted_string_2() returns text"),
+          }
+        },
+        Some(_) => return Err(self.error(key_line, 
+              "a table key must be a string in quotes")),
+      };
+      if self.text.as_bytes().get(self.pos) != Some(&b':'){
+        return Err(self.error(key_line, &format!("the table key \"{}\" must \
+be followed directly by a colon", key)));
+      }
+      self.pos += 1;
+      self.skip_whitespace_and_comments();
+      match self.text.as_bytes().get(self.pos){
+        None | Some(b'}') | Some(b']') => return Err(self.error(key_line, 
+              &format!("the table key \"{}\" has no value", key))),
+        Some(_) => {
+          let value = self.value_2()?;
+          entries.push((key, value));
+        },
+      }
+    }
   }
   //----------------------------------------------------------------------------
   // This function reads a text field: the text after a semicolon at the
@@ -553,10 +768,13 @@ impl<'a> Lexer<'a,'_>{
   // This function reads a token without delimiters: a data name, a reserved
   // word (data_, loop_, save_, global_, stop_, in any case), `?`, `.`, or a
   // bare value.
+  // In CIF 2.0, [ ] { } also end the token.
   fn bare_word(&mut self) -> Token<'a>{
     let bytes = self.text.as_bytes();
     let start = self.pos;
-    while self.pos < bytes.len() && !is_whitespace(bytes[self.pos]){
+    let is_end = |c: u8| is_whitespace(c) || (self.version == CifVersion::V2_0
+        && matches!(c, b'[' | b']' | b'{' | b'}'));
+    while self.pos < bytes.len() && !is_end(bytes[self.pos]){
       self.pos += 1;
     }
     let word = &self.text[start..self.pos];
@@ -1143,21 +1361,153 @@ _b 3\n");
     assert_eq!(block.name(), "b");
     assert_eq!(block.line(), 1);
 
-    for cif in ["#\\#CIF_2.0\ndata_a\n_a 1\n", 
-        "\u{feff}#\\#CIF_2.0\r\ndata_a\n_a 1\n"]
+    // The magic code on the first line, after an optional byte order mark,
+    // selects CIF 2.0.
+    for cif in ["#\\#CIF_2.0\ndata_a\n_a 1\n",
+        "\u{feff}#\\#CIF_2.0\r\ndata_a\n_a 1\n", "#\\#CIF_2.0 text\ndata_a\n_a 1\n",
+        "#\\#CIF_2.0"]
     {
-      assert_eq!(Document::parse(cif, "v2.cif"), 
-          Err(CluEError::CifVersion2NotSupported("v2.cif".to_string())));
+      let document = Document::parse(cif, "v2.cif").unwrap();
+      assert_eq!(document.version(), CifVersion::V2_0, "{:?}", cif);
     }
 
-    // The magic code is a comment on any other line, and the CIF 1.1 magic
-    // code is a comment.
+    // The magic code is a comment on any other line, in another case, or
+    // followed by other characters, and the CIF 1.1 magic code is a
+    // comment.
     for cif in ["data_a\n#\\#CIF_2.0\n_a 1\n", "#\\#CIF_1.1\ndata_a\n_a 1\n",
-        " #\\#CIF_2.0\ndata_a\n_a 1\n"]
+        " #\\#CIF_2.0\ndata_a\n_a 1\n", "#\\#cif_2.0\ndata_a\n_a 1\n",
+        "#\\#CIF_2.01\ndata_a\n_a 1\n"]
     {
-      let block = single_block(cif);
-      assert_eq!(block.value("_a").unwrap().as_f64(), Some(1.0));
+      let document = Document::parse(cif, "v1.cif").unwrap();
+      assert_eq!(document.version(), CifVersion::V1_1, "{:?}", cif);
+      assert_eq!(document.blocks()[0].value("_a").unwrap().as_f64(),
+          Some(1.0));
     }
+  }
+  //----------------------------------------------------------------------------
+  // This function reads `cif` as a CIF 2.0 file and returns its only data
+  // block.
+  fn single_block_2(cif: &str) -> DataBlock<'_>{
+    let document = Document::parse(cif, "test.cif").unwrap();
+    assert_eq!(document.version(), CifVersion::V2_0);
+    assert_eq!(document.blocks().len(), 1);
+    document.blocks[0].clone()
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_cif_2_quoted_strings(){
+    const MAGIC: &str = "#\\#CIF_2.0\n";
+    // 'O'Brien' is one value in CIF 1.1, and an error in CIF 2.0, where the
+    // string 'O' ends at the second quote.
+    let block = single_block("data_a\n_name 'O'Brien'\n");
+    assert_eq!(block.value("_name").unwrap().as_str(), Some("O'Brien"));
+    let (line, _) = syntax_error(&format!("{}data_a\n_name 'O'Brien'\n",
+          MAGIC));
+    assert_eq!(line, 3);
+
+    let cif = format!("{}data_a\n_s 'a b'\n_d \"a'b\"\n\
+_e ''\n_u 'a\"'\n", MAGIC);
+    let block = single_block_2(&cif);
+    assert_eq!(block.value("_s").unwrap(), &text("a b", Delimiter::SingleQuote));
+    assert_eq!(block.value("_d").unwrap(), &text("a'b", Delimiter::DoubleQuote));
+    assert_eq!(block.value("_e").unwrap(), &text("", Delimiter::SingleQuote));
+    assert_eq!(block.value("_u").unwrap(), &text("a\"", Delimiter::SingleQuote));
+
+    // A quoted string cannot span lines.
+    let (line, _) = syntax_error(&format!("{}data_a\n_s 'a\nb'\n", MAGIC));
+    assert_eq!(line, 3);
+
+    // Triple quotes span lines and can hold quotes, semicolons and #.
+    let cif = format!("{}data_a\n_t '''x 'y' \"z\"\n\
+;not a text field # not a comment\n'' ''' _n 1\n_u \"\"\"a''b\"\"\"\n", MAGIC);
+    let block = single_block_2(&cif);
+    assert_eq!(block.value("_t").unwrap(), &text("x 'y' \"z\"\n\
+;not a text field # not a comment\n'' ", Delimiter::TripleSingleQuote));
+    assert_eq!(block.value("_n").unwrap().as_f64(), Some(1.0));
+    assert_eq!(block.line(), 2);
+    assert_eq!(block.value("_u").unwrap(),
+        &text("a''b", Delimiter::TripleDoubleQuote));
+    let (line, reason) = syntax_error(&format!("{}data_a\n_x 1\n_t '''abc\n\n",
+          MAGIC));
+    assert_eq!(line, 4);
+    assert!(reason.contains("not closed"), "{}", reason);
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_cif_2_lists_and_tables(){
+    const MAGIC: &str = "#\\#CIF_2.0\n";
+    let number = |x: &'static str| text(x, Delimiter::Bare);
+    let cif = format!("{}data_a\n_e []\n_l [1 2 3]\n\
+_n [1 [2 3]]\n_t {{'a':1 \"b\":[x y] '''c''': {{'d':?}}}}\n\
+_m [ 'q r' # comment\n  . ]\n", MAGIC);
+    let block = single_block_2(&cif);
+    assert_eq!(block.value("_e").unwrap(), &Value::List(vec![]));
+    assert_eq!(block.value("_l").unwrap(), &Value::List(vec![number("1"),
+        number("2"), number("3")]));
+    assert_eq!(block.value("_n").unwrap(), &Value::List(vec![number("1"),
+        Value::List(vec![number("2"), number("3")])]));
+    assert_eq!(block.value("_t").unwrap(), &Value::Table(vec![
+        (Cow::Borrowed("a"), number("1")),
+        (Cow::Borrowed("b"), Value::List(vec![number("x"), number("y")])),
+        (Cow::Borrowed("c"), Value::Table(vec![(Cow::Borrowed("d"),
+            Value::Unknown)]))]));
+    assert_eq!(block.value("_m").unwrap(), &Value::List(vec![
+        text("q r", Delimiter::SingleQuote), Value::Inapplicable]));
+    let list = block.value("_l").unwrap();
+    assert!(list.is_compound() && !list.is_null());
+    assert_eq!((list.as_str(), list.as_f64()), (None, None));
+
+    // A list is one value in a loop row.
+    let cif = format!("{}data_a\nloop_\n_k\n_v\n\
+1 [a b]\n2 {{'x':y}}\n", MAGIC);
+    let block = single_block_2(&cif);
+    let lp = block.loop_of("_k").unwrap();
+    assert_eq!(lp.n_rows(), 2);
+    assert_eq!(lp.value(1, 1), &Value::Table(vec![(Cow::Borrowed("x"),
+        number("y"))]));
+
+    // [ ] { } end unquoted values in CIF 2.0; in CIF 1.1 they are text.
+    let cif = format!("{}data_a\n_l [a]\n", MAGIC);
+    let block = single_block_2(&cif);
+    assert_eq!(block.value("_l").unwrap(), &Value::List(vec![number("a")]));
+    let block = single_block("data_a\n_l [a]\n_t {x}\n");
+    assert_eq!(block.value("_l").unwrap(), &number("[a]"));
+    assert_eq!(block.value("_t").unwrap(), &number("{x}"));
+
+    // Errors.
+    for (cif, line) in [
+      ("data_a\n_l [1 _x\n", 3),          // a data name in a list
+      ("data_a\n_l [1 2\n", 3),           // no closing ]
+      ("data_a\n_t {a:1}\n", 3),          // a key that is not quoted
+      ("data_a\n_t {'a' :1}\n", 3),       // whitespace before the colon
+      ("data_a\n_t {'a':}\n", 3),         // no value
+      ("data_a\n_l [1}\n", 3),            // } in a list
+      ("data_a\n_l 1]\n", 3),             // ] outside a list
+      ("data_a\n_l x[1]\n", 3),           // no whitespace before [
+      ("data_a\n_l [1]x\n", 3),           // no whitespace after ]
+      ("data_a\n_l 'a'b\n", 3),           // no whitespace after '
+    ]{
+      let (error_line, _) = syntax_error(&format!("{}{}", MAGIC, cif));
+      assert_eq!(error_line, line, "{:?}", cif);
+    }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_cif_2_names_and_text_fields(){
+    const MAGIC: &str = "#\\#CIF_2.0\n";
+    // Non-ASCII block and data names, compared without case.
+    let cif = format!("{}data_Bl\u{f6}ck\n_\u{c4}tom 1\n", MAGIC);
+    let block = single_block_2(&cif);
+    assert_eq!(block.name(), "Bl\u{f6}ck");
+    assert_eq!(block.value("_\u{e4}TOM").unwrap().as_f64(), Some(1.0));
+
+    // A text field inside a list.
+    let cif = format!("{}data_a\n_l [\n;line 1\nline 2\n;\n\
+x]\n", MAGIC);
+    let block = single_block_2(&cif);
+    assert_eq!(block.value("_l").unwrap(), &Value::List(vec![
+        text("line 1\nline 2", Delimiter::TextField),
+        text("x", Delimiter::Bare)]));
   }
   //----------------------------------------------------------------------------
   #[test]
@@ -1175,6 +1525,14 @@ _b 3\n");
     let block = single_block(&cif);
     assert_eq!(block.value("_author").unwrap().as_str(), Some("J\u{fffd}rg"));
     assert_eq!(block.value("_x").unwrap().as_f64(), Some(1.0));
+
+    // CIF 2.0 files must be UTF-8.
+    std::fs::write(&path, b"#\\#CIF_2.0\ndata_a\n_author 'J\xf6rg'\n_x 1\n")
+      .unwrap();
+    let result = read_cif_text(filename);
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(result, Err(CluEError::CifSyntax(_, 3, _))), "{:?}",
+        result);
   }
   //----------------------------------------------------------------------------
   #[test]

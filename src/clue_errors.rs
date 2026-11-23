@@ -51,10 +51,19 @@ pub enum CluEError{
   CannotTakeTrace(String),
   CannotWriteCSV(String,String),
   CannotWriteFile(String,String),
+  CompressedStructureFile(String),
   CentroidGroupHasDistanceSelection(String),
   CentroidOfNoParticles,
+  CifCellConventionMismatch(String),
+  CifInvalidCell(String,String),
+  CifMissingItem(String,String,String),
+  CifModelNotFound(String,usize,usize),
+  CifMultipleAtomBlocks(String,Vec::<String>),
+  CifNoAtomBlock(String),
   CifSyntax(String,usize,String),
-  CifVersion2NotSupported(String),
+  CifUnknownBondAtom(String,usize,String),
+  CifValueNotANumber(String,String,usize,String),
+  CifUnexpectedValueType(String,String,usize),
   ClusterFileContainsNoHeader(String),
   ClusterHasNoSignal(String),
   ClusterLineFormatError(String),
@@ -105,6 +114,8 @@ pub enum CluEError{
   InvalidStructureFile(String),
   InvalidStructureGlob(String,String),
   InvalidStructureWeight(String,String),
+  InvalidSymmetryCode(String),
+  InvalidSymmetryOperation(String,String),
   InvalidTOMLKeys(Vec::<String>),
   InvalidTOMLValue(String,String,String),
   LengthMismatchTimepointsIncrements(String,usize,usize),
@@ -203,6 +214,12 @@ pub enum CluEError{
   StructureGlobNoMatch(String),
   StructureLargerThanCell(String,f64),
   StructureWeightsFileWithWeight(String),
+  SymmetryCodeUnknownOperator(String,String,usize),
+  SymmetryImageCountMismatch(String,String,usize,String),
+  SymmetryOperatorsNotAGroup(String,usize,usize),
+  SymmetryOperatorsRepeated(String,usize,usize),
+  SymmetryOperatorsWithoutIdentity(String),
+  SymmetryWithoutCell(String),
   TensorNotSet(usize),
   TooManyAtomsInPDB(String,usize),
   TooManyResiduesInPDB(String,String,usize),
@@ -395,13 +412,51 @@ followed by a column for the weights", filename,reason),
       CluEError::CannotReadFile(file,reason) => write!(f,
           "cannot read \"{}\": {}", file, reason),
 
+      CluEError::CifCellConventionMismatch(file) => write!(f,
+          "the coordinates of \"{}\" are in another frame than the one CluE \
+builds from the unit cell (a along x, b in the xy plane): \
+_atom_sites.fract_transf_matrix or _atom_sites.fract_transf_vector does not \
+match _cell; write the coordinates in that frame (as the PDB SCALE records \
+of a standard entry do) or give the structure without a unit cell", file),
+
+      CluEError::CompressedStructureFile(file) => write!(f,
+          "\"{}\" is compressed; decompress it (for example with gunzip) and \
+set structure.file to the decompressed file", file),
+
+      CluEError::CifInvalidCell(file,block) => write!(f,
+          "the unit cell of data block \"{}\" in \"{}\" has no volume or is \
+the 1 \u{212B} placeholder cell, so the fractional coordinates of its atoms \
+cannot be converted", block, file),
+
+      CluEError::CifMissingItem(file,block,tag) => write!(f,
+          "data block \"{}\" in \"{}\" has no value for {}", block, file, tag),
+
+      CluEError::CifModelNotFound(file,model,n_models) => write!(f,
+          "structure.pdb_model_index = {}, but \"{}\" has {} model{} \
+(the first is 0)", model, file, n_models, if *n_models == 1 {""} else {"s"}),
+
+      CluEError::CifMultipleAtomBlocks(file,blocks) => write!(f,
+          "\"{}\" has atoms in several data blocks ({}); write the structure \
+to be read into a file of its own", file, blocks.join(", ")),
+
+      CluEError::CifNoAtomBlock(file) => write!(f,
+          "\"{}\" has no data block with atoms (_atom_site)", file),
+
+      CluEError::CifUnknownBondAtom(file,line_number,label) => write!(f,
+          "the bond on line {} of \"{}\" names the atom \"{}\", which is not \
+in _atom_site", line_number, file, label),
+
+      CluEError::CifValueNotANumber(file,tag,line_number,value) => write!(f,
+          "{} on line {} of \"{}\" is \"{}\", which is not a number",
+          tag, line_number, file, value),
+
       CluEError::CifSyntax(file,line_number,reason) => write!(f,
           "cannot read line {} of the CIF file \"{}\": {}",
           line_number, file, reason),
 
-      CluEError::CifVersion2NotSupported(file) => write!(f,
-          "\"{}\" is a CIF 2.0 file (its first line is #\\#CIF_2.0), but \
-this version of CluE reads CIF 1.1 files only", file),
+      CluEError::CifUnexpectedValueType(file,tag,line_number) => write!(f,
+          "{} on line {} of \"{}\" is a CIF 2.0 list or table, but CluE \
+reads a single value for it", tag, line_number, file),
 
       CluEError::ClusterFileContainsNoHeader(file) => write!(f,
           "cluster file \"{}\" does not contain the correct header: \
@@ -941,6 +996,41 @@ a weights file lists structure files, not other weights files", file, inner),
           "\"{}\" is a structure weights file and has a weight in \
 structure.file; set the weights in the csv file", file),
 
+      CluEError::InvalidSymmetryCode(code) => write!(f,
+          "cannot read the symmetry code \"{}\"; symmetry codes are \"n\" or \
+\"n_klm\", where n >= 1 numbers the symmetry operators and the digits k, l, \
+and m are the lattice translations plus 5", code),
+
+      CluEError::InvalidSymmetryOperation(operation,reason) => write!(f,
+          "cannot read the symmetry operator \"{}\": {}", operation, reason),
+
+      CluEError::SymmetryCodeUnknownOperator(file,code,n_ops) => write!(f,
+          "the symmetry code \"{}\" in \"{}\" names an operator that the \
+file does not list; it lists {} symmetry operators", code, file, n_ops),
+
+      CluEError::SymmetryImageCountMismatch(file,atom,n_images,site) 
+        => write!(f,
+          "atom {} of \"{}\" has {} symmetry images in the unit cell, which \
+does not fit {}; check the symmetry operators and the coordinates of the \
+atom, or set structure.clash_distance_pbc, the distance within which images \
+of an atom are merged", atom, file, n_images, site),
+
+      CluEError::SymmetryOperatorsNotAGroup(file,op0,op1) => write!(f,
+          "the symmetry operators of \"{}\" are not those of a space group: \
+operator {} applied after operator {} is not in the list", file, op0, op1),
+
+      CluEError::SymmetryOperatorsRepeated(file,op0,op1) => write!(f,
+          "the symmetry operators {} and {} of \"{}\" are the same, up to a \
+lattice translation; list each operator once", op0, op1, file),
+
+      CluEError::SymmetryOperatorsWithoutIdentity(file) => write!(f,
+          "the symmetry operators of \"{}\" do not include the identity \
+\"x,y,z\"", file),
+
+      CluEError::SymmetryWithoutCell(file) => write!(f,
+          "\"{}\" lists symmetry operators, but has no unit cell to apply \
+them in", file),
+
       CluEError::ParticlesClash(idx0,elmt0,idx1,elmt1,r,r_clash) => write!(f,
           "{} ({}) and {} ({}) are {} Å apart, closer than the \
 clash distance of {} Å",idx0,elmt0,idx1,elmt1,r,r_clash),
@@ -1255,9 +1345,40 @@ atoms; require = {} selects all atoms (of the cells set by cells)"),
       (CluEError::CifSyntax(s("a.cif"),7,s("loop_ has no data names")),
        "cannot read line 7 of the CIF file \"a.cif\": loop_ has no data \
 names"),
-      (CluEError::CifVersion2NotSupported(s("a.cif")),
-       "\"a.cif\" is a CIF 2.0 file (its first line is #\\#CIF_2.0), but \
-this version of CluE reads CIF 1.1 files only"),
+      (CluEError::CifUnexpectedValueType(s("a.cif"),s("_cell.length_a"),3),
+       "_cell.length_a on line 3 of \"a.cif\" is a CIF 2.0 list or table, \
+but CluE reads a single value for it"),
+      (CluEError::CifCellConventionMismatch(s("a.cif")),
+       "the coordinates of \"a.cif\" are in another frame than the one CluE \
+builds from the unit cell (a along x, b in the xy plane): \
+_atom_sites.fract_transf_matrix or _atom_sites.fract_transf_vector does not \
+match _cell; write the coordinates in that frame (as the PDB SCALE records \
+of a standard entry do) or give the structure without a unit cell"),
+      (CluEError::CompressedStructureFile(s("a.cif.gz")),
+       "\"a.cif.gz\" is compressed; decompress it (for example with gunzip) \
+and set structure.file to the decompressed file"),
+      (CluEError::CifInvalidCell(s("a.cif"),s("x")),
+       "the unit cell of data block \"x\" in \"a.cif\" has no volume or is \
+the 1 \u{212B} placeholder cell, so the fractional coordinates of its atoms \
+cannot be converted"),
+      (CluEError::CifMissingItem(s("a.cif"),s("x"),s("_cell_length_a")),
+       "data block \"x\" in \"a.cif\" has no value for _cell_length_a"),
+      (CluEError::CifModelNotFound(s("a.cif"),1,1),
+       "structure.pdb_model_index = 1, but \"a.cif\" has 1 model (the first \
+is 0)"),
+      (CluEError::CifModelNotFound(s("a.cif"),3,2),
+       "structure.pdb_model_index = 3, but \"a.cif\" has 2 models (the first \
+is 0)"),
+      (CluEError::CifMultipleAtomBlocks(s("a.cif"),vec![s("x"),s("y")]),
+       "\"a.cif\" has atoms in several data blocks (x, y); write the structure \
+to be read into a file of its own"),
+      (CluEError::CifNoAtomBlock(s("a.cif")),
+       "\"a.cif\" has no data block with atoms (_atom_site)"),
+      (CluEError::CifUnknownBondAtom(s("a.cif"),9,s("C7")),
+       "the bond on line 9 of \"a.cif\" names the atom \"C7\", which is not \
+in _atom_site"),
+      (CluEError::CifValueNotANumber(s("a.cif"),s("_cell_length_a"),4,s("?")),
+       "_cell_length_a on line 4 of \"a.cif\" is \"?\", which is not a number"),
       (CluEError::NoRngSeed, "run.rng_seed is not set"),
       (CluEError::CannotParseManifest(s("out/clue_manifest.toml"),
           s("missing field `rng_seed`")),
@@ -1333,6 +1454,33 @@ weights file lists structure files, not other weights files"),
       (CluEError::StructureWeightsFileWithWeight(s("w.csv")),
        "\"w.csv\" is a structure weights file and has a weight in \
 structure.file; set the weights in the csv file"),
+      (CluEError::InvalidSymmetryCode(s("0_555")),
+       "cannot read the symmetry code \"0_555\"; symmetry codes are \"n\" or \
+\"n_klm\", where n >= 1 numbers the symmetry operators and the digits k, l, \
+and m are the lattice translations plus 5"),
+      (CluEError::InvalidSymmetryOperation(s("2x,y,z"),s("a reason")),
+       "cannot read the symmetry operator \"2x,y,z\": a reason"),
+      (CluEError::SymmetryCodeUnknownOperator(s("a.cif"),s("5_555"),4),
+       "the symmetry code \"5_555\" in \"a.cif\" names an operator that the \
+file does not list; it lists 4 symmetry operators"),
+      (CluEError::SymmetryImageCountMismatch(s("a.cif"),s("\"C1\""),4,
+          s("its site multiplicity 1")),
+       "atom \"C1\" of \"a.cif\" has 4 symmetry images in the unit cell, which \
+does not fit its site multiplicity 1; check the symmetry operators and the \
+coordinates of the atom, or set structure.clash_distance_pbc, the distance \
+within which images of an atom are merged"),
+      (CluEError::SymmetryOperatorsNotAGroup(s("a.cif"),2,3),
+       "the symmetry operators of \"a.cif\" are not those of a space group: \
+operator 2 applied after operator 3 is not in the list"),
+      (CluEError::SymmetryOperatorsRepeated(s("a.cif"),2,3),
+       "the symmetry operators 2 and 3 of \"a.cif\" are the same, up to a \
+lattice translation; list each operator once"),
+      (CluEError::SymmetryOperatorsWithoutIdentity(s("a.cif")),
+       "the symmetry operators of \"a.cif\" do not include the identity \
+\"x,y,z\""),
+      (CluEError::SymmetryWithoutCell(s("a.cif")),
+       "\"a.cif\" lists symmetry operators, but has no unit cell to apply \
+them in"),
     ];
     for (error, message) in cases{
       assert_eq!(error.to_string(), message, "{:?}", error);

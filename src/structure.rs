@@ -1,5 +1,7 @@
 pub mod cell;
 pub mod cif;
+pub mod raw_structure;
+pub mod symmetry;
 pub mod gro;
 pub mod pdb;
 pub mod extended_structure;
@@ -217,7 +219,10 @@ impl Structure{
       return Err(CluEError::NoModelIndex);
     };
 
-    let mut structure = pdb::parse_pdb(filename,model_idx)?;
+    let site_tolerance = raw_structure::site_tolerance(
+        config.clash_distance_pbc);
+    let mut structure = read_structure_file(filename, model_idx,
+        site_tolerance)?;
 
     structure.build_primary_structure(rng,config)?;
 
@@ -749,6 +754,56 @@ impl Structure{
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
 //------------------------------------------------------------------------------
+/// This function reads model `model_idx` (0 for the first) of the 
+/// structure file `filename` into a `Structure`: a CIF file (PDBx/mmCIF or
+/// core CIF, `cif::parse_cif()`) if its name ends in ".cif" or ".mmcif" (in
+/// any case) or if its first line that is not blank or a comment starts 
+/// with "data_", and a PDB file (`pdb::parse_pdb()`) otherwise.
+/// Symmetry images of one atom closer than `site_tolerance` (meters) are one
+/// site (`raw_structure::site_tolerance()`).
+/// Compressed files (".gz") are not read.
+pub(crate) fn read_structure_file(filename: &str, model_idx: usize,
+    site_tolerance: f64) -> Result<Structure,CluEError>
+{
+  if filename.to_lowercase().ends_with(".gz"){
+    return Err(CluEError::CompressedStructureFile(filename.to_string()));
+  }
+  if is_cif_file(filename)?{
+    cif::parse_cif(filename, model_idx, site_tolerance)
+  }else{
+    pdb::parse_pdb(filename, model_idx)
+  }
+}
+//------------------------------------------------------------------------------
+// This function returns `true` if `filename` is a CIF file, as described in
+// `read_structure_file()`.
+fn is_cif_file(filename: &str) -> Result<bool,CluEError>{
+  let lower = filename.to_lowercase();
+  if lower.ends_with(".cif") || lower.ends_with(".mmcif"){
+    return Ok(true);
+  }
+
+  let file = match std::fs::File::open(filename){
+    Ok(file) => file,
+    Err(err) => return Err(CluEError::CannotOpenFile(
+        filename.to_string(), err.to_string())),
+  };
+  for line in std::io::BufRead::lines(std::io::BufReader::new(file)){
+    let line = match line{
+      Ok(line) => line,
+      // Text that is not UTF-8 is not a CIF data block header.
+      Err(_) => return Ok(false),
+    };
+    let line = line.trim_start_matches('\u{feff}').trim();
+    if line.is_empty() || line.starts_with('#'){
+      continue;
+    }
+    return Ok(line.get(..5).is_some_and(|start| 
+          start.eq_ignore_ascii_case("data_")));
+  }
+  Ok(false)
+}
+//------------------------------------------------------------------------------
 // This function returns the reciprocal vectors g_i of the unit cell with 
 // edges `cell_edges`, defined by g_i·a_j = δ_ij, so that g_i·r is the 
 // fractional coordinate of r along a_i, and 1/|g_i| is the thickness of the
@@ -891,6 +946,78 @@ mod tests{
     assert_eq!(structure.write_gro(path), Ok(()));
     assert_eq!(exchange_groups.to_csv(path, &structure), Ok(()));
     std::fs::remove_file(path).unwrap();
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_read_structure_file_detects_the_format(){
+    let dir = std::env::temp_dir().join(format!(
+          "clue_oxide_test_read_structure_file_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
+    let tolerance = raw_structure::site_tolerance(None);
+
+    // A CIF file found by its first line, with a name that is not .cif,
+    // and by an upper case extension; a PDB file with any other name.
+    let cif_text = std::fs::read_to_string("assets/TEMPO.cif").unwrap();
+    let pdb_text = std::fs::read_to_string("assets/TEMPO.pdb").unwrap();
+    std::fs::write(path("tempo.structure"), 
+        format!("# comment\n\n{}", cif_text)).unwrap();
+    std::fs::write(path("TEMPO.CIF"), &cif_text).unwrap();
+    std::fs::write(path("tempo.ent"), &pdb_text).unwrap();
+    for name in ["tempo.structure", "TEMPO.CIF", "tempo.ent"]{
+      assert!(is_cif_file(&path(name)).unwrap() == (name != "tempo.ent"),
+          "{}", name);
+      let structure = read_structure_file(&path(name), 0, tolerance).unwrap();
+      assert_eq!(structure.bath_particles.len(), 29);
+    }
+    assert!(is_cif_file("assets/TEMPO.pdb").map(|b| !b).unwrap());
+
+    // Compressed files are not read.
+    for name in ["tempo.cif.gz", "tempo.pdb.GZ"]{
+      assert_eq!(read_structure_file(&path(name), 0, tolerance).unwrap_err(),
+          CluEError::CompressedStructureFile(path(name)));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_build_structure_from_cif_files(){
+    // The TEMPO structure from its PDB and mmCIF files is the same.
+    let toml = |file: &str| format!(r##"
+        structure.file = "{}"
+        structure.radius = 20
+        detected_spin.position = [28,29]
+        pulse_sequence.number_timepoints = [101]
+        pulse_sequence.tau_increments = [1e-1]
+        cluster_expansion.method = "cce"
+        cluster_expansion.max_cluster_size = 2
+        conditions.magnetic_field = 1.2
+        structure.replicate_unit_cell = true
+
+        [[groups]]
+        name = "tempo_h"
+        require.elements = ["H"]
+        "##, file);
+    let build = |file: &str| {
+      let mut config = Config::from_toml_string(&toml(file)).unwrap();
+      config.set_defaults().unwrap();
+      let mut rng = ChaCha20Rng::seed_from_u64(1);
+      Structure::build_structure(&mut rng, &config).unwrap()
+    };
+    let from_pdb = build("assets/TEMPO.pdb");
+    let from_cif = build("assets/TEMPO.cif");
+    assert_eq!(from_pdb.bath_particles.len(), from_cif.bath_particles.len());
+    for (p, q) in from_pdb.bath_particles.iter()
+      .zip(from_cif.bath_particles.iter())
+    {
+      assert_eq!(p.coordinates, q.coordinates);
+      assert_eq!((p.element, p.serial, p.active), (q.element, q.serial, 
+            q.active));
+    }
+    assert_eq!(from_pdb.cell_offsets, from_cif.cell_offsets);
+    assert_eq!(from_pdb.exchange_groups.as_ref().map(|e| 
+          e.exchange_groups.len()), from_cif.exchange_groups.as_ref().map(|e|
+          e.exchange_groups.len()));
   }
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
