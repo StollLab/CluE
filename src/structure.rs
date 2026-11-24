@@ -758,7 +758,10 @@ impl Structure{
 /// structure file `filename` into a `Structure`: a CIF file (PDBx/mmCIF or
 /// core CIF, `cif::parse_cif()`) if its name ends in ".cif" or ".mmcif" (in
 /// any case) or if its first line that is not blank or a comment starts 
-/// with "data_", and a PDB file (`pdb::parse_pdb()`) otherwise.
+/// with "data_", and a PDB file (`pdb::read_pdb()`) otherwise.
+/// If the file lists symmetry operators that are not the identity (CIF
+/// symmetry operators, PDB REMARK 290 SMTRY records), the structure is
+/// expanded to space group P 1 (`RawStructure::into_structure()`).
 /// Symmetry images of one atom closer than `site_tolerance` (meters) are one
 /// site (`raw_structure::site_tolerance()`).
 /// Compressed files (".gz") are not read.
@@ -771,7 +774,7 @@ pub(crate) fn read_structure_file(filename: &str, model_idx: usize,
   if is_cif_file(filename)?{
     cif::parse_cif(filename, model_idx, site_tolerance)
   }else{
-    pdb::parse_pdb(filename, model_idx)
+    pdb::read_pdb(filename, model_idx)?.into_structure(site_tolerance)
   }
 }
 //------------------------------------------------------------------------------
@@ -978,6 +981,36 @@ mod tests{
           CluEError::CompressedStructureFile(path(name)));
     }
     std::fs::remove_dir_all(&dir).unwrap();
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_read_structure_file_expands_pdb_symmetry(){
+    // P 1 2 1 with a carbon 0.005 angstroms from the twofold axis: its two
+    // images are 0.01 angstroms apart, so they are one site with a site 
+    // tolerance of 0.02 angstroms and two with 0.001 angstroms.
+    let filename = std::env::temp_dir().join(format!(
+          "clue_oxide_test_pdb_symmetry_{}.pdb", std::process::id()));
+    let filename = filename.to_str().unwrap();
+    let smtry = |row: usize, number: usize, r: [f64;3]| format!(
+        "REMARK 290   SMTRY{}{:>4}{:>10.6}{:>10.6}{:>10.6}{:>15.5}", row,
+        number, r[0], r[1], r[2], 0.0);
+    let lines = [
+      "CRYST1   10.000   12.000   14.000  90.00  95.00  90.00 P 1 2 1       2"
+        .to_string(),
+      smtry(1, 1, [1.0, 0.0, 0.0]), smtry(2, 1, [0.0, 1.0, 0.0]),
+      smtry(3, 1, [0.0, 0.0, 1.0]),
+      smtry(1, 2, [-1.0, 0.0, 0.0]), smtry(2, 2, [0.0, 1.0, 0.0]),
+      smtry(3, 2, [0.0, 0.0, -1.0]),
+      "ATOM      1  C1  LIG A   1       0.005   3.000   0.000  1.00  0.00  \
+         C".to_string(),
+    ];
+    std::fs::write(filename, lines.join("\n")).unwrap();
+    for (tolerance, n_atoms) in [(0.02*ANGSTROM, 1), (0.001*ANGSTROM, 2)]{
+      let structure = read_structure_file(filename, 0, tolerance).unwrap();
+      assert_eq!(structure.bath_particles.len(), n_atoms, "{}", tolerance);
+      assert_eq!(structure.space_group, Some("P 1".to_string()));
+    }
+    std::fs::remove_file(filename).unwrap();
   }
   //----------------------------------------------------------------------------
   #[test]

@@ -51,7 +51,9 @@ pub fn parse_cif(filename: &str, model_idx: usize, site_tolerance: f64)
 // This function reads the structure of the data block `block` into a
 // `RawStructure`, as described in `parse_cif()`.
 // mmCIF is tested first, since an mmCIF block may also have fractional
-// coordinates.
+// coordinates; a block is mmCIF only if it has an item that core CIF does
+// not have (`mmcif::is_mmcif()`), since DDLm core CIF files may have
+// Cartesian coordinates named `_atom_site.Cartn_x` next to fractional ones.
 fn read_block(block: &DataBlock, filename: &str, model_idx: usize)
   -> Result<RawStructure,CluEError>
 {
@@ -59,6 +61,12 @@ fn read_block(block: &DataBlock, filename: &str, model_idx: usize)
     mmcif::read_mmcif(block, filename, model_idx)
   }else if core_cif::is_core_cif(block){
     core_cif::read_core_cif(block, filename, model_idx)
+  }else if block.contains("_atom_site.cartn_x"){
+    // Cartesian coordinates without atom names, or core CIF without
+    // fractional coordinates.
+    Err(CluEError::CifMissingItem(filename.to_string(),
+          block.name().to_string(), "_atom_site.label_atom_id (mmCIF) or \
+_atom_site.fract_x (core CIF)".to_string()))
   }else{
     Err(CluEError::CifMissingItem(filename.to_string(),
           block.name().to_string(),
@@ -273,5 +281,82 @@ pub(crate) fn value_text(value: &Value) -> String{
         .map(|(key, value)| format!("'{}':{}", key, value_text(value)))
         .collect::<Vec::<String>>().join(" ")),
   }
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+#[cfg(test)]
+mod tests{
+  use super::*;
+  use crate::physical_constants::ANGSTROM;
+  use crate::structure::cif::mmcif::MMCIF_ONLY_ATOM_SITE_TAGS;
+  //----------------------------------------------------------------------------
+  // This function reads the data block with atoms of `cif`.
+  fn read_text(cif: &str) -> Result<RawStructure,CluEError>{
+    let document = Document::parse(cif, "test.cif")?;
+    let block = atom_block(&document, "test.cif")?;
+    read_block(block, "test.cif", 0)
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_ddlm_core_file_with_cartesian_coordinates(){
+    // A CIF 2.0 core file with dotted names, in which the Cartesian
+    // coordinates are given next to the fractional ones, is core CIF.
+    let cif = "#\\#CIF_2.0\ndata_core\n\
+_cell.length_a 10\n_cell.length_b 10\n_cell.length_c 10\n\
+_cell.angle_alpha 90\n_cell.angle_beta 90\n_cell.angle_gamma 90\n\
+loop_\n_atom_site.label\n_atom_site.type_symbol\n\
+_atom_site.fract_x\n_atom_site.fract_y\n_atom_site.fract_z\n\
+_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n\
+C1 C 0.1 0.1 0.1 1.0 1.0 1.0\n\
+C2 C 0.25 0.1 0.1 2.5 1.0 1.0\n\
+loop_\n_geom_bond.atom_site_label_1\n_geom_bond.atom_site_label_2\n\
+C1 C2\n";
+    let document = Document::parse(cif, "test.cif").unwrap();
+    let block = atom_block(&document, "test.cif").unwrap();
+    assert!(!mmcif::is_mmcif(block));
+    assert!(core_cif::is_core_cif(block));
+
+    let raw_structure = read_text(cif).unwrap();
+    assert_eq!(raw_structure.particles.len(), 2);
+    assert_eq!(raw_structure.particles[1].name.as_deref(), Some("C2"));
+    assert!((raw_structure.particles[1].coordinates.x() - 2.5*ANGSTROM).abs()
+        < 1e-9*ANGSTROM);
+    // The bond comes from _geom_bond, which the mmCIF reader does not read.
+    assert_eq!(raw_structure.bonds.len(), 1);
+    assert_eq!((raw_structure.bonds[0].i, raw_structure.bonds[0].j), (0, 1));
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_mmcif_detection_and_missing_atom_names(){
+    let atoms = |tags: &str, row: &str| format!("data_x\nloop_\n{}\
+_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n{}\n", tags, row);
+
+    // Any one of the mmCIF-only items makes the block mmCIF.
+    for tag in MMCIF_ONLY_ATOM_SITE_TAGS{
+      let cif = atoms(&format!("_atom_site.id\n_atom_site.type_symbol\n{}\n",
+            tag), "1 C ATOM 1.0 2.0 3.0");
+      let document = Document::parse(&cif, "test.cif").unwrap();
+      assert!(mmcif::is_mmcif(&document.blocks()[0]), "{}", tag);
+    }
+
+    // mmCIF without atom names: the names are missing, not "listed twice".
+    let cif = atoms("_atom_site.group_PDB\n_atom_site.id\n\
+_atom_site.type_symbol\n", "ATOM 1 C 1.0 2.0 3.0\nATOM 2 C 2.0 2.0 3.0");
+    assert_eq!(read_text(&cif).unwrap_err(), CluEError::CifMissingItem(
+          "test.cif".to_string(), "x".to_string(),
+          "_atom_site.label_atom_id".to_string()));
+
+    // Cartesian coordinates with neither mmCIF items nor fractional
+    // coordinates.
+    let cif = atoms("_atom_site.id\n_atom_site.type_symbol\n",
+        "1 C 1.0 2.0 3.0");
+    assert_eq!(read_text(&cif).unwrap_err(), CluEError::CifMissingItem(
+          "test.cif".to_string(), "x".to_string(),
+          "_atom_site.label_atom_id (mmCIF) or _atom_site.fract_x (core CIF)"
+          .to_string()));
+  }
+  //----------------------------------------------------------------------------
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>

@@ -26,6 +26,10 @@ use std::collections::{BTreeMap, HashMap};
 // mismatched base pairs ("mismat") are not bonds.
 const COVALENT_CONNECTIONS: [&str;6] = ["covale", "covale_base",
   "covale_phosphate", "covale_sugar", "disulf", "metalc"];
+// `_atom_site` items of mmCIF that the core CIF dictionary does not have.
+pub(crate) const MMCIF_ONLY_ATOM_SITE_TAGS: [&str;3] = [
+  "_atom_site.label_atom_id", "_atom_site.auth_atom_id",
+  "_atom_site.group_PDB"];
 // The tolerance for comparing `_atom_sites.fract_transf_matrix` with the
 // inverse of the cell edges, relative to the largest element.
 const FRACT_TRANSF_TOLERANCE: f64 = 1e-4;
@@ -34,9 +38,14 @@ const FRACT_TRANSF_TOLERANCE: f64 = 1e-4;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This function returns `true` if `block` holds a PDBx/mmCIF structure:
-/// atoms with Cartesian coordinates (`_atom_site.Cartn_x`).
+/// atoms with Cartesian coordinates (`_atom_site.Cartn_x`) and an item that
+/// only mmCIF has (`MMCIF_ONLY_ATOM_SITE_TAGS`).
+/// The DDLm core dictionary spells its Cartesian coordinates
+/// `_atom_site.Cartn_x` too, so the coordinates alone do not tell the
+/// formats apart.
 pub fn is_mmcif(block: &DataBlock) -> bool{
   block.contains("_atom_site.cartn_x")
+    && block.find_tag(&MMCIF_ONLY_ATOM_SITE_TAGS).is_some()
 }
 //------------------------------------------------------------------------------
 /// This function reads model `model_idx` (0 for the first) of the
@@ -206,8 +215,10 @@ fn read_atoms(block: &DataBlock, filename: &str, model_idx: usize)
   let chains = column(&["_atom_site.auth_asym_id", "_atom_site.label_asym_id"])?;
   let models = column(&["_atom_site.pdbx_PDB_model_num"])?;
   // Items that identify atoms for bonds.
-  let label_names = column(&["_atom_site.label_atom_id",
-    "_atom_site.auth_atom_id"])?;
+  // Bonds and duplicate atoms are found by atom name, so a block without
+  // atom names cannot be read.
+  let label_names = Some(required_column(block, &["_atom_site.label_atom_id",
+    "_atom_site.auth_atom_id"], filename)?);
   let label_components = column(&["_atom_site.label_comp_id",
     "_atom_site.auth_comp_id"])?;
   let label_asym = column(&["_atom_site.label_asym_id",

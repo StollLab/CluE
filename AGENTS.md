@@ -87,8 +87,20 @@ src/
                      keys are errors) and `Config::check_completeness`
     particle_config.rs  per-group / per-isotope particle settings
     command_line_input.rs  CLI flags (-c, -h, -l, -V, -W, -O)
-  structure/         structure input (pdb.rs, gro.rs), particle filters,
-                     exchange groups, extended (periodic) structures
+  structure.rs       `Structure`; `read_structure_file` picks the reader (CIF by
+                     extension `.cif`/`.mmcif` or a first line `data_`, PDB otherwise)
+  structure/         structure input and output (pdb.rs reads and writes PDB,
+                     gro.rs writes GRO), particle filters, exchange groups,
+                     extended (periodic) structures
+    cell.rs          `cell_edges_from_parameters` (CRYST1 / `_cell` convention)
+    cif.rs           `parse_cif`: picks the data block and the mmCIF or core CIF reader
+    cif/syntax.rs    CIF 1.1 and CIF 2.0 tokenizer (`Document`, `DataBlock`, `Value`)
+    cif/mmcif.rs     PDBx/mmCIF `_atom_site`, `_chem_comp_bond`, `_struct_conn` -> `RawStructure`
+    cif/core_cif.rs  core CIF `_atom_site`, `_geom_bond`, site symmetry -> `RawStructure`
+    symmetry.rs      `SymmetryOperation` ("-x+1/2,y,-z", or from Cartesian SMTRY),
+                     `SymmetryCode` ("4_565"); format-independent
+    raw_structure.rs `RawStructure` (atoms, bonds with symmetry codes, cell,
+                     operators) -> `Structure`, with expansion to P 1
   cluster/           adjacency lists, cluster finding, partitioning
                      (partition.rs, methyl_clusters.rs), cluster TOML I/O
   quantum/           spin Hamiltonian construction and coupling tensors
@@ -100,6 +112,7 @@ src/
 build.rs             records the rustc version (`CLUE_RUSTC_VERSION`) for the manifest
 tests/test_1omp.rs   integration test: compares a full run to a reference signal
 tests/test_gcce.rs   integration test: gCCE run against the same reference (looser tolerance)
+tests/test_1omp_mmcif.rs  integration test: the 1omp run read from the mmCIF copy of the PDB file
 assets/              structures, TOML configs, and reference CSVs used by tests
 pyclue/src/          current Python bindings (py_*.rs wrappers around the core crate)
 pyclue/dev_src/, pyclue/old_src/  older/experimental copies; do not edit unless asked

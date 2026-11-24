@@ -99,6 +99,15 @@ pub struct Config{
 
   // Structure
   pub clash_distance: Option<f64>, 
+  /// `structure.clash_distance_pbc` (meters) has two uses.
+  /// With `replicate_unit_cell`, active particles in other unit cells that
+  /// are closer than it to an active particle are made inactive
+  /// (`trim_pbc_clashes`).
+  /// When a structure file is expanded with its symmetry operators (CIF
+  /// symmetry operators, PDB REMARK 290 SMTRY records), symmetry images of
+  /// one atom closer than it are one site; if it is unset, not finite, or
+  /// not positive, that distance is 0.01 angstroms
+  /// (`raw_structure::site_tolerance()`).
   pub clash_distance_pbc: Option<f64>,
   pub extracell_particles: Vec::<ParticleConfig>,
   /// The entries of structure.file (`expand_structure_files()`).
@@ -107,6 +116,10 @@ pub struct Config{
   pub resolved_structures: Option<Vec::<StructureInput>>,
   pub max_spherical_tensor_rank: Option<usize>,
   pub particles: Vec::<ParticleConfig>,
+  /// `structure.pdb_model_index` selects the model (0 for the first): the
+  /// MODEL/ENDMDL blocks of a PDB file, or the distinct values of
+  /// `_atom_site.pdbx_PDB_model_num` of a PDBx/mmCIF file in the order of
+  /// first appearance; a core CIF file has one model.
   pub pdb_model_index: Option<usize>,
   pub replicate_unit_cell: Option<ReplicateUnitCell>,
   pub radius: Option<f64>,

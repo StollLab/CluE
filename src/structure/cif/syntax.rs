@@ -1413,6 +1413,15 @@ _e ''\n_u 'a\"'\n", MAGIC);
     assert_eq!(block.value("_e").unwrap(), &text("", Delimiter::SingleQuote));
     assert_eq!(block.value("_u").unwrap(), &text("a\"", Delimiter::SingleQuote));
 
+    // Quotes after the first character of an unquoted value are part of
+    // the value, in both versions.
+    let cif = "data_a\n_b a'b\n_c a\"b\n";
+    let cif_2 = format!("{}{}", MAGIC, cif);
+    for block in [single_block(cif), single_block_2(&cif_2)]{
+      assert_eq!(block.value("_b").unwrap(), &text("a'b", Delimiter::Bare));
+      assert_eq!(block.value("_c").unwrap(), &text("a\"b", Delimiter::Bare));
+    }
+
     // A quoted string cannot span lines.
     let (line, _) = syntax_error(&format!("{}data_a\n_s 'a\nb'\n", MAGIC));
     assert_eq!(line, 3);
@@ -1474,21 +1483,24 @@ _m [ 'q r' # comment\n  . ]\n", MAGIC);
     assert_eq!(block.value("_l").unwrap(), &number("[a]"));
     assert_eq!(block.value("_t").unwrap(), &number("{x}"));
 
-    // Errors.
-    for (cif, line) in [
-      ("data_a\n_l [1 _x\n", 3),          // a data name in a list
-      ("data_a\n_l [1 2\n", 3),           // no closing ]
-      ("data_a\n_t {a:1}\n", 3),          // a key that is not quoted
-      ("data_a\n_t {'a' :1}\n", 3),       // whitespace before the colon
-      ("data_a\n_t {'a':}\n", 3),         // no value
-      ("data_a\n_l [1}\n", 3),            // } in a list
-      ("data_a\n_l 1]\n", 3),             // ] outside a list
-      ("data_a\n_l x[1]\n", 3),           // no whitespace before [
-      ("data_a\n_l [1]x\n", 3),           // no whitespace after ]
-      ("data_a\n_l 'a'b\n", 3),           // no whitespace after '
+    // Errors, with a part of the reason, so that each case fails for the
+    // reason given in its comment.
+    for (cif, line, reason) in [
+      ("data_a\n_l [1 _x\n", 3, "data name or reserved word"),
+      ("data_a\n_l [1 2\n", 3, "no closing ]"),
+      ("data_a\n_t {a:1}\n", 3, "key must be a string in quotes"),
+      ("data_a\n_t {'a' :1}\n", 3, "followed directly by a colon"),
+      ("data_a\n_t {'a':}\n", 3, "has no value"),
+      ("data_a\n_l [1}\n", 3, "} closes no table"),
+      ("data_a\n_l 1]\n", 3, "] closes no list"),
+      ("data_a\n_l x[1]\n", 3, "separated from the value before it"),
+      ("data_a\n_l [1]x\n", 3, "followed by \"x\" without whitespace"),
+      ("data_a\n_l 'a'b\n", 3, "followed by \"b\" without whitespace"),
     ]{
-      let (error_line, _) = syntax_error(&format!("{}{}", MAGIC, cif));
+      let (error_line, error_reason) = syntax_error(&format!("{}{}", MAGIC,
+            cif));
       assert_eq!(error_line, line, "{:?}", cif);
+      assert!(error_reason.contains(reason), "{:?}: {}", cif, error_reason);
     }
   }
   //----------------------------------------------------------------------------

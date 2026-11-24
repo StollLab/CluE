@@ -14,6 +14,105 @@ NOTE:
   renamed"); entries written before that name them include and exclude.
 
 ADDED:
+  CIF structure files (plan_cif.md). structure.file can name a PDBx/mmCIF
+  file or a core (small-molecule) CIF file, in CIF 1.1 or CIF 2.0 syntax.
+  A file is read as CIF if its name ends in .cif or .mmcif (any case) or
+  if its first line that is not blank or a comment starts with "data_";
+  every other file is read as PDB, as before. Compressed files (.gz) are
+  not read (new error CompressedStructureFile). The CIF reader is written
+  in CluE and adds no dependency.
+  * PDBx/mmCIF: a data block is mmCIF if it has _atom_site.Cartn_x and
+    _atom_site.label_atom_id, _atom_site.auth_atom_id or
+    _atom_site.group_PDB. The particle fields are those a PDB file of the
+    same entry gives: auth_atom_id, auth_comp_id, auth_seq_id and
+    auth_asym_id, or the label_* items if those are missing; the serial is
+    _atom_site.id (atoms are numbered from 1 if an ID is not a number);
+    the element is type_symbol, or else it is read from the atom name with
+    the rules for PDB files. structure.pdb_model_index selects the n-th
+    distinct _atom_site.pdbx_PDB_model_num (0 for the first). All alternate
+    locations are read, as for PDB files, and their number is printed.
+    Bonds are only those written in the file: _chem_comp_bond rows apply
+    to every residue instance of their component (rows with atoms that an
+    instance does not have are skipped), and _struct_conn rows with
+    conn_type_id covale, covale_base, covale_phosphate, covale_sugar,
+    disulf or metalc are bonds (hydrog and mismat are not). Residues
+    without bonds are reported. The cell (_cell) has the convention of the
+    PDB CRYST1 record; if _atom_sites.fract_transf_matrix does not match
+    it, the run stops (CifCellConventionMismatch).
+  * Core CIF: the data block with _atom_site items is used (an error if
+    several blocks have them); structure.pdb_model_index must be 0.
+    Atoms are the _atom_site rows with fractional coordinates; the name is
+    _atom_site_label, the serial the row number from 1, and residue and
+    chain are not set. The element is _atom_site_type_symbol without a
+    charge ("O2-" is O), or else the start of the label ("Cl1" is Cl,
+    "C12A" is C). Dummy atoms (_atom_site_calc_flag dum) are left out.
+    Bonds are the _geom_bond rows, with their site symmetry codes ("4_565";
+    "." or a missing code is the identity). Hydrogen atoms without bonds
+    are reported: SHELXL leaves out bonds to riding hydrogen atoms by
+    default, and CluE uses only the bonds of the file.
+  * Core CIF data names are read in the DDL1 (_cell_length_a) and the
+    dotted (_cell.length_a) spelling; mmCIF names are dotted. CIF 2.0 files (first line "#\#CIF_2.0")
+    are read with the CIF 2.0 rules: strict UTF-8, quoted strings that end
+    at the first matching quote, triple-quoted strings, and lists and
+    tables. A list or table where CluE expects one value is an error
+    (CifUnexpectedValueType).
+  Generated test files: assets/TEMPO.cif and
+  assets/1omp_K26R1_0.003228966616048703.cif were written by a script (not
+  in the repository) from the PDB files of the same name; they keep the
+  coordinate strings, and their bonds are the CONECT bonds of the PDB
+  files, written as _chem_comp_bond rows where a bond is the same in every
+  instance of the component and as _struct_conn rows (covale) otherwise.
+  Both give the same particles and bonds as the PDB files, and the 1omp
+  run from the mmCIF file gives the reference signal
+  (tests/test_1omp_mmcif.rs). assets/VO(TCPP-Zn2-bpy)_cif2.cif is the core
+  CIF file assets/VO(TCPP-Zn2-bpy).cif converted to CIF 2.0 by a script
+  (magic line, dotted names, _atom_site.site_symmetry_order, one
+  triple-quoted value).
+  New errors: CifCellConventionMismatch, CifInvalidCell, CifMissingItem,
+  CifModelNotFound, CifMultipleAtomBlocks, CifNoAtomBlock, CifSyntax,
+  CifUnexpectedValueType, CifUnknownBondAtom, CifValueNotANumber,
+  CompressedStructureFile.
+
+  Expansion of structure files to space group P 1. If a structure file
+  lists symmetry operators that are not all the identity, CluE applies
+  them to every atom and builds the full unit cell; there is no setting to
+  turn this off. Operators are read from CIF files
+  (_space_group_symop_operation_xyz or _symmetry_equiv_pos_as_xyz, in
+  either spelling) and from the REMARK 290 SMTRY records of PDB files (see
+  CHANGED). The expansion needs a unit cell, and the operators must
+  contain the identity, be distinct, and be closed under composition.
+  * The atoms of the file keep their coordinates and serials; the images
+    under the other operators are moved into the unit cell (fractional
+    coordinates in [0,1)) and numbered after the largest serial, by
+    operator and then by atom. Images keep the name, residue, chain and
+    element of their atom, so groups select all equivalent atoms. The
+    space group becomes "P 1", so structure.replicate_unit_cell works.
+  * Symmetry images of one atom closer than the site tolerance are one
+    atom (atoms on special positions). The site tolerance is
+    structure.clash_distance_pbc if it is set, finite and positive, and
+    0.01 angstroms otherwise (see CHANGED). Images of different atoms are
+    never merged. Images of one atom that are kept but are closer than
+    0.5 angstroms are listed as possible disorder about a symmetry element.
+  * In core CIF files, the number of images of each atom is checked
+    against its site symmetry, if the file gives it:
+    _atom_site_site_symmetry_order (images = number of operators / order)
+    or _atom_site_site_symmetry_multiplicity (images = multiplicity). The
+    deprecated _atom_site_symmetry_multiplicity and SHELXL-97's misspelled
+    _atom_site_symetry_multiplicity are used with whichever of the two
+    meanings fits every atom of the file.
+  * Bonds are added between the images of their atoms for every operator,
+    using the symmetry codes of the file. Bonds of an atom to its own
+    image are counted and not added. Without operators, or with only the
+    identity, bonds to other unit cells (codes such as 1_556) are kept if
+    the file has a unit cell, and bonds with other operators are counted
+    and not added.
+  * For an mmCIF entry that lists operators, the result is the full unit
+    cell, not the asymmetric unit.
+  New errors: InvalidSymmetryCode, InvalidSymmetryOperation,
+  SymmetryCodeUnknownOperator, SymmetryImageCountMismatch,
+  SymmetryOperatorsNotAGroup, SymmetryOperatorsRepeated,
+  SymmetryOperatorsWithoutIdentity, SymmetryWithoutCell.
+
   For the detected-spin operators per orientation (plan_populations.md,
   Stage 2): ClusterSpinOperators::set_detected_spin, which rebuilds the
   detected-spin density matrix, detection operator and pulses from the
@@ -169,6 +268,34 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  PDB files with REMARK 290 SMTRY records are expanded to space group
+  P 1 (see ADDED, "Expansion of structure files to space group P 1").
+  Before, CluE read only the atoms of the file. A PDB file of a wwPDB
+  entry holds the asymmetric unit, so the structure now has one copy of it
+  per operator (for 1CRN, P 1 21 1: 654 atoms instead of 327), with
+  serials after the largest serial of the file. The SMTRY rotations and
+  translations act on the Cartesian coordinates of the file; they are
+  converted to fractional coordinates of the CRYST1 cell, and a rotation
+  that does not become an integer matrix there is an error. Operators
+  other than the identity need a CRYST1 unit cell (SymmetryWithoutCell).
+  PDB files without SMTRY records, or with only the identity, give the
+  same structure as before. A file that already holds the full unit cell
+  but keeps the REMARK 290 records of its source would be expanded again,
+  with images of different atoms on top of each other; remove the
+  REMARK 290 records from such a file. The wwPDB mmCIF file of the same
+  entry may list no symmetry operators (1CRN lists none), and is then not
+  expanded, so the PDB and mmCIF files of one entry can give different
+  structures. CONECT records are read as before, including a record that
+  names its own atom.
+
+  structure.clash_distance_pbc has a second use: when a structure file is
+  expanded with its symmetry operators, symmetry images of one atom closer
+  than it are one atom. If it is not set, or not finite, or not positive,
+  that distance is 0.01 angstroms (the default of clash_distance); zero or
+  a negative value does not turn the merging off. Its first use, with
+  structure.replicate_unit_cell, is unchanged, and it still has no default
+  there.
+
   cluster_expansion.method = "appa" and "lce" now run. Every run stopped
   with "analytic 2-CCE cannot work with clusters of size 1": the cluster
   expansion evaluates the empty cluster and the single spins, and

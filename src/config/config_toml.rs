@@ -74,10 +74,14 @@ pub struct StructureTOML{
   /// A path, glob, or weights csv file, or an array of them, each a string
   /// or a table {file, weight}; converted by `StructureFileSpec::from_toml()`.
   pub file: Option<toml::Value>,
+  /// The model to read: a PDB MODEL, or an mmCIF
+  /// `_atom_site.pdbx_PDB_model_num` (see `Config::pdb_model_index`).
   pub pdb_model_index: Option<usize>,
   pub radius: Option<f64>,
   pub replicate_unit_cell: Option<toml::Value>,
   pub clash_distance: Option<f64>,
+  /// Also the distance within which symmetry images of one atom are one
+  /// site (see `Config::clash_distance_pbc`).
   pub clash_distance_pbc: Option<f64>,
 }
 //------------------------------------------------------------------------------

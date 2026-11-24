@@ -1,4 +1,6 @@
 use crate::clue_errors::CluEError;
+use crate::space_3d::Vector3D;
+use crate::structure::reciprocal_vectors;
 
 // This module holds crystallographic symmetry operators and symmetry codes,
 // independent of the file format they are read from.
@@ -14,6 +16,12 @@ use crate::clue_errors::CluEError;
 // tolerance separates them, and it accepts translations written as decimals
 // with three or more digits, such as 0.333 for 1/3.
 const TRANSLATION_TOLERANCE: f64 = 1e-3;
+// The tolerance for rounding the elements of a rotation that is converted
+// from Cartesian to fractional coordinates. The cell parameters of a PDB
+// CRYST1 record (three decimals for lengths, two for angles) and the six
+// decimals of REMARK 290 SMTRY records make the elements differ from
+// integers by about 1e-4 at most.
+const ROTATION_TOLERANCE: f64 = 1e-2;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// `SymmetryOperation` is a symmetry operator that acts on fractional
@@ -109,6 +117,60 @@ impl SymmetryOperation{
       }
     }
     out
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the operator that acts on Cartesian coordinates
+  /// r (meters) as r' = `rotation` r + `translation` (`translation` in
+  /// meters), as an operator on the fractional coordinates of the cell with
+  /// edges `cell_edges`.
+  /// With A the matrix whose columns are the cell edges, r = A f, so
+  /// f' = (A^-1 R A) f + A^-1 t; the rows of A^-1 are the reciprocal vectors
+  /// of the cell.
+  /// The fractional rotation of a symmetry operator of the lattice is an
+  /// integer matrix; elements within `ROTATION_TOLERANCE` of an integer are
+  /// rounded to it. The translation is not rounded.
+  /// `text` names the operator in error messages.
+  /// It errs if the cell has no volume, or if the fractional rotation is not
+  /// an integer matrix with determinant 1 or -1, which is the case if the
+  /// operator is given in another Cartesian frame than the cell.
+  pub fn from_cartesian(text: &str, rotation: &[[f64;3];3],
+      translation: &[f64;3], cell_edges: &[Vector3D])
+    -> Result<Self,CluEError>
+  {
+    let error = |reason: String| CluEError::InvalidSymmetryOperation(
+        text.to_string(), reason);
+    let Some(reciprocal) = reciprocal_vectors(cell_edges) else{
+      return Err(error("the unit cell has no volume, so the operator cannot \
+be converted to fractional coordinates".to_string()));
+    };
+
+    let mut fractional_rotation = [[0;3];3];
+    let mut fractional_translation = [0.0;3];
+    for (ii, g) in reciprocal.iter().enumerate(){
+      for (jj, edge) in cell_edges.iter().enumerate(){
+        // (A^-1 R A)_ij = g_i . (R a_j)
+        let rotated = Vector3D::from([0,1,2].map(|row| (0..3)
+              .map(|col| rotation[row][col]*edge.elements[col]).sum::<f64>()));
+        let element = g.dot(&rotated);
+        let rounded = element.round();
+        if (element - rounded).abs() > ROTATION_TOLERANCE{
+          return Err(error(format!("its rotation in the fractional \
+coordinates of the unit cell has the element {} in row {}, column {}, which \
+is not an integer; the operator may be in another Cartesian frame than the \
+unit cell", element, ii + 1, jj + 1)));
+        }
+        fractional_rotation[ii][jj] = rounded as i32;
+      }
+      fractional_translation[ii] = g.dot(&Vector3D::from(*translation));
+    }
+
+    let det = determinant(&fractional_rotation);
+    if det != 1 && det != -1{
+      return Err(error(format!(
+              "its rotation has determinant {}, but it must be 1 or -1", det)));
+    }
+    Ok(SymmetryOperation{rotation: fractional_rotation,
+      translation: fractional_translation})
   }
   //----------------------------------------------------------------------------
 }
@@ -400,6 +462,64 @@ mod tests{
 
     let code = SymmetryCode{operator: 0, translation: [5,0,-6]};
     assert_eq!(code.to_string(), "1 (5,0,-6)");
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_symmetry_operation_from_cartesian(){
+    use crate::physical_constants::ANGSTROM;
+    use crate::structure::cell::cell_edges_from_parameters;
+    let identity = [[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]];
+    let close = |op: &SymmetryOperation, expected: &SymmetryOperation|{
+      assert_eq!(op.rotation, expected.rotation);
+      for ii in 0..3{
+        assert!((op.translation[ii] - expected.translation[ii]).abs() < 1e-9,
+            "{:?} {:?}", op, expected);
+      }
+    };
+
+    // P 1 21 1 in a monoclinic cell: the screw axis along b, with half of
+    // b = 20 A as the Cartesian translation (REMARK 290 SMTRY, operator 2).
+    let edges = cell_edges_from_parameters(10.0, 20.0, 30.0, 90.0, 100.0,
+        90.0);
+    let op = SymmetryOperation::from_cartesian("2",
+        &[[-1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,-1.0]],
+        &[0.0, 10.0*ANGSTROM, 0.0], &edges).unwrap();
+    close(&op, &SymmetryOperation::parse("-x,y+1/2,-z").unwrap());
+    let op = SymmetryOperation::from_cartesian("1", &identity, &[0.0;3],
+        &edges).unwrap();
+    assert!(op.is_identity());
+
+    // A threefold axis along c in a hexagonal cell, with the six decimals
+    // of SMTRY records: a goes to b and b to -a-b, so "-y,x-y,z+1/3".
+    let edges = cell_edges_from_parameters(10.0, 10.0, 15.0, 90.0, 90.0,
+        120.0);
+    let threefold = [[-0.5,-0.866025,0.0],[0.866025,-0.5,0.0],[0.0,0.0,1.0]];
+    let op = SymmetryOperation::from_cartesian("2", &threefold,
+        &[0.0, 0.0, 5.0*ANGSTROM], &edges).unwrap();
+    close(&op, &SymmetryOperation::parse("-y,x-y,z+1/3").unwrap());
+
+    // A fourfold axis does not map the hexagonal lattice onto itself.
+    let fourfold = [[0.0,-1.0,0.0],[1.0,0.0,0.0],[0.0,0.0,1.0]];
+    match SymmetryOperation::from_cartesian("3", &fourfold, &[0.0;3], &edges){
+      Err(CluEError::InvalidSymmetryOperation(text, reason)) => {
+        assert_eq!(text, "3");
+        assert!(reason.contains("not an integer"), "{}", reason);
+      },
+      other => panic!("{:?}", other),
+    }
+    // An integer matrix with determinant 0.
+    let edges = cell_edges_from_parameters(10.0, 10.0, 10.0, 90.0, 90.0,
+        90.0);
+    let singular = [[1.0,0.0,0.0],[1.0,0.0,0.0],[0.0,0.0,1.0]];
+    assert!(matches!(SymmetryOperation::from_cartesian("4", &singular,
+          &[0.0;3], &edges),
+        Err(CluEError::InvalidSymmetryOperation(_, reason))
+          if reason.contains("determinant 0")));
+    // No unit cell.
+    assert!(matches!(SymmetryOperation::from_cartesian("1", &identity,
+          &[0.0;3], &[]),
+        Err(CluEError::InvalidSymmetryOperation(_, reason))
+          if reason.contains("no volume")));
   }
   //----------------------------------------------------------------------------
 }

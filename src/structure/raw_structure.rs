@@ -101,6 +101,9 @@ impl RawStructure{
   /// cell or if the images are not translated; `reconnect_bonds()` moves the
   /// bonded atoms next to each other later.
   /// Other bonds are not added, and they are counted in a message.
+  /// A bond of an atom to itself with the same symmetry code at both ends
+  /// is not a bond: like `AdjacencyList::connect(m,m)`, it only marks the
+  /// atom (each of its images) as a vertex of the bond graph.
   ///
   /// Otherwise the structure is expanded to space group P 1: each operator
   /// is applied to each particle.
@@ -200,7 +203,13 @@ impl RawStructure{
         continue;
       }
       if bond.i == bond.j{
-        report.n_self_image += 1;
+        if bond.code_i == bond.code_j{
+          // A bond of an atom to itself only activates its vertex, as
+          // `AdjacencyList::connect()` does (PDB CONECT records can give it).
+          connections.connect(bond.i, bond.i);
+        }else{
+          report.n_self_image += 1;
+        }
         continue;
       }
       connections.connect(bond.i, bond.j);
@@ -320,7 +329,13 @@ impl RawStructure{
         let idx_i = image_of[bond.i][compositions[k][bond.code_i.operator]];
         let idx_j = image_of[bond.j][compositions[k][bond.code_j.operator]];
         if idx_i == idx_j{
-          is_self_image = true;
+          if bond.i == bond.j && bond.code_i == bond.code_j{
+            // A bond of an atom to itself only activates its vertex, as
+            // in `into_structure_without_expansion()`.
+            connections.connect(idx_i, idx_i);
+          }else{
+            is_self_image = true;
+          }
           continue;
         }
         connections.connect(idx_i, idx_j);
@@ -760,7 +775,8 @@ mod tests{
     let mut raw_structure = raw(particles, p4());
     raw_structure.bonds = vec![bond(0, 0, "1_555", "3"),
       bond(1, 1, "1_555", "2_555"), bond(1, 0, "1_555", "4")];
-    let (structure, report) = raw_structure.build_structure(1e-12).unwrap();
+    let (structure, report) = raw_structure.clone().build_structure(1e-12)
+      .unwrap();
 
     // The images of C13 form a ring of 4 bonds, each N2 bond to C13 gives 
     // 4 bonds, and the bond of N2 to itself is not added.
@@ -771,6 +787,20 @@ mod tests{
         &vec![0, 2, 3, 4]);
     for idx in [0,2,3,4]{
       assert_eq!(structure.connections.get_neighbors(idx).unwrap().len(), 3);
+    }
+
+    // A bond of an atom to itself with the same code at both ends (a PDB
+    // CONECT record that names its own atom) is not counted, and it
+    // activates the vertex of each image, as `AdjacencyList::connect(m,m)`
+    // does.
+    raw_structure.bonds = vec![bond(0, 0, "2_555", "2_555"),
+      bond(1, 1, "1_555", "1_555")];
+    let (structure, report) = raw_structure.build_structure(1e-12).unwrap();
+    assert_eq!(report.n_self_image, 0);
+    assert_eq!(count_bonds(&structure), 0);
+    for idx in 0..5{
+      assert_eq!(structure.connections.get_neighbors(idx), Some(&vec![]),
+          "{}", idx);
     }
   }
   //----------------------------------------------------------------------------
@@ -789,12 +819,14 @@ mod tests{
     let mut raw_structure = raw(particles.clone(), 
         vec![SymmetryOperation::identity()]);
     raw_structure.bonds = bonds[0..3].to_vec();
+    raw_structure.bonds.push(bond(2, 2, "1_555", "1_555"));
     let (structure, report) = raw_structure.clone().build_structure(1e-12)
       .unwrap();
 
     let mut connections = AdjacencyList::with_capacity(3);
     connections.connect(0,1);
     connections.connect(0,2);
+    connections.connect(2,2);
     let expected = Structure::new(particles.clone(), connections, vo_cell());
     assert_eq!(structure.bath_particles.len(), 3);
     for (p, q) in structure.bath_particles.iter()

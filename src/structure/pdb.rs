@@ -5,7 +5,10 @@ use crate::elements::Element;
 use crate::physical_constants::ANGSTROM;
 use crate::structure::cell::cell_edges_from_parameters;
 use crate::isotopes::Isotope;
-use crate::structure::{Structure, particle::Particle};
+use crate::structure::{Structure, particle::Particle, reciprocal_vectors};
+use crate::structure::raw_structure::{DEFAULT_SITE_TOLERANCE, RawBond,
+  RawStructure};
+use crate::structure::symmetry::{SymmetryCode, SymmetryOperation};
 use crate::space_3d::Vector3D;
 
 use std::io::BufRead;
@@ -23,8 +26,27 @@ const PDB_MAX_RESIDUE_SEQUENCE_NUMBER: usize = 9_999;
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This function reads a PDB file and tries to build a `Structure`.
 /// If it cannot it will err.
+/// If the file lists symmetry operators (REMARK 290 SMTRY), the structure
+/// is expanded to space group P 1 (see `read_pdb()`) with the default site
+/// tolerance `DEFAULT_SITE_TOLERANCE`; runs read files with
+/// `read_structure_file()`, which uses `structure.clash_distance_pbc`.
 pub fn parse_pdb(filename: &str,target_model: usize) 
   -> Result< Structure, CluEError>
+{
+  read_pdb(filename, target_model)?.into_structure(DEFAULT_SITE_TOLERANCE)
+}
+//------------------------------------------------------------------------------
+/// This function reads model `target_model` (0 for the first) of the PDB 
+/// file `filename` into a `RawStructure`: the atoms (ATOM and HETATM), the
+/// bonds (CONECT), the unit cell and space group (CRYST1), and the symmetry 
+/// operators (REMARK 290 SMTRY, see `parse_symmetry_operators()`).
+/// `RawStructure::into_structure()` builds the `Structure`; it expands the
+/// structure to space group P 1 if an operator is not the identity, and
+/// otherwise builds the `Structure` from the atoms, bonds, and cell as 
+/// they are.
+/// If it cannot it will err.
+pub fn read_pdb(filename: &str,target_model: usize) 
+  -> Result<RawStructure, CluEError>
 {
 
    let (n_atoms, _n_models) = count_pdb_atoms(filename)?;
@@ -38,14 +60,183 @@ pub fn parse_pdb(filename: &str,target_model: usize)
    let connections = parse_connections(filename,serial_to_index)?;
 
    let (cell_offsets, space_group) = parse_cell(filename)?;
-   
-   let mut structure = Structure::new(
-      bath_particles,
-      connections,
-      cell_offsets);
-   structure.space_group = space_group;
 
-   Ok(structure)
+   let operators = parse_symmetry_operators(filename, &cell_offsets)?;
+   let identity = SymmetryCode{
+     operator: operators.iter().position(|op| op.is_identity()).unwrap_or(0),
+     translation: [0;3],
+   };
+   
+   Ok(RawStructure{
+     filename: filename.to_string(),
+     particles: bath_particles,
+     site_symmetry: Vec::new(),
+     bonds: raw_bonds_from_adjacency(&connections, identity),
+     cell_edges: cell_offsets,
+     space_group,
+     operators,
+   })
+}
+//------------------------------------------------------------------------------
+// This function returns the bonds of `connections` as `RawBond`s between
+// the images of their atoms under the operator of `code`, each bond once,
+// with the lower index first.
+// A vertex that is active but has no neighbors, which `connect(m,m)` makes,
+// gives the bond (m,m), so that `RawStructure::into_structure()` builds the
+// same `AdjacencyList`.
+fn raw_bonds_from_adjacency(connections: &AdjacencyList, code: SymmetryCode)
+  -> Vec::<RawBond>
+{
+  let mut bonds = Vec::<RawBond>::new();
+  for m in 0..connections.len(){
+    let Some(neighbors) = connections.get_neighbors(m) else{
+      continue;
+    };
+    if neighbors.is_empty(){
+      bonds.push(RawBond{i: m, j: m, code_i: code, code_j: code});
+    }
+    for &n in neighbors.iter().filter(|&&n| n > m){
+      bonds.push(RawBond{i: m, j: n, code_i: code, code_j: code});
+    }
+  }
+  bonds
+}
+//------------------------------------------------------------------------------
+// This function reads the crystallographic symmetry operators of the PDB
+// file `filename` from its REMARK 290 SMTRY records, in the order of their
+// operator numbers' first appearance, and converts them to fractional
+// coordinates of the cell `cell_edges` (`SymmetryOperation::from_cartesian`).
+// Each operator has three records SMTRY1, SMTRY2, and SMTRY3, one for each
+// row of its Cartesian rotation (angstroms), followed by its translation:
+//   REMARK 290   SMTRY1   2 -1.000000  0.000000  0.000000       36.30027
+// https://www.wwpdb.org/documentation/file-format-content/format33/remarks1.html
+// It returns no operators if the file has no SMTRY records.
+// Without a unit cell, operators that are the identity are kept, and
+// any other operator is an error.
+fn parse_symmetry_operators(filename: &str, cell_edges: &[Vector3D])
+  -> Result<Vec::<SymmetryOperation>,CluEError>
+{
+  // Operator numbers with their rows: the rotation row and translation.
+  let mut rows = Vec::<(String,[Option<([f64;3],f64)>;3])>::new();
+
+  let file = match std::fs::File::open(filename){
+    Ok(file) => file,
+    Err(err) => return Err(CluEError::CannotOpenFile(
+        filename.to_string(), err.to_string())),
+  };
+  for (line_idx, line_result) in std::io::BufReader::new(file).lines()
+    .enumerate()
+  {
+    let line = match line_result{
+      Ok(line) => line,
+      Err(err) => return Err(CluEError::CannotReadFile(
+          filename.to_string(), err.to_string())),
+    };
+    let Some(SmtryRecord{row, number, rotation_row, translation})
+      = parse_smtry_line(&line)
+        .map_err(|err| locate_line_error(err, filename, line_idx + 1))?
+    else{
+      continue;
+    };
+    let position = match rows.iter().position(|(n, _)| *n == number){
+      Some(position) => position,
+      None => {
+        rows.push((number.clone(), [None;3]));
+        rows.len() - 1
+      },
+    };
+    if rows[position].1[row].is_some(){
+      return Err(CluEError::InvalidSymmetryOperation(
+            smtry_name(filename, &number), format!("SMTRY{} is given twice",
+              row + 1)));
+    }
+    rows[position].1[row] = Some((rotation_row, translation));
+  }
+
+  let has_cell = reciprocal_vectors(cell_edges).is_some();
+  let mut operators = Vec::<SymmetryOperation>::with_capacity(rows.len());
+  for (number, operator_rows) in rows.iter(){
+    let mut rotation = [[0.0;3];3];
+    let mut translation = [0.0;3];
+    for (row, operator_row) in operator_rows.iter().enumerate(){
+      let Some((rotation_row, t)) = operator_row else{
+        return Err(CluEError::InvalidSymmetryOperation(
+              smtry_name(filename, number), format!("SMTRY{} is missing",
+                row + 1)));
+      };
+      rotation[row] = *rotation_row;
+      translation[row] = t*ANGSTROM;
+    }
+
+    if has_cell{
+      operators.push(SymmetryOperation::from_cartesian(
+            &smtry_name(filename, number), &rotation, &translation,
+            cell_edges)?);
+      continue;
+    }
+    // Without a cell, only the identity can be read.
+    let is_identity = (0..3).all(|ii| translation[ii] == 0.0
+        && (0..3).all(|jj| rotation[ii][jj] == if ii == jj {1.0} else {0.0}));
+    if !is_identity{
+      return Err(CluEError::SymmetryWithoutCell(filename.to_string()));
+    }
+    operators.push(SymmetryOperation::identity());
+  }
+  Ok(operators)
+}
+//------------------------------------------------------------------------------
+// This function returns the name of the SMTRY operator `number` of the file 
+// `filename` for messages.
+fn smtry_name(filename: &str, number: &str) -> String{
+  format!("REMARK 290 SMTRY operator {} of \"{}\"", number, filename)
+}
+//------------------------------------------------------------------------------
+// `SmtryRecord` is a REMARK 290 SMTRY record: the row index `row` (0, 1, or
+// 2) of the operator `number`, the row `rotation_row` of its Cartesian 
+// rotation, and the element `translation` (angstroms) of its translation.
+#[derive(Debug,Clone,PartialEq)]
+struct SmtryRecord{
+  row: usize,
+  number: String,
+  rotation_row: [f64;3],
+  translation: f64,
+}
+//------------------------------------------------------------------------------
+// This function reads a REMARK 290 SMTRY record (see
+// `parse_symmetry_operators()`), or returns `None` if `line` is not an 
+// SMTRY record.
+// It errs with `CannotParseLine` if the record cannot be read.
+fn parse_smtry_line(line: &str) -> Result<Option<SmtryRecord>,CluEError>{
+  let Some(rest) = line.strip_prefix("REMARK 290") else{
+    return Ok(None);
+  };
+  let tokens = rest.split_whitespace().collect::<Vec::<&str>>();
+  let Some(row) = tokens.first().and_then(|t| t.strip_prefix("SMTRY")) else{
+    return Ok(None);
+  };
+  let error = || CluEError::CannotParseLine(line.to_string());
+  let row = match row{
+    "1" => 0,
+    "2" => 1,
+    "3" => 2,
+    _ => return Err(error()),
+  };
+  if tokens.len() != 6{
+    return Err(error());
+  }
+  let number = tokens[1];
+  if number.parse::<usize>().is_err(){
+    return Err(error());
+  }
+  let mut values = [0.0;4];
+  for (value, token) in values.iter_mut().zip(tokens[2..].iter()){
+    *value = match token.parse::<f64>(){
+      Ok(x) if x.is_finite() => x,
+      _ => return Err(error()),
+    };
+  }
+  Ok(Some(SmtryRecord{row, number: number.to_string(),
+    rotation_row: [values[0], values[1], values[2]], translation: values[3]}))
 }
 //------------------------------------------------------------------------------
 /// This function prints how many atoms with the element symbols D and T, 
@@ -1677,4 +1868,219 @@ mod tests {
     assert_eq!(file, "assets/no_such_file.pdb");
     assert!(!reason.is_empty());
   }
+  //----------------------------------------------------------------------------
+  // This function writes the REMARK 290 SMTRY records of the operator
+  // `number` with the Cartesian rotation `rotation` and the translation
+  // `translation` (angstroms).
+  fn smtry_lines(number: usize, rotation: [[f64;3];3], translation: [f64;3])
+    -> Vec::<String>
+  {
+    (0..3).map(|row| format!("REMARK 290   SMTRY{}{:>4}{:>10.6}{:>10.6}\
+{:>10.6}{:>15.5}", row + 1, number, rotation[row][0], rotation[row][1],
+          rotation[row][2], translation[row])).collect()
+  }
+  //----------------------------------------------------------------------------
+  // This function writes a carbon ATOM line with the serial `serial`, the 
+  // atom name `name` (four characters) and the coordinates `r` (angstroms).
+  fn carbon_line(serial: usize, name: &str, r: [f64;3]) -> String{
+    assert_eq!(name.len(), 4);
+    format!("ATOM  {:>5} {} {:>3} A{:>4}    {:>8.3}{:>8.3}{:>8.3}\
+{:>6.2}{:>6.2}          {:>2}", serial, name, "LIG", 1, r[0], r[1], r[2],
+        1.0, 0.0, "C")
+  }
+  //----------------------------------------------------------------------------
+  const IDENTITY: [[f64;3];3] = [[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]];
+  // The twofold axis along b (the y axis of the PDB frame) in a monoclinic
+  // cell.
+  const TWOFOLD_Y: [[f64;3];3] = [[-1.0,0.0,0.0],[0.0,1.0,0.0],
+    [0.0,0.0,-1.0]];
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_parse_smtry_line(){
+    let line = "REMARK 290   SMTRY2   2  0.000000  1.000000  0.000000       \
+18.53000";
+    assert_eq!(parse_smtry_line(line).unwrap(), Some(SmtryRecord{row: 1,
+          number: "2".to_string(), rotation_row: [0.0, 1.0, 0.0],
+          translation: 18.53}));
+    for other in ["REMARK 290", "REMARK 290       2555   -X,Y+1/2,-Z",
+      "REMARK 290   SMTRY",
+      "REMARK 280   SMTRY1   1  1.000000  0.000000  0.000000        0.00000",
+      "ATOM      1"]
+    {
+      if other == "REMARK 290   SMTRY"{
+        assert!(parse_smtry_line(other).is_err());
+      }else{
+        assert_eq!(parse_smtry_line(other).unwrap(), None, "{}", other);
+      }
+    }
+    for bad in [
+      "REMARK 290   SMTRY4   1  1.000000  0.000000  0.000000        0.00000",
+      "REMARK 290   SMTRY1   1  1.000000  0.000000  0.000000",
+      "REMARK 290   SMTRY1   a  1.000000  0.000000  0.000000        0.00000",
+      "REMARK 290   SMTRY1   1  1.000000  0.000000       NaN        0.00000",
+      "REMARK 290   SMTRY1   1  1.000000  0.000000  0.000000  0.00000  1.0",
+    ]{
+      assert_eq!(parse_smtry_line(bad), 
+          Err(CluEError::CannotParseLine(bad.to_string())), "{}", bad);
+    }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_pdb_symmetry_expansion(){
+    use crate::structure::cell::cell_edges_from_parameters;
+    // P 1 21 1 in a monoclinic cell with beta = 95 degrees: the screw axis
+    // takes (x,y,z) to (-x,y+1/2,-z) in fractional coordinates.
+    let edges = cell_edges_from_parameters(10.0, 12.0, 14.0, 90.0, 95.0,
+        90.0);
+    let mut lines = vec![cryst1_line([10.0,12.0,14.0], [90.0,95.0,90.0],
+        "P 1 21 1")];
+    lines.extend(smtry_lines(1, IDENTITY, [0.0;3]));
+    lines.extend(smtry_lines(2, TWOFOLD_Y, [0.0, 6.0, 0.0]));
+    lines.push(carbon_line(1, " C1 ", [2.0, 3.0, 4.0]));
+    lines.push(carbon_line(2, " C2 ", [3.5, 3.0, 4.0]));
+    lines.push("CONECT    1    2".to_string());
+    lines.push("CONECT    2    1".to_string());
+
+    let structure = parse_pdb_lines(&lines, "smtry_p21", 0).unwrap();
+    assert_eq!(structure.bath_particles.len(), 4);
+    assert_eq!(structure.space_group, Some("P 1".to_string()));
+    assert_eq!(structure.bath_particles.iter().map(|p| p.serial)
+        .collect::<Vec::<Option<u32>>>(), vec![Some(1),Some(2),Some(3),
+        Some(4)]);
+    assert_eq!(structure.bath_particles[2].name.as_deref(), Some("C1"));
+    // The atoms of the file keep their coordinates, and the images are in
+    // the unit cell.
+    let reciprocal = reciprocal_vectors(&edges).unwrap();
+    for idx in 0..2{
+      let r = &structure.bath_particles[idx].coordinates;
+      let f = [0,1,2].map(|ii| reciprocal[ii].dot(r));
+      let f_image = [-f[0], f[1] + 0.5, -f[2]].map(|x| x - x.floor());
+      let expected = &(&edges[0].scale(f_image[0]) 
+          + &edges[1].scale(f_image[1])) + &edges[2].scale(f_image[2]);
+      let image = &structure.bath_particles[idx + 2].coordinates;
+      assert!((image - &expected).norm() < 1e-6*ANGSTROM, "{}", idx);
+    }
+    assert_eq!(structure.bath_particles[0].coordinates, 
+        Vector3D::from([2.0*ANGSTROM, 3.0*ANGSTROM, 4.0*ANGSTROM]));
+    // The bond is added for each operator.
+    assert!(structure.connections.are_connected(0,1));
+    assert!(structure.connections.are_connected(2,3));
+    assert!(!structure.connections.are_connected(0,3));
+
+    // P 1 2 1: an atom on the twofold axis has one image.
+    let mut lines = vec![cryst1_line([10.0,12.0,14.0], [90.0,95.0,90.0],
+        "P 1 2 1")];
+    lines.extend(smtry_lines(1, IDENTITY, [0.0;3]));
+    lines.extend(smtry_lines(2, TWOFOLD_Y, [0.0;3]));
+    lines.push(carbon_line(1, " C1 ", [0.0, 3.0, 0.0]));
+    lines.push(carbon_line(2, " C2 ", [1.5, 3.0, 1.0]));
+    let structure = parse_pdb_lines(&lines, "smtry_p2", 0).unwrap();
+    assert_eq!(structure.bath_particles.len(), 3);
+    assert_eq!(structure.bath_particles[2].name.as_deref(), Some("C2"));
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_pdb_identity_smtry_changes_nothing(){
+    // TEMPO.pdb (P 1) read with and without the SMTRY records of P 1.
+    let text = std::fs::read_to_string("assets/TEMPO.pdb").unwrap();
+    let lines = text.lines().map(|line| line.to_string())
+      .collect::<Vec::<String>>();
+    let cryst1 = lines.iter().position(|line| line.starts_with("CRYST1"))
+      .unwrap();
+    let mut with_smtry = lines[..cryst1].to_vec();
+    with_smtry.extend(smtry_lines(1, IDENTITY, [0.0;3]));
+    with_smtry.extend(lines[cryst1..].iter().cloned());
+
+    let expected = parse_pdb("assets/TEMPO.pdb", 0).unwrap();
+    let structure = parse_pdb_lines(&with_smtry, "smtry_identity", 0)
+      .unwrap();
+    assert_eq!(structure.bath_particles.len(), expected.bath_particles.len());
+    for (p, q) in structure.bath_particles.iter()
+      .zip(expected.bath_particles.iter())
+    {
+      assert_eq!(p.coordinates, q.coordinates);
+      assert_eq!((&p.name, p.serial, p.element, &p.residue, &p.chain_id),
+          (&q.name, q.serial, q.element, &q.residue, &q.chain_id));
+    }
+    for idx in 0..expected.bath_particles.len(){
+      assert_eq!(structure.connections.get_neighbors(idx),
+          expected.connections.get_neighbors(idx));
+    }
+    assert_eq!(structure.cell_offsets, expected.cell_offsets);
+    assert_eq!(structure.space_group, expected.space_group);
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_pdb_conect_to_itself(){
+    // A CONECT record that names its own atom activates the atom in the 
+    // bond graph, as before the PDB reader used `RawStructure`.
+    let lines = vec![carbon_line(1, " C1 ", [0.0;3]),
+      carbon_line(2, " C2 ", [1.5, 0.0, 0.0]),
+      "CONECT    1    1".to_string()];
+    let structure = parse_pdb_lines(&lines, "conect_self", 0).unwrap();
+    assert_eq!(structure.connections.get_neighbors(0), Some(&vec![]));
+    assert_eq!(structure.connections.get_neighbors(1), None);
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_pdb_symmetry_errors(){
+    let cryst1 = cryst1_line([10.0,12.0,14.0], [90.0,95.0,90.0], "P 1 21 1");
+    let atom = carbon_line(1, " C1 ", [2.0, 3.0, 4.0]);
+    let operator_error = |result: Result<Structure,CluEError>, reason: &str|{
+      match result{
+        Err(CluEError::InvalidSymmetryOperation(name, error_reason)) => {
+          assert!(name.starts_with("REMARK 290 SMTRY operator 2 of "),
+              "{}", name);
+          assert!(error_reason.contains(reason), "{}", error_reason);
+        },
+        other => panic!("{:?}", other),
+      }
+    };
+
+    // A missing and a repeated row.
+    let mut lines = vec![cryst1.clone()];
+    lines.extend(smtry_lines(1, IDENTITY, [0.0;3]));
+    lines.extend(smtry_lines(2, TWOFOLD_Y, [0.0, 6.0, 0.0])[0..2].to_vec());
+    lines.push(atom.clone());
+    operator_error(parse_pdb_lines(&lines, "smtry_missing", 0),
+      "SMTRY3 is missing");
+    lines.insert(6, lines[5].clone());
+    operator_error(parse_pdb_lines(&lines, "smtry_twice", 0),
+      "SMTRY2 is given twice");
+
+    // A rotation that does not map the lattice onto itself.
+    let mut lines = vec![cryst1.clone()];
+    lines.extend(smtry_lines(1, IDENTITY, [0.0;3]));
+    lines.extend(smtry_lines(2, [[0.0,-1.0,0.0],[1.0,0.0,0.0],[0.0,0.0,1.0]],
+          [0.0;3]));
+    lines.push(atom.clone());
+    operator_error(parse_pdb_lines(&lines, "smtry_not_integer", 0),
+      "not an integer");
+
+    // A record that cannot be read names its line.
+    let mut lines = vec![cryst1.clone()];
+    lines.push("REMARK 290   SMTRY1   1  1.000000  0.000000".to_string());
+    lines.push(atom.clone());
+    assert!(matches!(parse_pdb_lines(&lines, "smtry_bad_line", 0),
+        Err(CluEError::CannotParseLineInFile(_, 2, ref line)) 
+        if *line == lines[1]));
+
+    // Operators other than the identity need a unit cell; the identity
+    // alone does not.
+    let mut lines = smtry_lines(1, IDENTITY, [0.0;3]);
+    lines.push(atom.clone());
+    assert_eq!(parse_pdb_lines(&lines, "smtry_identity_no_cell", 0).unwrap()
+        .bath_particles.len(), 1);
+    lines.extend(smtry_lines(2, TWOFOLD_Y, [0.0, 6.0, 0.0]));
+    assert!(matches!(parse_pdb_lines(&lines, "smtry_no_cell", 0),
+        Err(CluEError::SymmetryWithoutCell(_))));
+
+    // Operators without the identity.
+    let mut lines = vec![cryst1.clone()];
+    lines.extend(smtry_lines(2, TWOFOLD_Y, [0.0, 6.0, 0.0]));
+    lines.push(atom.clone());
+    assert!(matches!(parse_pdb_lines(&lines, "smtry_no_identity", 0),
+        Err(CluEError::SymmetryOperatorsWithoutIdentity(_))));
+  }
+
 }
