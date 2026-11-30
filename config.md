@@ -1,0 +1,582 @@
+# CluE Oxide input file reference (`config.toml`)
+
+> **AI-generated document.** This file was written by an AI coding agent
+> (Claude Opus 5.5, via Claude Code) from the source code. It has not been
+> reviewed line by line by a maintainer. Where it and the code disagree, the
+> code is right; please report or fix the discrepancy.
+>
+> **Code version.** This reference describes the input format of commit
+> `53a2f4094b53ca324487f234e03afcabd9cdf0b1` (`53a2f40`, "CIF 2", branch
+> `dev`, crate version `1.0.0-dev`). Keys, defaults, or behavior added or
+> changed after that commit are not covered.
+
+The sources of truth are:
+
+| What | Where |
+|------|-------|
+| Allowed keys per table | `src/config/validate.rs` (`*_KEYS`, `Schema`) |
+| Typed fields of each table | `src/config/config_toml.rs` |
+| Conversion to `Config`, units, defaults | `src/config.rs` (`set_from_config_toml`, `set_defaults`) |
+| Cross-key requirements | `Config::check_completeness` in `src/config/validate.rs` |
+| `[[groups]]` | `src/config/particle_config.rs`, `src/structure/particle_filter.rs` |
+| `pulse_sequence.sequence` | `src/config/pulse_sequence.rs` |
+| `structure.file` | `src/config/structure_files.rs` |
+
+## Contents
+
+1. [General rules](#1-general-rules)
+2. [Minimal example](#2-minimal-example)
+3. [`[units]`](#3-units)
+4. [`[structure]`](#4-structure)
+5. [`[detected_spin]`](#5-detected_spin)
+6. [`[conditions]`](#6-conditions)
+7. [`[orientations]`](#7-orientations)
+8. [`[pulse_sequence]`](#8-pulse_sequence)
+9. [`[cluster_expansion]`](#9-cluster_expansion)
+10. [`[cluster_expansion.clustering]`](#10-cluster_expansionclustering)
+11. [`[cluster_expansion.clustering.pair_cutoffs]`](#11-cluster_expansionclusteringpair_cutoffs)
+12. [`[run]`](#12-run)
+13. [`[output]`](#13-output)
+14. [`[[groups]]`](#14-groups)
+15. [Shared value forms: tensors, axes, matrices](#15-shared-value-forms)
+16. [Cross-key requirements](#16-cross-key-requirements)
+17. [Removed and moved keys](#17-removed-and-moved-keys)
+
+---
+
+## 1. General rules
+
+- **One TOML file.** Run with `clue_oxide config.toml`. Check it without
+  running with `clue_oxide -c config.toml` (`--check`): this parses the file,
+  applies defaults, runs the cross-key checks of section 16, expands
+  `structure.file` (without reading the structures), and reports what a run
+  would do with the output directory. Errors that need the structure (group
+  names used as references, overlapping groups, empty selections, the number
+  of tensor axes) are found only by a run.
+- **The top level holds only tables**: `units`, `structure`, `detected_spin`,
+  `groups` (array of tables), `conditions`, `orientations`, `pulse_sequence`,
+  `cluster_expansion`, `run`, `output`. Dotted keys are equivalent to tables
+  (`structure.radius = 10` at the top level is the same as `radius = 10`
+  under `[structure]`).
+- **Unknown or misplaced keys are errors.** Every key is checked against the
+  table that contains it. All bad keys are reported together with their full
+  path, e.g. `groups[2].require.elemnts: unknown key`, and a key used in the
+  wrong table names the table it belongs in. Keys of the pre-1.0.0 format get
+  a hint to their replacement (section 17).
+- **Relative paths** (`structure.file`, `orientations.file`,
+  `detected_spin.position` csv files, cluster files, partition-table csv
+  files, `output.directory`) are relative to the **current working
+  directory**, not to the directory of the input file.
+- **Integers vs. floats.** Keys stored as plain numbers (for example
+  `structure.radius`, `conditions.magnetic_field`, `tau_increments`,
+  `pair_cutoffs`, `orientations.vector`) accept TOML integers or floats.
+  Keys that CluE parses by hand require **floats** and reject integers:
+  tensor `values` and arrays, axis vectors, matrices
+  (`detection_operator`, `density_matrix`), coordinate positions,
+  `drop_probability`, `abundance_tolerance`, isotope `abundance`,
+  `exchange_coupling`, `c3_tunnel_splitting`. Write `1.0`, not `1`. In
+  `detected_spin.position`, integers have a different meaning (serial
+  numbers) than floats (coordinates).
+- **Strings are case sensitive** unless stated otherwise (only
+  `cluster_expansion.method` is case insensitive).
+- **Units.** Dimensioned inputs are read in the units of `[units]`
+  (section 3). Exceptions are stated per key (temperature is always in K,
+  g-values are dimensionless, `pair_cutoffs.delta_zeeman` is always in Hz).
+
+## 2. Minimal example
+
+```toml
+[structure]
+file = "assets/TEMPO.pdb"
+radius = 20                      # Å
+
+[detected_spin]
+position = [28, 29]              # centroid of the atoms with serials 28, 29
+
+[conditions]
+magnetic_field = 1.2             # T
+
+[pulse_sequence]
+sequence = "hahn"
+number_timepoints = [101]
+tau_increments = [0.01]          # μs
+
+[cluster_expansion]
+method = "cce"
+max_cluster_size = 2
+```
+
+`assets/1omp_K26R1_0.003228966616048703.toml` (CCE) and
+`assets/1omp_K26R1_0.003228966616048703_gcce.toml` (gCCE) are complete
+examples used by the integration tests.
+
+The settings without a default, which every run needs, are:
+`structure.file`, `structure.radius`, `detected_spin.position`,
+`conditions.magnetic_field`, `pulse_sequence.sequence`,
+`pulse_sequence.number_timepoints`, `pulse_sequence.tau_increments`,
+`cluster_expansion.method`, and `cluster_expansion.max_cluster_size`.
+
+---
+
+## 3. `[units]`
+
+All four keys are optional strings. The strings must match exactly
+(including the non-ASCII characters `Å` U+00C5 and `μ` U+03BC; `"A"` and
+`"us"` are rejected).
+
+| Key | Default | Allowed values |
+|-----|---------|----------------|
+| `distance` | `"Å"` | `"fm"`, `"pm"`, `"nm"`, `"μm"`, `"mm"`, `"cm"`, `"m"`, `"km"`, `"Å"` |
+| `energy` | `"MHz"` | `"Hz"`, `"kHz"`, `"MHz"`, `"GHz"`, `"THz"`, `"meV"`, `"eV"`, `"Eh"`, `"J"`, `"kJ"`, `"kJ/mol"`, `"cal/mol"`, `"cal"`, `"kcal"`, `"cm^-1"` |
+| `magnetic_field` | `"T"` | `"mT"`, `"T"`, `"mG"`, `"G"`, `"kG"` |
+| `time` | `"μs"` | `"ps"`, `"fs"`, `"ns"`, `"μs"`, `"ms"`, `"s"` |
+
+Energies are converted to frequencies (Hz), so `"MHz"` means h·MHz. The
+time unit is also used for the time column of the output signal files.
+
+## 4. `[structure]`
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `file` | string or array | **required** | Structure file(s); see below. |
+| `radius` | number (distance) | **required** | Bath radius around the detected spin. A particle (or, for an exchange group such as a methyl, the group's centroid) farther than this from the detected spin is inactive. |
+| `pdb_model_index` | non-negative integer | `0` | Model to read: the n-th `MODEL`/`ENDMDL` block of a PDB file, or the n-th distinct `_atom_site.pdbx_PDB_model_num` (in order of first appearance) of a PDBx/mmCIF file. A core CIF file has one model. |
+| `replicate_unit_cell` | `true`, `false`, or `[n1, n2, n3]` | `true` | Periodic replication of the unit cell. `true`: as many cells as needed to fill `radius`. `false`: no replication. `[n1, n2, n3]`: that many extra cells on each side along each cell edge (integers 0 ≤ n ≤ 2147483647); a message is printed if fewer than needed to fill `radius`. Without cell information, nothing is replicated. Replicating a structure whose space group is not P 1 is an error. |
+| `clash_distance` | number (distance) | `0.01` Å (1e-12 m) | If two active particles of the primary cell are closer than this, the run stops with an error naming them. A non-positive value disables the check. |
+| `clash_distance_pbc` | number (distance) | unset | Two uses. (1) With replication, an active particle in another unit cell that is closer than this to an active particle of a lower-numbered cell is made inactive; unset, 0, or non-finite disables this. (2) When a file is expanded with its symmetry operators (CIF symmetry, PDB `REMARK 290 SMTRY`), symmetry images closer than this are one site; if unset, not finite, or not positive, 0.01 Å is used. |
+
+### `structure.file`
+
+Accepted forms:
+
+```toml
+file = "frame.pdb"                         # one file
+file = "frames/*.pdb"                      # a glob: every matching file
+file = "weights.csv"                       # a weights csv file
+file = ["a.pdb", "b.cif"]                  # several entries
+file = [{file = "a.pdb", weight = 2.0},    # entries with weights
+        {file = "frames/*.pdb", weight = 0.5},
+        "c.pdb"]
+```
+
+- **Reader choice.** A file whose name ends in `.cif` or `.mmcif` (any case),
+  or whose first non-blank, non-comment line starts with `data_`, is read as
+  CIF (PDBx/mmCIF or core CIF, CIF 1.1 or 2.0). Every other file is read as
+  PDB. Compressed (`.gz`) files are not read.
+- **Globs.** A pattern containing `*`, `?`, or `[` that is not the name of an
+  existing file is a glob; its matches are sorted lexicographically and
+  directories are skipped. A glob without matches is an error.
+- **Weights.** An entry's `weight` (integer or float, finite and > 0,
+  default 1) applies to every file the entry expands to. Weights are relative
+  weights of the structures in the average over structures. Table entries
+  allow only the keys `file` and `weight`.
+- **Weights csv file** (any entry ending in `.csv`, any case): a header line
+  `file,weight`, then one structure path or glob per row; a blank weight is
+  1. Lines starting with `#` and blank lines are skipped. A csv entry cannot
+  have its own `weight`, and a csv file cannot list another csv file.
+- A file given more than once (also via different paths to the same file) is
+  an error. Files with identical contents are merged into one structure whose
+  weight is the sum of their weights.
+- With more than one structure file, `cluster_expansion.clustering.file` and
+  a csv `cluster_expansion.clustering.partition_table` are not allowed
+  (they refer to the atoms of one structure).
+
+## 5. `[detected_spin]`
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `position` | see below | **required** | Position of the detected spin. The structure is translated so that this point (the weighted mean, for a distribution) is the origin. |
+| `identity` | isotope string | `"e"` | Particle type of the detected spin: `"e"` (electron) or an isotope string such as `"1H"`, `"14N"` (mass number followed by the element symbol). |
+| `multiplicity` | integer ≥ 2 | 2S+1 of `identity` | Spin multiplicity of the detected spin. |
+| `g_matrix` | tensor (dimensionless) | isotropic, g = free-electron g | g-matrix of the detected spin. See section 15. |
+| `zerofield` | tensor (energy) | none | Zero-field splitting tensor D. Spherical/Stevens coefficients (section 15) are allowed here. |
+| `transition` | `[i, j]` integers | `[0, 1]` if multiplicity = 2, otherwise none | The two energy levels (0 = ground state) driven by the ideal `pi/2` and `pi` pulses and used by CCE. Required by `cce` and `gcce` when multiplicity > 2; must be two different levels in 0…m−1. |
+| `detection_operator` | `[i, j]`, matrix, or spin-operator name | none | Detected observable; **required for `gcce`**. `[i, j]` (integers): \|v_i⟩⟨v_j\| between energy levels i and j (0 = ground). A matrix (m×m, floats or complex, section 15). A name: `"Sx"`, `"Sy"`, `"Sz"`, `"S+"`, `"S-"`, `"S^2"` (or lower-case `s`). Example: `[[0.0, 0.0], [1.0, 0.0]]`. Used only by `gcce`. |
+| `density_matrix` | matrix, `"thermal"`, or spin-operator name | none | Initial detected-spin state ρ_S for `gcce`. `"thermal"` (requires `conditions.temperature`) is exp(−βH_S)/Z. A name is the matrix of that spin operator. Used only by `gcce`; see section 16 for when it is required. |
+| `frame` | `"eigen"` or `"zeeman"` | `"eigen"` | Basis in which the matrices and operator names of `density_matrix` and `detection_operator` are read. `"zeeman"`: index i is \|m_S = S − i⟩. `"eigen"`: eigenbasis of the detected-spin Hamiltonian at each orientation, in descending energy (index i is level m−1−i, ground state bottom-right). Level indices (`transition`, `detection_operator = [i, j]`) name energy levels in both frames, and `"thermal"` does not depend on the frame. For an electron whose eigenstates are its Zeeman states, both frames are identical. |
+| `weight_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation from 1 of the sum of the weights of a `position` distribution; weights within tolerance are renormalized (a message is printed if the change exceeds rounding), otherwise it is an error. |
+| `max_spherical_tensor_rank` | non-negative integer | `0` | Highest rank k of the spherical/Stevens tensor terms (section 15) included in the Hamiltonian. Applies to the detected spin **and the bath spins**. With the default 0, rank-2/4/6 coefficients are ignored. |
+
+### `position` forms
+
+| Value | Meaning |
+|-------|---------|
+| `[x, y, z]` (three **floats**) | Coordinates in the frame of the structure file, in `units.distance`. |
+| `[s1, s2, ...]` (integers) | Centroid of the atoms with these serial numbers (0 ≤ s ≤ 4294967295). Every serial must exist. Three integers print a hint, since `[1, 2, 3]` is read as serials, not coordinates. |
+| `["group1", ...]` (strings) | Centroid over the atoms selected by these `[[groups]]`. Each group must select at least one atom and must not use `require.distance`. |
+| `[[x, y, z, w], ...]` (rows of four floats) | Delocalized spin: a weighted distribution of positions (`units.distance`). Weights must sum to 1 within `weight_tolerance`. |
+| `"file.csv"` | The same distribution read from a csv file with columns x, y, z, w (`units.distance`); an optional first row of non-numeric headers is skipped. |
+
+Elements of one array must all have the same type. With a distribution,
+the default point-dipole hyperfine couplings are averaged over the points
+with their weights.
+
+## 6. `[conditions]`
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `magnetic_field` | number (`units.magnetic_field`) | **required** | Static field strength B₀. The field points along the lab z axis; its direction relative to the molecule is set by `[orientations]`. |
+| `temperature` | number, kelvin | unset (T = ∞) | Temperature of the bath (and of the detected spin for `"thermal"`). For CCE with `ensemble = true`, the bath state is exp(−βH_C⁰)/Z (without coupling to the detected spin); without a temperature it is the identity/d. For `ensemble = false`, it sets the probabilities of the sampled single-spin eigenstates (uniform if unset). Not allowed with `appa` and `lce`. |
+
+## 7. `[orientations]`
+
+The table is optional. **Without it, one orientation is used**: the field
+along the z axis of the structure file.
+
+Each orientation is a magnetic-field direction in the frame of the structure
+file; the spin Hamiltonian is rotated so that this direction is the lab z
+axis, and the signal is the weighted sum of the orientation signals.
+
+| Key | Type | Used by `grid` | Meaning |
+|-----|------|----------------|---------|
+| `grid` | string | — | **Required if the table is present.** `"lebedev"`, `"random"`, `"file"`, `"vector"`, `"circle"`, or `"vector_grid"`. |
+| `number` | non-negative integer | `lebedev`, `random`, `circle` | Number of directions. For `"lebedev"`, one of 6, 14, 26, 38, 50, 74, 86, 110, 146, 170, 194, 230, 266, 302, 350, 434, 590, 770, 974, 1202, 1454, 1730, 2030, 2354, 2702, 3074, 3470, 3890, 4334, 4802, 5294, 5810; only one hemisphere of the Lebedev grid is computed. |
+| `vector` | `[x, y, z]` numbers | `vector`, `circle` | `"vector"`: the single field direction (weight 1). `"circle"`: the axis normal to a circle of `number` equally weighted, equally spaced directions. |
+| `vector_grid` | array of `[x, y, z, w]` rows | `vector_grid` | Explicit directions with weights. |
+| `file` | string | `file` | csv file with rows x, y, z, w (optional non-numeric header row). |
+| `weight_tolerance` | float in [0, 1) | `file`, `vector_grid`, `vector`, `circle` | Allowed deviation of the weight sum from 1; weights within it are renormalized, otherwise it is an error. Default `1e-9`. |
+
+`"random"` draws `number` directions from the run's random number generator
+(`run.rng_seed`).
+
+## 8. `[pulse_sequence]`
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `sequence` | string or array of steps | **required** | The pulse sequence; see below. |
+| `number_timepoints` | array of non-negative integers | **required** | Number of points in each segment of the τ axis. |
+| `tau_increments` | array of numbers (`units.time`) | **required** | Time step of each segment; same length as `number_timepoints`. |
+| `number_timepoints2` | array of non-negative integers | `[1]` | Segments of the second time axis τ₂ (for `"refocused_hahn_echo"` and custom sequences using `tau2`/`delay2`). |
+| `tau2_increments` | array of numbers (`units.time`) | `[0.0]` | Time steps of τ₂; same length as `number_timepoints2`. |
+
+The τ axis starts at 0 and advances by `tau_increments[k]` for
+`number_timepoints[k]` points, segment after segment. For example
+`number_timepoints = [10, 20]`, `tau_increments = [0.01, 0.1]` gives 10
+points 0.01 apart, then 20 points 0.1 apart. The time column of the signal
+files is τ (the delay of one `tau` step), not the total sequence length; for
+`"hahn"` the echo is at 2τ.
+
+### Named sequences (case sensitive)
+
+| Value | Sequence | Supported by |
+|-------|----------|--------------|
+| `"fid"` (= `"cp-0"`) | π/2 – τ – detect | `cce`, `gcce` |
+| `"hahn"` (= `"cp-1"`) | π/2 – τ – π – τ – detect | `cce`, `gcce`, `appa`, `lce` |
+| `"cp-N"` (N ≥ 0 integer, lower-case `cp-`) | Carr–Purcell: π/2 – (τ – π – τ)ᴺ – detect | `cce`, `gcce` |
+| `"refocused_hahn_echo"` | π/2 – τ – π – τ – τ₂ – π – τ₂ – detect, on the (τ, τ₂) grid | `cce`, `gcce` |
+| `"free_evolution"` | free evolution for τ, without pulses | `gcce` only |
+
+The π/2 and π pulses are ideal rotations about y on
+`detected_spin.transition`.
+
+### Custom sequences (`gcce` only)
+
+An array of steps, each an array:
+
+| Step | Meaning |
+|------|---------|
+| `["pulse", "pi/2"]`, `["pulse", "pi"]` | Ideal π/2 or π pulse on `detected_spin.transition`. These are the only pulse names. |
+| `["delay", "tau"]` / `["delay", "-tau"]` | Free evolution for τ, or its inverse U(τ)†. |
+| `["delay2", "tau2"]` / `["delay2", "-tau2"]` | The same for τ₂. |
+| `["delay", n]` | Fixed delay of n time steps of the current τ segment's increment (n < 0: the inverse). |
+| `["delay", n, k]` | n steps of `tau_increments[k]` (k ≥ 0). |
+| `["delay2", n]`, `["delay2", n, k]` | The same with `tau2_increments`. |
+| `["detect"]` | Adds Tr[ρ U† D U] (D = `detection_operator`) at this point; several `detect` steps add up. |
+
+Unlike the named sequences, a custom sequence has **no implicit initial
+π/2 pulse**. The signal is normalized to its first point. Example (Hahn
+echo):
+
+```toml
+sequence = [
+  ["pulse", "pi/2"],
+  ["delay", "tau"],
+  ["pulse", "pi"],
+  ["delay", "tau"],
+  ["detect"],
+]
+```
+
+## 9. `[cluster_expansion]`
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `method` | string (case insensitive) | **required** | `"cce"`: CCE with the Hamiltonian block-diagonal in the detected spin's levels (W. Yang and R.-B. Liu, Phys. Rev. B 78, 085315 (2008); Phys. Rev. B 79, 115320 (2009)). `"gcce"`: generalized CCE with the detected spin included in every cluster Hamiltonian; needed for custom sequences, `free_evolution`, and non-secular detected-spin terms. `"appa"`: analytic pair approximation of the Hahn echo (Witzel–Das Sarma pair formula). `"lce"`: second-order 2-spin linked-cluster expansion of the Hahn echo. |
+| `max_cluster_size` | positive integer | **required** | Truncation order: the largest number of partition blocks (section 10) in a cluster. With the default `partitioning = "singles"`, this is the number of bath spins. At most 2 for `appa` and `lce`. |
+| `ensemble` | bool | `false` | `true`: ensemble (thermal or T = ∞) bath state in every cluster. `false`: the bath state is a product of single-spin eigenstates sampled once per instance (with `run.number_runs` instances). For `gcce` see section 16. |
+| `mean_fields` | bool | `false` | Adds the mean field of the sampled states of the spins outside each cluster. Not implemented with `ensemble = true` (error). |
+| `clustering` | table | — | Section 10. |
+
+`appa` and `lce` give signals of 1 for the empty cluster and single spins
+and treat only pairs of spin-1/2 bath spins with equal Zeeman frequencies.
+They use the infinite-temperature bath (a warning is printed if
+`ensemble` is not `true`).
+
+## 10. `[cluster_expansion.clustering]`
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `file` | string | unset (clusters are built from the structure) | Read clusters instead of building them. A path ending in `.toml` or `.txt` is a cluster file (as written by `output.clusters = true`, `clusters.toml`). Any other path is a directory whose per-orientation subdirectories (`ori_theta_<θ>deg_phi_<φ>deg/`) each contain a `clusters.toml`. The path must exist. Not allowed with several structure files. |
+| `partitioning` | string | `"singles"` | How spins are grouped into blocks, the units of `max_cluster_size`: `"singles"` (each spin its own block), `"exchange_groups"` (each exchange group, e.g. a methyl's three H, is one block; other spins are singles), `"kmeans"`, `"restricted_kmeans"` (k-means on the positions within each connected part of the spin graph; restricted k-means limits each block to at most ⌈n/k⌉ spins). `appa` and `lce` require `"singles"`. |
+| `kmeans_size` | integer ≥ 1 | **required for k-means** | Target block size: each connected part of n spins gets max(1, round(n / kmeans_size)) blocks. |
+| `kmeans_iter_cap` | integer ≥ 1 | `1000` | Maximum k-means iterations; a warning is printed if not converged. |
+| `partition_table` | csv file name or flat integer array | none | Blocks set by hand; other spins are partitioned by `partitioning`. Array form: `[serial0, block0, serial1, block1, ...]` (even length, non-negative). csv form: columns `index` (serial number) and `block`. Serial numbers refer to the primary cell; block 0 is reserved for the detected spin, so bath blocks start at 1; inactive particles are skipped. A csv table is not allowed with several structure files. |
+| `max_spins` | non-negative integer | unset (no limit) | Clusters with more bath spins than this are removed (when clusters are built from the structure). Also sizes the spin operators. |
+| `connect_exchange_groups` | bool | unset (false) | Connect all members of each fully active exchange group in the spin graph, regardless of `pair_cutoffs`. |
+| `pair_cutoffs` | table | — | Section 11. |
+
+## 11. `[cluster_expansion.clustering.pair_cutoffs]`
+
+Two bath spins are neighbors (an edge of the spin graph from which clusters
+are built) only if **every** cutoff that is set is passed. Spins of
+different multiplicities are never neighbors. The cutoffs are evaluated at
+each orientation. A NaN value fails every pair. Notation: A is the hyperfine
+tensor (detected spin – bath spin), D the bath–bath coupling tensor,
+ΔA = |A₀,zz − A₁,zz|, b = |−D_xx − D_yy|.
+
+| Key | Unit of the input | Neighbors if | Default |
+|-----|-------------------|--------------|---------|
+| `distance` | `units.distance` | r ≤ cutoff | unset |
+| `delta_hyperfine_zz` | `units.energy` | ΔA ≥ cutoff | unset |
+| `coupling_xx_yy` | `units.energy` | b ≥ cutoff | unset |
+| `point_dipole_perpendicular` | `units.energy` | μ₀/(4π)·γ₁γ₂ħ²/r³ (in Hz) ≥ cutoff | unset |
+| `hahn_mod_depth` | dimensionless | k = (2bΔA/(ΔA² + b²))² ≥ cutoff | unset |
+| `hahn_taylor_4` | (`units.energy`)⁴; multiplied by (2π·unit in Hz)⁴ to give (rad/s)⁴ | k·ω⁴ ≥ cutoff, ω = 2π·√(ΔA² + b²)/8 | unset |
+| `delta_zeeman` | **Hz, not converted by `[units]`** | \|ν₁ − ν₀\| (difference of the Zeeman vectors) ≤ cutoff | `1e-12` Hz |
+
+With no cutoff except the default `delta_zeeman`, every pair of spins with
+the same Zeeman frequency is connected.
+
+## 12. `[run]`
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `rng_seed` | non-negative integer (≤ 2⁶³−1 in TOML) | drawn at random when the run starts, printed, and recorded in the output | Main seed. All randomness (isotopes, dropped particles, sampled states, random orientations and axes, k-means) derives from it, so a fixed seed makes runs reproducible. |
+| `number_runs` | positive integer | `1` | Number of instances (independent random draws of isotopes, drops, and bath states) per structure; the signal is averaged over them. |
+| `parallel` | bool | `true` | Use rayon multithreading. |
+| `cluster_batch_size` | positive integer | `1000` | Number of clusters processed per batch (memory vs. overhead). |
+
+## 13. `[output]`
+
+| Key | Type | Default | Writes |
+|-----|------|---------|--------|
+| `directory` | string | unset → `CluE-<16 hex digits>` (a hash of the physics settings and seed) | Output directory. `""` saves nothing. An existing directory with the output of a different simulation stops the run; one with the same simulation is resumed or extended. |
+| `info` | bool | `true` | Enables the instance files `bath`, `detected_spin`, `exchange_groups`, `structure_pdb`, and `tensors` (each also needs its own switch). |
+| `bath` | bool | `true` | `bath.csv` (needs `info`). |
+| `detected_spin` | bool | `true` | `detected_spin.xyzw` (needs `info`). |
+| `exchange_groups` | bool | `true` | `exchange_groups.csv`, if exchange groups exist (needs `info`). |
+| `structure_pdb` | bool | `true` | `structure_pdb.pdb` (needs `info`). |
+| `tensors` | bool | `false` | `tensors.txt` (needs `info`). |
+| `orientation_grid` | bool | `true` | `orientation_grid.xyzw` and `orientation_grid_polar.csv`. |
+| `orientation_signals` | bool | `true` | One directory per orientation with its signal. The switches below write into these directories, so they need `orientation_signals = true`. |
+| `auxiliary_signals` | bool | `false` | Auxiliary (cluster) signals. |
+| `clusters` | bool | `false` | `clusters.toml` (readable by `clustering.file`). |
+| `partition_table` | bool | `false` | The partition table, when clusters are built from the structure. |
+| `methyl_partitions` | bool | `false` | Methyl-partitioned CCE signals. |
+| `sans_spin_signals` | bool | `false` | `sans_spin_signals.csv`: the signal with each spin removed in turn. |
+
+The output switches, `run.parallel`, `run.cluster_batch_size`,
+`run.number_runs`, and the structure file names/weights do not enter the
+hash of the default directory name.
+
+## 14. `[[groups]]`
+
+Groups select atoms of the structure and set their isotopes and spin
+properties. Each `[[groups]]` entry is a table. Entries with the same
+`name` are merged into one group (a selection attribute given again
+replaces the earlier one). An atom may belong to
+at most one group (overlap is a run-time error). Atoms not in any group get
+the most abundant isotope of their element (spin-0 isotopes such as ¹²C
+and ¹⁶O are inactive) and default couplings.
+
+### Group keys
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `name` | string | **required** | Group label, used by `detected_spin.position`, tensor axes, and output files. |
+| `require` | table | — | Atoms must match all of its attributes (section below). |
+| `forbid` | table | — | Atoms must match none of its attributes. |
+| `cells` | string | `"all"` | Unit cells the group applies to: `"all"`, `"primary"`, or `"extra"` (the periodic copies). |
+| `drop_probability` | float in [0, 1] | `0.0` | Probability that a cosubstitution set of the group is removed (made inactive) in an instance. |
+| `cosubstitute` | string | `"particle"` | Atoms that get the same random isotope and are dropped together: `"particle"` (each atom alone), `"group"` (or `"filter"`; all atoms of the group), `"same_molecule"` (the group's atoms in the same molecule). |
+| `abundance_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation of the sum of the isotope abundances from 1; within it they are renormalized, otherwise it is an error. |
+| `<isotope>` | table | — | Isotope table, e.g. `1H`, `2H`, `13C`, `14N`, `e` (section below). The key must be the exact isotope string (mass number + element symbol, or `e`). |
+
+A group needs a `require` or a `forbid` table, otherwise it selects nothing
+and is an error. `require = {}` selects all atoms (of the cells of `cells`).
+
+### Selection attributes (`require`, `forbid`, and their `bonded_to`)
+
+Each value is a single value or an array of values; an atom matches an
+attribute if its field is one of the listed values.
+
+| Key | Values | Matches |
+|-----|--------|---------|
+| `elements` | element symbols, case sensitive (`"H"`, `"C"`, `"Fe"`, …); `"D"` and `"T"` are read as hydrogen (a message is printed) | element |
+| `names` | strings | atom name |
+| `residues` | strings | residue name |
+| `residue_numbers` | non-negative integers | residue sequence number |
+| `chain_ids` | strings | chain ID |
+| `serials` | integers 0…4294967295 | atom serial number |
+| `indices` | non-negative integers | the atom's 0-based position in the internal particle list of the structure (prefer `serials`) |
+| `bonded_to` | table of the seven attributes above | in `require`: the atom is bonded to at least one atom matching each given attribute; in `forbid`: it is bonded to no such atom |
+| `distance` (`require` only) | `[min, max]` numbers (`units.distance`) | min ≤ distance from the detected spin ≤ max; min ≤ 0 or max = `inf` leaves that side open |
+
+An atom that lacks a field (e.g. no chain ID) never matches a `require`
+list for it and is never excluded by a `forbid` list for it. Bonds are
+those written in the structure file (PDB `CONECT` records, CIF bond
+tables); `bonded_to` selections, the `*_bonded_to` axis keys, and the
+detection of exchange groups depend on them.
+
+### Isotope tables
+
+Keys of a table such as `[groups.1H]` or `1H.abundance = 0.9`:
+
+| Key | Type | Meaning |
+|-----|------|---------|
+| `abundance` | float ≥ 0 | Probability of this isotope for each cosubstitution set; the abundances of a group must sum to 1 (see `abundance_tolerance`). If no abundance is given, atoms keep the default isotope. |
+| `active` | bool | Whether spins of this isotope in this group are included. Spin-0 isotopes and atoms beyond `structure.radius` are inactive regardless. |
+| `hyperfine` | tensor (energy) | Hyperfine tensor with the detected spin. **Replaces** the default point-dipole tensor. |
+| `electric_quadrupole` | tensor (energy) | Quadrupole coupling tensor; used only for I ≥ 1. |
+| `zerofield` | tensor (energy) | Zero-field tensor; used only for multiplicity ≥ 3. Spherical/Stevens coefficients allowed. |
+| `g_matrix` | tensor (dimensionless) | g-matrix of the bath spin; without it the isotope's isotropic γ is used. |
+| `exchange_coupling` | float (energy) | Effective exchange coupling J of the exchange group (methyl or NH₃⁺ rotor) containing this atom. |
+| `c3_tunnel_splitting` | float (energy) | C₃ tunnel splitting ν_t; sets J = −(2/3)·ν_t. Mutually exclusive with `exchange_coupling`. |
+
+Exchange groups (a C or N atom with exactly four bonds, three of them to
+H: methyl and primary-ammonium rotors) are detected from the structure's
+bonds; they have J = 0 unless one of
+the last two keys is set.
+
+Example:
+
+```toml
+[[groups]]
+name = "methyl_H"
+require.residues = "R1C"
+require.elements = "H"
+require.bonded_to.elements = "C"
+1H.c3_tunnel_splitting = 86.48e-3        # MHz
+
+[[groups]]
+name = "solvent_H"
+require.elements = "H"
+forbid.residues = "R1C"
+drop_probability = 0.0
+cosubstitute = "same_molecule"
+1H.abundance = 0.1
+2H.abundance = 0.9
+```
+
+## 15. Shared value forms
+
+### Tensors
+
+Used by `detected_spin.g_matrix`, `detected_spin.zerofield`, and the
+isotope keys `hyperfine`, `electric_quadrupole`, `zerofield`, `g_matrix`.
+Values are in `units.energy` (g-matrices are dimensionless). Two forms:
+
+**Array** (floats, in the frame of the structure file):
+
+| Length | Meaning |
+|--------|---------|
+| 1 | `[a]`: isotropic a·𝟙 |
+| 3 | `[xx, yy, zz]`: diagonal |
+| 6 | `[xx, xy, xz, yy, yz, zz]`: upper triangle |
+| 9 | full 3×3, row-major; only the upper triangle is read |
+| 3×3 nested | `[[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]]`; only the upper triangle is read |
+
+**Table** (principal values and axes):
+
+```toml
+hyperfine.values = [14.7, 14.7, 101.4]               # three floats, required
+hyperfine.axes.x = {from = "r1_n", to = "r1_o"}      # axes: exactly two of x, y, z
+hyperfine.axes.y = {from = "r1_c2", to = "r1_c5"}
+```
+
+- `values` (three floats) and `axes` are required.
+- Exactly two of `axes.x`, `axes.y`, `axes.z` are used (checked at run
+  time; if all three are given, `y` is ignored). The second axis is
+  orthogonalized against the first, and the third follows from the
+  right-handed cross product. The precedence is z, then x, then y.
+- Each axis is `[x, y, z]` (three floats), `"random"` (a random direction
+  from the run's generator), or a table of group references (below).
+- Only for `zerofield` tensors (detected spin and bath), the table may also
+  have **one** of `spherical_coefficients` or `stevens_coefficients`: an
+  array of coefficient columns, one per rank k, each a list of 2k+1 values
+  for q = −k … k (floats or `[re, im]`), in `units.energy`, e.g.
+  `stevens_coefficients = [[0.0, 0.0, 0.0, 0.0, 0.1]]` for k = 2. They are
+  given in the tensor's principal frame and rotated with it. They enter the
+  Hamiltonian only up to `detected_spin.max_spherical_tensor_rank`
+  (default 0, i.e. ignored).
+
+### Axis tables (group references)
+
+An axis table gives the vector from one atom to another. Keys (values are
+group names):
+
+| From side | To side | Selects |
+|-----------|---------|---------|
+| `from` | `to` | the atom(s) of the named group (in the same unit cell) |
+| `from_bonded_to` | `to_bonded_to` | atoms of the named group bonded to the current atom |
+| `from_same_molecule_as` | `to_same_molecule_as` | atoms of the named group in the current atom's molecule |
+| (omitted) | (omitted) | the current atom itself |
+
+The "current atom" is the bath atom the tensor belongs to. Tensors of
+`[detected_spin]` have no current atom, so their axis tables must give
+both sides with `from` and `to`. Each side must
+select exactly one atom, or both sides the same two atoms (the vector then
+points from the lower to the higher index).
+
+### Matrices (detected spin)
+
+`detection_operator` and `density_matrix` matrices are arrays of rows; each
+element is a float or `[re, im]` (floats). All rows must have the same
+length. Example: `[[0.5, 0.0], [0.0, 0.5]]`, `[[0.0, [0.0, -0.5]], [[0.0,
+0.5], 0.0]]`.
+
+## 16. Cross-key requirements
+
+Checked by `Config::check_completeness` (in `--check` and at the start of
+a run); all problems are reported together.
+
+- Required keys: see section 2.
+- `detected_spin.multiplicity` must be ≥ 2.
+- `cce` and `gcce`: `detected_spin.transition` is required for
+  multiplicity > 2, and must name two different levels 0…m−1.
+- `gcce`:
+  - `detected_spin.detection_operator` is required (`[i, j]` must be in
+    0…m−1).
+  - `ensemble = false` requires `detected_spin.density_matrix`.
+  - `ensemble = true` without `density_matrix` requires
+    `conditions.temperature` (the thermal state of detected spin + cluster
+    is used). With `density_matrix`, the state is ρ_S ⊗ (bath thermal state,
+    or identity/d without a temperature).
+  - `density_matrix = "thermal"` requires `conditions.temperature`.
+- `appa` and `lce`: multiplicity must be 2, `conditions.temperature` must
+  not be set, `max_cluster_size` ≤ 2, `partitioning` must be `"singles"`;
+  only `sequence = "hahn"` (or `"cp-1"`) is supported (checked at run time).
+- `mean_fields = true` with `ensemble = true` is an error.
+- `cluster_expansion.clustering.file` and a csv `partition_table` must
+  exist, and are not allowed with more than one structure file.
+
+## 17. Removed and moved keys
+
+Old keys are rejected with a hint (`MOVED_TOP_LEVEL_KEYS`, `REMOVED_KEYS`
+in `src/config/validate.rs`). The pre-1.0.0 `.clue` token format no longer
+runs.
+
+| Old key | Now |
+|---------|-----|
+| `clash_distance`, `clash_distance_pbc`, `input_structure_file`, `pdb_model_index`, `radius`, `replicate_unit_cell` | `structure.clash_distance`, `structure.clash_distance_pbc`, `structure.file`, `structure.pdb_model_index`, `structure.radius`, `structure.replicate_unit_cell` |
+| `magnetic_field`, `temperature` | `conditions.*` |
+| `cluster_method`, `ensemble_cce`, `max_cluster_size`, `mean_fields` | `cluster_expansion.method`, `.ensemble`, `.max_cluster_size`, `.mean_fields` |
+| `cluster_source`, `connect_exchange_groups`, `kmeans_iter_cap`, `kmeans_size`, `max_spins`, `partition_table`, `partitioning`, `pair_cutoffs` | `cluster_expansion.clustering.file`, `.connect_exchange_groups`, `.kmeans_iter_cap`, `.kmeans_size`, `.max_spins`, `.partition_table`, `.partitioning`, `.pair_cutoffs` |
+| `max_spherical_tensor_rank` | `detected_spin.max_spherical_tensor_rank` |
+| `pulse_sequence` (non-table value), `number_timepoints`, `number_timepoints2`, `tau_increments`, `tau2_increments` | `pulse_sequence.sequence`, `pulse_sequence.*` |
+| `rng_seed`, `number_runs`, `run_in_parallel`, `cluster_batch_size` | `run.rng_seed`, `run.number_runs`, `run.parallel`, `run.cluster_batch_size` |
+| `output_directory` | `output.directory` |
+| `unit_of_distance`, `unit_of_energy`, `unit_of_magnetic_field`, `unit_of_time` | `units.distance`, `units.energy`, `units.magnetic_field`, `units.time` |
+| `[[groups]] selection` (and its keys) | `require`, `forbid`, `cells` (`cell_type` → `cells`; `within_distance`/`not_within_distance` → `require.distance`; `bonded_X` → `require.bonded_to.X`; `not_X` → `forbid.X`; `residue_sequence_numbers` → `residue_numbers`; `cell_ids` removed) |
+| `[[groups]] include` / `exclude` | `require` / `forbid` |
+| Removed: `min_cell_size`, `max_cell_size`, `[[pulses]]`, `detected_spin.electric_quadrupole`, `pair_cutoffs.coupling` (use `coupling_xx_yy`), `output.cluster_signals` (use `auxiliary_signals`), `output.config`, `run_name`, `populations`, `thermalize_cluster_populations` | see the error message for the reason |

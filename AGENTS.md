@@ -11,8 +11,6 @@ builds a nuclear spin bath around the detected electron spin, partitions the
 bath into clusters, and computes pulse-sequence signals (e.g. Hahn echo).
 
 - Crate: `clue_oxide` (binary and library), Rust edition 2021, GPL-3.0.
-- User documentation: `manual/CluE_Oxide.tex` (built PDF at
-  `manual/CluE_Oxide.pdf`). User-visible changes go in `change_log.txt`.
 - Python bindings (pyCluE) live in `pyclue/`, a separate crate built with
   maturin and PyO3.
 
@@ -116,7 +114,7 @@ tests/test_1omp_mmcif.rs  integration test: the 1omp run read from the mmCIF cop
 assets/              structures, TOML configs, and reference CSVs used by tests
 pyclue/src/          current Python bindings (py_*.rs wrappers around the core crate)
 pyclue/dev_src/, pyclue/old_src/  older/experimental copies; do not edit unless asked
-manual/              LaTeX manual
+config.md            AI-generated reference of all config.toml keys (keep up to date)
 ```
 
 ## Build and test
@@ -194,8 +192,20 @@ When adding or renaming a config key:
    other settings, report that in `Config::check_completeness`
    (`src/config/validate.rs`), which runs at the start of `clue_oxide::run`
    and in `--check`.
-5. Document it in `change_log.txt`, and record in `report_manual.md` that the
-   manual is out of sync (the manual itself is not edited; see "Manual").
+5. Update `config.md` (see "Input reference: config.md").
+
+## Input reference: config.md
+
+`config.md` (repository root) is an AI-generated reference of every valid
+`config.toml` key, the values it accepts, its default, and its units. Its
+header names the commit it describes. Keep it up to date: whenever a change
+adds, renames, moves, or removes a config key, or changes a key's accepted
+values, default, units, or cross-key requirements (`check_completeness`),
+update the affected sections of `config.md` in the same change, and update
+the commit named in its header to the commit the document now describes
+(note there that later uncommitted changes are included, if any). Do not
+remove content from it without the user's approval (see "Preserve
+content"); describe the code.
 
 ## Code conventions
 
@@ -232,12 +242,6 @@ The version is defined in two places that must stay in sync:
 
 Add an entry at the top of `change_log.txt` describing ADDED / CHANGED /
 REMOVED items for user-visible changes.
-
-## Manual
-
-Do not edit anything in the manual directory.  
-Keep track of changes and maintain a report_manual.md file that details
-what in the manual is out of sync with the code.
 
 ## Numerical correctness
 
