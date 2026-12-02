@@ -144,16 +144,17 @@ pub struct OutputTOML{
   pub directory: Option<String>,
   pub auxiliary_signals: Option<bool>,
   pub bath: Option<bool>,
+  pub bath_spins: Option<bool>,
+  pub cluster_signals: Option<bool>,
   pub clusters: Option<bool>,
   pub detected_spin: Option<bool>,
   pub exchange_groups: Option<bool>,
-  pub info: Option<bool>,
   pub methyl_partitions: Option<bool>,
   pub orientation_grid: Option<bool>,
   pub orientation_signals: Option<bool>,
   pub partition_table: Option<bool>,
+  pub primary_cell: Option<bool>,
   pub sans_spin_signals: Option<bool>,
-  pub structure_pdb: Option<bool>,
   pub tensors: Option<bool>,
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -334,13 +335,14 @@ mod tests{
         directory = "save_directory"
         auxiliary_signals = true
         bath = true
+        bath_spins = true
+        cluster_signals = true
         clusters = true
         exchange_groups = true
-        info = true
         methyl_partitions = true
         orientation_signals = true
+        primary_cell = true
         sans_spin_signals = false
-        structure_pdb = true
         tensors = false
 
         [[groups]]
@@ -394,8 +396,10 @@ mod tests{
     let clustering = config.cluster_expansion.unwrap().clustering.unwrap();
     assert_eq!(clustering.file, Some("clusters_file.toml".to_string()));
     assert_eq!(clustering.pair_cutoffs.unwrap().get("distance"), Some(&10.0));
-    assert_eq!(config.output.unwrap().directory, 
-        Some("save_directory".to_string()));
+    let output = config.output.unwrap();
+    assert_eq!(output.directory, Some("save_directory".to_string()));
+    assert_eq!([output.bath_spins, output.cluster_signals, 
+        output.primary_cell], [Some(true), Some(true), Some(true)]);
     // Missing units get their defaults.
     let units = config.units.unwrap();
     assert_eq!(units.distance, Some(DEFAULT_UNIT_DISTANCE.to_string()));

@@ -14,16 +14,17 @@ pub const KEY_CUTOFF_DELTA_ZEEMAN: &str = "delta_zeeman";
 
 pub const KEY_OUT_AUX_SIGS: &str = "auxiliary_signals";
 pub const KEY_OUT_BATH: &str = "bath";
+pub const KEY_OUT_BATH_SPINS: &str = "bath_spins";
+pub const KEY_OUT_CLU_SIGS: &str = "cluster_signals";
 pub const KEY_OUT_DET_SPIN: &str = "detected_spin";
 pub const KEY_OUT_CLUSTERS: &str = "clusters";
-pub const KEY_OUT_INFO: &str = "info";
 pub const KEY_OUT_EXCHANGE_GROUPS: &str = "exchange_groups";
 pub const KEY_OUT_METHYL_PARTITIONS: &str = "methyl_partitions";
 pub const KEY_OUT_ORI_GRID: &str = "orientation_grid";
 pub const KEY_OUT_ORI_SIGS: &str = "orientation_signals";
 pub const KEY_OUT_PART_TAB: &str = "partition_table";
+pub const KEY_OUT_PRIMARY_CELL: &str = "primary_cell";
 pub const KEY_OUT_SANS_SPIN_SIGS: &str = "sans_spin_signals";
-pub const KEY_OUT_STRUC_PDB: &str = "structure_pdb";
 pub const KEY_OUT_TENSORS: &str = "tensors";
 
 pub const KEY_DENSITY_MATRIX_THERMAL: &str  = "thermal";

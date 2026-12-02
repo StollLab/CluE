@@ -203,9 +203,10 @@ adds, renames, moves, or removes a config key, or changes a key's accepted
 values, default, units, or cross-key requirements (`check_completeness`),
 update the affected sections of `config.md` in the same change, and update
 the commit named in its header to the commit the document now describes
-(note there that later uncommitted changes are included, if any). Do not
-remove content from it without the user's approval (see "Preserve
-content"); describe the code.
+(note there that later uncommitted changes are included, if any). 
+Describe the code.
+Under the "[output]" section, the file tree should be illustrated so that
+the reader can connect the options to files.
 
 ## Code conventions
 

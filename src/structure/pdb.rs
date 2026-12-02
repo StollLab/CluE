@@ -1074,6 +1074,92 @@ impl Structure{
 
     Ok(())
   }
+  //----------------------------------------------------------------------------
+  /// This function writes the primary cell of a `Structure` in PDB format:
+  /// the detected spin (serial 0), every particle of the primary cell, 
+  /// active or not (serials 1, 2, ...), and `CONECT` records for the bonds
+  /// of `Structure::connections` between the written particles; each bond
+  /// is listed from both of its atoms. The detected spin has no `CONECT`
+  /// record.
+  /// The PDB format has five columns for serial numbers: with more than 
+  /// 99 999 particles, no `CONECT` record is written and a message is 
+  /// printed.
+  pub fn write_primary_cell_pdb(&self, filename: &str) 
+    -> Result<(),CluEError>
+  {
+    self.write_primary_cell_pdb_with_serial_limit(filename, PDB_MAX_ATOMS)
+  }
+  //----------------------------------------------------------------------------
+  // This function writes the primary cell as `write_primary_cell_pdb()`, 
+  // with the largest serial of the CONECT records `max_serial`.
+  fn write_primary_cell_pdb_with_serial_limit(&self, filename: &str, 
+      max_serial: usize) -> Result<(),CluEError>
+  {
+    // A particle without a cell ID is treated as being in the primary cell,
+    // as in gro_string().
+    let primary_indices = (0..self.number())
+      .filter(|&idx| self.cell_ids.get(idx).is_none_or(|&id| id == 0))
+      .collect::<Vec::<usize>>();
+
+    let pdb_chars_per_line = 81;
+    let mut pdb = String::with_capacity(
+        (2*primary_indices.len() + 1)*pdb_chars_per_line);
+
+    pdb.push_str(&self.get_detected_particle_pdb_string()?);
+
+    // The serial of each written particle, by bath index.
+    let mut serials = vec![None; self.number()];
+    let mut serial_num = 1;
+    let mut line = String::new();
+    for &idx in primary_indices.iter(){
+      serials[idx] = Some(serial_num);
+      self.set_bath_particle_pdb_string(&mut line, &self.bath_particles[idx],
+          &mut serial_num)?;
+      pdb.push_str(&line);
+    }
+
+    if primary_indices.len() > max_serial{
+      clue_println!("{} has {} atoms, more than the {} serial numbers of the \
+PDB format; no CONECT records were written.", filename, 
+          primary_indices.len(), max_serial);
+    }else{
+      const BONDS_PER_LINE: usize = 4;
+      for &idx in primary_indices.iter(){
+        // The connections cover the particles that were read; copies of 
+        // the unit cell have no stored bonds.
+        if idx >= self.connections.len(){
+          continue;
+        }
+        let Some(neighbors) = self.connections.get_neighbors(idx) else{
+          continue;
+        };
+        let Some(serial) = serials[idx] else{
+          continue;
+        };
+        let bonded = neighbors.iter()
+          .filter_map(|&neighbor| serials.get(neighbor).copied().flatten())
+          .collect::<Vec::<usize>>();
+        for chunk in bonded.chunks(BONDS_PER_LINE){
+          pdb.push_str(&format!("CONECT{: >5}", serial));
+          for bonded_serial in chunk.iter(){
+            pdb.push_str(&format!("{: >5}", bonded_serial));
+          }
+          pdb.push('\n');
+        }
+      }
+    }
+
+    let mut file = match File::create(filename){
+      Ok(file) => file,
+      Err(err) => return Err(CluEError::CannotCreateFile(
+          filename.to_string(), err.to_string())),
+    };
+    if let Err(err) = file.write_all(pdb.as_bytes()){
+      return Err(CluEError::CannotWriteFile(filename.to_string(),
+            err.to_string()));
+    }
+    Ok(())
+  }
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------
 // This function write the detected particle in PDB format.
@@ -2081,6 +2167,172 @@ mod tests {
     lines.push(atom.clone());
     assert!(matches!(parse_pdb_lines(&lines, "smtry_no_identity", 0),
         Err(CluEError::SymmetryOperatorsWithoutIdentity(_))));
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the atom lines (ATOM or HETATM) and the bonds of
+  // the CONECT records of the PDB text `pdb`, as sorted serial pairs 
+  // (smaller serial first), each with the number of times it is listed.
+  fn pdb_atoms_and_bonds(pdb: &str) 
+    -> (Vec::<String>, BTreeMap::<(u32,u32),usize>)
+  {
+    let atoms = pdb.lines()
+      .filter(|l| l.starts_with("ATOM") || l.starts_with("HETATM"))
+      .map(|l| l.to_string()).collect::<Vec::<String>>();
+    let mut bonds = BTreeMap::<(u32,u32),usize>::new();
+    for line in pdb.lines().filter(|l| l.starts_with("CONECT")){
+      let serials = parse_connections_line(line).unwrap();
+      assert!(serials.len() >= 2 && serials.len() <= 5, "{}", line);
+      for &other in serials[1..].iter(){
+        let pair = (u32::min(serials[0], other), u32::max(serials[0], other));
+        *bonds.entry(pair).or_insert(0) += 1;
+      }
+    }
+    (atoms, bonds)
+  }
+  //----------------------------------------------------------------------------
+  // primary_cell.pdb holds the detected spin and every particle of the 
+  // primary cell, active or not, and the bonds of `connections` as CONECT
+  // records, each listed from both atoms; copies of the unit cell are left
+  // out; the PDB reader reads the bonds back.
+  #[test]
+  fn test_write_primary_cell_pdb(){
+    use crate::config::Config;
+    use crate::io::FromTOMLString;
+    use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
+
+    for replicate in ["false","true"]{
+      let mut config = Config::from_toml_string(&format!(r##"
+        structure.file = "assets/TEMPO.pdb"
+        structure.radius = 80
+        structure.replicate_unit_cell = {}
+        detected_spin.position = [28,29]
+        pulse_sequence.number_timepoints = [101]
+        pulse_sequence.tau_increments = [1e-1]
+        cluster_expansion.method = "cce"
+        cluster_expansion.max_cluster_size = 2
+        conditions.magnetic_field = 1.2
+
+        [[groups]]
+        name = "tempo_h"
+        require.elements = ["H"]
+        "##, replicate)).unwrap();
+      config.set_defaults().unwrap();
+
+      let mut rng = ChaCha20Rng::seed_from_u64(0);
+      let structure = Structure::build_structure(&mut rng,&config).unwrap();
+      // The 29 atoms of TEMPO.pdb are the primary cell; carbon and oxygen
+      // (12C, 16O) are inactive.
+      let n_primary = 29;
+      if replicate == "true"{
+        assert!(structure.number() > n_primary);
+      }else{
+        assert_eq!(structure.number(), n_primary);
+      }
+      assert!((0..n_primary).any(|idx| !structure.bath_particles[idx].active));
+      assert!((0..n_primary).any(|idx| structure.bath_particles[idx].active));
+
+      let filename = std::env::temp_dir().join(format!(
+            "clue_oxide_test_primary_cell_{}_{}.pdb", replicate,
+            std::process::id()));
+      let filename = filename.to_str().unwrap().to_string();
+      structure.write_primary_cell_pdb(&filename).unwrap();
+      let pdb = std::fs::read_to_string(&filename).unwrap();
+
+      let (atoms, bonds) = pdb_atoms_and_bonds(&pdb);
+      // The detected spin, then the primary cell in bath order.
+      assert_eq!(atoms.len(), n_primary + 1);
+      assert_eq!(&atoms[0][0..11], "HETATM    0");
+      assert_eq!(&atoms[0][17..20], "DET");
+      let mut line = String::new();
+      let mut serial = 1;
+      for idx in 0..n_primary{
+        structure.set_bath_particle_pdb_string(&mut line, 
+            &structure.bath_particles[idx], &mut serial).unwrap();
+        assert_eq!(format!("{}\n", atoms[idx + 1]), line);
+      }
+
+      // Each bond of `connections`, listed once from each atom; none for
+      // the detected spin (serial 0).
+      let mut expected = BTreeMap::<(u32,u32),usize>::new();
+      for idx in 0..n_primary{
+        for &neighbor in structure.connections.get_neighbors(idx)
+          .unwrap_or(&Vec::<usize>::new()).iter()
+        {
+          assert_ne!(neighbor, idx);
+          let pair = ((usize::min(idx, neighbor) + 1) as u32, 
+              (usize::max(idx, neighbor) + 1) as u32);
+          *expected.entry(pair).or_insert(0) += 1;
+        }
+      }
+      // TEMPO (C9H18NO) has one ring: 29 atoms and 29 bonds.
+      assert_eq!(expected.len(), 29);
+      assert!(expected.values().all(|&n| n == 2));
+      assert_eq!(bonds, expected);
+
+      // The PDB reader reads the atoms and bonds back. It skips the 
+      // detected spin (element "e", with a message), so particle `idx` is 
+      // the atom with serial idx + 1.
+      let raw = read_pdb(&filename, 0).unwrap();
+      assert_eq!(raw.particles.len(), n_primary);
+      let read_bonds = raw.bonds.iter()
+        .map(|b| (usize::min(b.i, b.j), usize::max(b.i, b.j)))
+        .collect::<std::collections::BTreeSet::<(usize,usize)>>();
+      assert_eq!(read_bonds, expected.keys()
+          .map(|&(a,b)| (a as usize - 1, b as usize - 1))
+          .collect::<std::collections::BTreeSet::<(usize,usize)>>());
+
+      // With fewer serial numbers than atoms, no CONECT record is written.
+      for (max_serial, has_bonds) in [(n_primary - 1, false), 
+        (n_primary, true)]
+      {
+        structure.write_primary_cell_pdb_with_serial_limit(&filename, 
+            max_serial).unwrap();
+        let limited = std::fs::read_to_string(&filename).unwrap();
+        let (limited_atoms, limited_bonds) = pdb_atoms_and_bonds(&limited);
+        assert_eq!(limited_atoms, atoms);
+        assert_eq!(!limited_bonds.is_empty(), has_bonds);
+      }
+      std::fs::remove_file(&filename).unwrap();
+    }
+  }
+  //----------------------------------------------------------------------------
+  // The limit of the PDB serial numbers: 99 999 atoms get CONECT records, 
+  // 100 000 atoms do not, and the file is still written.
+  #[test]
+  fn test_primary_cell_pdb_serial_limit(){
+    for (n_atoms, has_bonds) in [(PDB_MAX_ATOMS, true), 
+      (PDB_MAX_ATOMS + 1, false)]
+    {
+      let particles = (0..n_atoms)
+        .map(|ii| Particle::new(Element::Hydrogen, (ii as f64)*1e-10, 0.0, 
+              0.0))
+        .collect::<Vec::<Particle>>();
+      let mut connections = AdjacencyList::with_capacity(n_atoms);
+      connections.connect(0, 1);
+      connections.connect(n_atoms - 2, n_atoms - 1);
+      let structure = Structure::new(particles, connections, 
+          Vec::<Vector3D>::new());
+
+      let filename = std::env::temp_dir().join(format!(
+            "clue_oxide_test_primary_cell_limit_{}_{}.pdb", n_atoms,
+            std::process::id()));
+      let filename = filename.to_str().unwrap().to_string();
+      structure.write_primary_cell_pdb(&filename).unwrap();
+      let pdb = std::fs::read_to_string(&filename).unwrap();
+      std::fs::remove_file(&filename).unwrap();
+
+      // No detected spin.
+      assert_eq!(pdb.lines().filter(|l| l.starts_with("HETATM")).count(), 
+          n_atoms);
+      let conect = pdb.lines().filter(|l| l.starts_with("CONECT"))
+        .collect::<Vec::<&str>>();
+      if has_bonds{
+        assert_eq!(conect, vec!["CONECT    1    2", "CONECT    2    1",
+            "CONECT9999899999", "CONECT9999999998"]);
+      }else{
+        assert!(conect.is_empty());
+      }
+    }
   }
 
 }

@@ -38,9 +38,8 @@ number = 1
   auxiliary_signals = false
   bath = true
   clusters = false
-  info = true
   exchange_groups = true
-  structure_pdb = true
+  bath_spins = true
   orientation_signals = false
 
 

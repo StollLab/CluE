@@ -128,20 +128,21 @@ const RUN_KEYS: [&str; 4] = [
   "cluster_batch_size",
 ];
 
-const OUTPUT_KEYS: [&str; 14] = [
+const OUTPUT_KEYS: [&str; 15] = [
   "directory",
   KEY_OUT_AUX_SIGS,
   KEY_OUT_BATH,
+  KEY_OUT_BATH_SPINS,
+  KEY_OUT_CLU_SIGS,
   KEY_OUT_CLUSTERS,
   KEY_OUT_DET_SPIN,
   KEY_OUT_EXCHANGE_GROUPS,
-  KEY_OUT_INFO,
   KEY_OUT_METHYL_PARTITIONS,
   KEY_OUT_ORI_GRID,
   KEY_OUT_ORI_SIGS,
   KEY_OUT_PART_TAB,
+  KEY_OUT_PRIMARY_CELL,
   KEY_OUT_SANS_SPIN_SIGS,
-  KEY_OUT_STRUC_PDB,
   KEY_OUT_TENSORS,
 ];
 
@@ -270,7 +271,7 @@ const OLD_KEY_PULSE_SEQUENCE: &str = "pulse_sequence";
 // The keys that were removed, because the code did not use them or because
 // their setting is now fixed by other settings, by the table they were in, 
 // with the reason.
-const REMOVED_KEYS: [(Schema,&str,&str); 15] = [
+const REMOVED_KEYS: [(Schema,&str,&str); 16] = [
   (Schema::TopLevel, "min_cell_size", "it was read but never used"),
   (Schema::TopLevel, "max_cell_size", "it was read but never used"),
   (Schema::TopLevel, "pulses", "[[pulses]] was read but never used; the \
@@ -279,9 +280,11 @@ pulses are built from detected_spin.transition"),
 used; the isotope key electric_quadrupole of [[groups]] is unchanged"),
   (Schema::PairCutoffs, "coupling", "it was never read; the coupling cutoff \
 is coupling_xx_yy"),
-  (Schema::Output, "cluster_signals", "it was read but never used; cluster \
-signals are written with auxiliary_signals"),
+  (Schema::Output, "structure_pdb", "renamed to bath_spins, which is off \
+by default"),
   (Schema::Output, "config", "it was read but never used"),
+  (Schema::Output, "info", "each [output] switch has its own default; set \
+the switches instead"),
   (Schema::TopLevel, "run_name", REMOVED_RUN_NAME),
   (Schema::Output, "run_name", REMOVED_RUN_NAME),
   (Schema::Group, "include", "renamed to require"),
@@ -1216,9 +1219,10 @@ belongs in [conditions]".to_string(),
         [detected_spin]
         electric_quadrupole = [1.0, 1.0, -2.0]
         [output]
-        cluster_signals = true
         config = true
+        info = true
         run_name = "system"
+        structure_pdb = true
         [[pulses]]
         name = "pi"
         [cluster_expansion.clustering.pair_cutoffs]
@@ -1237,10 +1241,12 @@ used; the isotope key electric_quadrupole of [[groups]] is unchanged"
         "max_cluster_size: moved to cluster_expansion.max_cluster_size"
           .to_string(),
         "min_cell_size: removed; it was read but never used".to_string(),
-        "output.cluster_signals: removed; it was read but never used; \
-cluster signals are written with auxiliary_signals".to_string(),
         "output.config: removed; it was read but never used".to_string(),
+        "output.info: removed; each [output] switch has its own default; \
+set the switches instead".to_string(),
         format!("output.run_name: removed; {}", REMOVED_RUN_NAME),
+        "output.structure_pdb: removed; renamed to bath_spins, which is off \
+by default".to_string(),
         "pair_cutoffs: moved to cluster_expansion.clustering.pair_cutoffs"
           .to_string(),
         "partitioning: moved to cluster_expansion.clustering.partitioning"

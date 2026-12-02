@@ -14,6 +14,26 @@ NOTE:
   renamed"); entries written before that name them include and exclude.
 
 ADDED:
+  output.primary_cell (plan_output.md, default true):
+  primary_cell.pdb, written once per structure in structure_<n>/. It 
+  holds the detected
+  spin (serial 0, no CONECT record), every particle of the primary cell,
+  active or not, and CONECT records for the bonds read from the structure
+  file, each listed from both atoms. With more than 99 999 particles (the
+  five-digit PDB serials), the CONECT records are left out and a message
+  is printed; the run goes on. An existing output without the file is
+  resumed: the complete instances are loaded and the file is written from
+  the structure alone. New function Structure::write_primary_cell_pdb.
+  clue_manifest.toml records the files of a structure directory in a new
+  outputs list of each structure (older records read as empty).
+
+  output.cluster_signals (plan_output.md, default false): the switch of cluster_signals/, the signals of the clusters
+  before the empty-cluster and subcluster signals are divided out, one
+  file per batch. Before, these files were written with
+  output.auxiliary_signals. A resumed run with output.cluster_signals
+  loads a saved batch of auxiliary_signals/ only if its cluster_signals/
+  file exists too, so every batch gets its cluster signals.
+
   CIF structure files (plan_cif.md). structure.file can name a PDBx/mmCIF
   file or a core (small-molecule) CIF file, in CIF 1.1 or CIF 2.0 syntax.
   A file is read as CIF if its name ends in .cif or .mmcif (any case) or
@@ -268,6 +288,36 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  structure_pdb.pdb is renamed bath_spins.pdb, and the key
+  output.structure_pdb is renamed output.bath_spins; it is now off by
+  default. The contents are unchanged: the detected spin and the active
+  bath particles of the instance, without CONECT records. An input with
+  output.structure_pdb is rejected with a hint (plan_output.md).
+
+  The [output] switches bath, detected_spin, exchange_groups and tensors
+  no longer need output.info = true (output.info is removed, see
+  REMOVED). Each [output] switch has its own default: true for bath,
+  detected_spin, exchange_groups, orientation_grid, orientation_signals
+  and primary_cell; false for the others. The test inputs
+  assets/1omp_K26R1_0.003228966616048703.toml, its _gcce copy and
+  assets/solvent_box.toml no longer set info = true; the reference
+  signals of the integration tests are unchanged.
+
+  output.auxiliary_signals writes only auxiliary_signals/ (see ADDED,
+  output.cluster_signals).
+
+  output.auxiliary_signals, cluster_signals, clusters, partition_table,
+  sans_spin_signals and methyl_partitions no longer need
+  output.orientation_signals = true: each creates the orientation
+  directory it writes into, and sans_spin_signals and methyl_partitions
+  now run whenever they are set. output.orientation_signals selects only
+  signal.csv of the orientation directories. An orientation is recorded
+  as complete in clue_manifest.toml only with its signal.csv, so an
+  instance written without orientation signals is computed again as a
+  whole when it is resumed (saved auxiliary_signals/ batches are loaded);
+  such an instance is complete only if it was written with every
+  orientation-directory switch that is now on.
+
   PDB files with REMARK 290 SMTRY records are expanded to space group
   P 1 (see ADDED, "Expansion of structure files to space group P 1").
   Before, CluE read only the atoms of the file. A PDB file of a wwPDB
@@ -1072,6 +1122,11 @@ CHANGED:
   were removed from it.
 
 REMOVED:
+  output.info (plan_output.md). It was the gate of bath, detected_spin,
+  exchange_groups, structure_pdb and tensors (default true). Each [output]
+  switch now has its own default (see CHANGED). An input with output.info
+  is rejected with a message to set the switches instead.
+
   The mean-field term of build_detected_spin_hamiltonian (the field of all
   bath spins on the detected spin, added when mean-field couplings were
   set). It never ran, since the function was called before the mean

@@ -69,8 +69,11 @@ pub const SAVE_FILE_METHYL_PARTITIONS: &str = "methyl_partitions";
 pub const SAVE_DIR_ORIENTATION_PREFIX: &str = "ori_";
 pub const SAVE_FILE_ORIENTATIONS: &str = "orientation_grid";
 pub const SAVE_FILE_PARTITION_TABLE: &str = "partition_table";
+/// The primary cell of a structure, written once per structure in
+/// `structure_<n>/`.
+pub const SAVE_FILE_PRIMARY_CELL_PDB: &str = "primary_cell";
 pub const SAVE_FILE_SANS_SPIN_SIGNALS: &str = "sans_spin_signals";
-pub const SAVE_FILE_STRUCTURE_PDB: &str = "structure_pdb";
+pub const SAVE_FILE_BATH_SPINS_PDB: &str = "bath_spins";
 pub const SAVE_FILE_TENSORS: &str = "tensors";
 
 // The paths of input keys that are named in error messages.
@@ -167,16 +170,17 @@ pub struct Config{
   pub output_directory: Option<String>,
   pub write_auxiliary_signals: Option<bool>, 
   pub write_bath: Option<bool>,
+  pub write_bath_spins_pdb: Option<bool>,
+  pub write_cluster_signals: Option<bool>,
   pub write_clusters: Option<bool>,
   pub write_detected_spin: Option<bool>,
-  pub write_info: Option<bool>,
   pub write_exchange_groups: Option<bool>,
   pub write_methyl_partitions: Option<bool>,
   pub write_orientation_grid: Option<bool>,
   pub write_orientation_signals: Option<bool>,
   pub write_partition_table: Option::<bool>,
+  pub write_primary_cell_pdb: Option<bool>,
   pub write_sans_spin_signals: Option<bool>,
-  pub write_structure_pdb: Option<bool>,
   pub write_tensors: Option<bool>,
 
   // Units
@@ -357,34 +361,28 @@ impl Config{
       self.tau2_increments = vec![0.0];
     }
 
-    if self.write_bath.is_none(){
-      self.write_bath = Some(true);
+    // An output switch that is not set takes its default.
+    for (switch, default) in [
+      (&mut self.write_auxiliary_signals, false),
+      (&mut self.write_bath, true),
+      (&mut self.write_bath_spins_pdb, false),
+      (&mut self.write_cluster_signals, false),
+      (&mut self.write_clusters, false),
+      (&mut self.write_detected_spin, true),
+      (&mut self.write_exchange_groups, true),
+      (&mut self.write_methyl_partitions, false),
+      (&mut self.write_orientation_grid, true),
+      (&mut self.write_orientation_signals, true),
+      (&mut self.write_partition_table, false),
+      (&mut self.write_primary_cell_pdb, true),
+      (&mut self.write_sans_spin_signals, false),
+      (&mut self.write_tensors, false),
+    ]{
+      if switch.is_none(){
+        *switch = Some(default);
+      }
     }
 
-    if self.write_info.is_none(){
-      self.write_info = Some(true);
-    }
-    if self.write_detected_spin.is_none(){
-      self.write_detected_spin = Some(true);
-    }
-
-    if self.write_exchange_groups.is_none(){
-      self.write_exchange_groups = Some(true);
-    }
-
-    if self.write_orientation_grid.is_none(){
-      self.write_orientation_grid = Some(true);
-    }
-
-    if self.write_orientation_signals.is_none(){
-      self.write_orientation_signals = Some(true);
-    }
-
-
-    if self.write_structure_pdb.is_none(){
-      self.write_structure_pdb = Some(true);
-    }
-    
 
     self.set_detected_spin()
   }
@@ -685,13 +683,14 @@ they were normalized to ({}).", label, original, sum, list(abundances));
 
     config.output_directory = None;
     for switch in [&mut config.write_auxiliary_signals,
-      &mut config.write_bath, &mut config.write_clusters,
-      &mut config.write_detected_spin, &mut config.write_info,
+      &mut config.write_bath, &mut config.write_bath_spins_pdb,
+      &mut config.write_cluster_signals, &mut config.write_clusters,
+      &mut config.write_detected_spin,
       &mut config.write_exchange_groups, &mut config.write_methyl_partitions,
       &mut config.write_orientation_grid,
       &mut config.write_orientation_signals,
-      &mut config.write_partition_table, &mut config.write_sans_spin_signals,
-      &mut config.write_structure_pdb, &mut config.write_tensors]
+      &mut config.write_partition_table, &mut config.write_primary_cell_pdb,
+      &mut config.write_sans_spin_signals, &mut config.write_tensors]
     {
       *switch = None;
     }
@@ -1807,16 +1806,17 @@ impl Config{
     let switches = [
       (output.auxiliary_signals, &mut self.write_auxiliary_signals),
       (output.bath, &mut self.write_bath),
+      (output.bath_spins, &mut self.write_bath_spins_pdb),
+      (output.cluster_signals, &mut self.write_cluster_signals),
       (output.clusters, &mut self.write_clusters),
       (output.detected_spin, &mut self.write_detected_spin),
       (output.exchange_groups, &mut self.write_exchange_groups),
-      (output.info, &mut self.write_info),
       (output.methyl_partitions, &mut self.write_methyl_partitions),
       (output.orientation_grid, &mut self.write_orientation_grid),
       (output.orientation_signals, &mut self.write_orientation_signals),
       (output.partition_table, &mut self.write_partition_table),
+      (output.primary_cell, &mut self.write_primary_cell_pdb),
       (output.sans_spin_signals, &mut self.write_sans_spin_signals),
-      (output.structure_pdb, &mut self.write_structure_pdb),
       (output.tensors, &mut self.write_tensors),
     ];
     for (value, field) in switches{
@@ -1938,13 +1938,13 @@ mod tests{
       directory = "save_directory"
       auxiliary_signals = true
       bath = true
+      bath_spins = true
+      cluster_signals = true
       clusters = true
       exchange_groups = true
-      info = true
       methyl_partitions = true
       orientation_signals = true
       sans_spin_signals = true
-      structure_pdb = true
       tensors = false
 
       [[groups]]
@@ -2062,14 +2062,19 @@ mod tests{
     assert_eq!(config.tau_increments, vec![1e-9,5e-7]);
     assert_eq!(config.write_auxiliary_signals, Some(true));
     assert_eq!(config.write_bath, Some(true));
+    assert_eq!(config.write_bath_spins_pdb, Some(true));
+    assert_eq!(config.write_cluster_signals, Some(true));
     assert_eq!(config.write_clusters, Some(true));
     assert_eq!(config.write_exchange_groups, Some(true));
-    assert_eq!(config.write_info, Some(true));
     assert_eq!(config.write_methyl_partitions, Some(true));
     assert_eq!(config.write_orientation_signals, Some(true));
-    assert_eq!(config.write_structure_pdb, Some(true));
     assert_eq!(config.write_sans_spin_signals, Some(true));
     assert_eq!(config.write_tensors, Some(false));
+    // The switches that are not set take their defaults.
+    assert_eq!(config.write_detected_spin, Some(true));
+    assert_eq!(config.write_orientation_grid, Some(true));
+    assert_eq!(config.write_partition_table, Some(false));
+    assert_eq!(config.write_primary_cell_pdb, Some(true));
 
 
     let groups = config.particles;
@@ -2220,16 +2225,17 @@ mod tests{
         directory = "out"
         auxiliary_signals = true
         bath = false
+        bath_spins = false
+        cluster_signals = true
         clusters = true
         detected_spin = false
         exchange_groups = false
-        info = false
         methyl_partitions = true
         orientation_grid = false
         orientation_signals = false
         partition_table = true
+        primary_cell = true
         sans_spin_signals = true
-        structure_pdb = false
         tensors = true
         "##).unwrap();
 
@@ -2287,15 +2293,16 @@ mod tests{
     // [output]
     assert_eq!(config.output_directory, Some("out".to_string()));
     assert_eq!([config.write_auxiliary_signals, config.write_bath,
+        config.write_bath_spins_pdb, config.write_cluster_signals,
         config.write_clusters, config.write_detected_spin, 
-        config.write_exchange_groups, config.write_info,
+        config.write_exchange_groups,
         config.write_methyl_partitions, config.write_orientation_grid,
         config.write_orientation_signals, config.write_partition_table,
-        config.write_sans_spin_signals, config.write_structure_pdb,
+        config.write_primary_cell_pdb, config.write_sans_spin_signals,
         config.write_tensors], 
-      [Some(true), Some(false), Some(true), Some(false), Some(false),
-        Some(false), Some(true), Some(false), Some(false), Some(true),
-        Some(true), Some(false), Some(true)]);
+      [Some(true), Some(false), Some(false), Some(true), Some(true), 
+        Some(false), Some(false), Some(true), Some(false), Some(false), 
+        Some(true), Some(true), Some(true), Some(true)]);
   }
   //----------------------------------------------------------------------------
   #[test]
@@ -2878,6 +2885,94 @@ pulse_sequence.tau2_increments has 1; they must have the same length");
 false, \
 or [n1, n2, n3] with integers 0 <= n <= 2147483647, but got an array of \
 length 2");
+  }
+  //----------------------------------------------------------------------------
+  // The [output] switches with their defaults.
+  const OUTPUT_SWITCHES: [(&str, bool); 14] = [
+    ("auxiliary_signals", false), ("bath", true), ("bath_spins", false),
+    ("cluster_signals", false), ("clusters", false), ("detected_spin", true),
+    ("exchange_groups", true), ("methyl_partitions", false),
+    ("orientation_grid", true), ("orientation_signals", true), 
+    ("partition_table", false), ("primary_cell", true), 
+    ("sans_spin_signals", false), ("tensors", false)];
+  //----------------------------------------------------------------------------
+  // This function returns the value of the [output] switch `key` in 
+  // `config`.
+  fn output_switch(config: &Config, key: &str) -> Option<bool>{
+    match key{
+      "auxiliary_signals" => config.write_auxiliary_signals,
+      "bath" => config.write_bath,
+      "bath_spins" => config.write_bath_spins_pdb,
+      "cluster_signals" => config.write_cluster_signals,
+      "clusters" => config.write_clusters,
+      "detected_spin" => config.write_detected_spin,
+      "exchange_groups" => config.write_exchange_groups,
+      "methyl_partitions" => config.write_methyl_partitions,
+      "orientation_grid" => config.write_orientation_grid,
+      "orientation_signals" => config.write_orientation_signals,
+      "partition_table" => config.write_partition_table,
+      "primary_cell" => config.write_primary_cell_pdb,
+      "sans_spin_signals" => config.write_sans_spin_signals,
+      "tensors" => config.write_tensors,
+      _ => panic!("unknown output switch {}", key),
+    }
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the config of a small input with the lines 
+  // `output` in its [output] table.
+  fn config_with_output(output: &str) -> Result<Config,CluEError>{
+    Config::from_toml_string(&format!(r##"
+      structure.file = "assets/TEMPO.pdb"
+      structure.radius = 10
+      detected_spin.position = [28,29]
+      pulse_sequence.number_timepoints = [11]
+      pulse_sequence.tau_increments = [1e-1]
+      cluster_expansion.method = "cce"
+      cluster_expansion.max_cluster_size = 2
+      conditions.magnetic_field = 1.2
+      [output]
+      {}
+      "##, output))
+  }
+  //----------------------------------------------------------------------------
+  // Every [output] switch that is not set takes its own default; a switch
+  // set by the user keeps its value; the switches do not enter the physics
+  // fingerprint.
+  #[test]
+  fn test_output_switch_defaults(){
+    // No switch set: the defaults; no switch is left unset.
+    let config = config_with_output("").unwrap();
+    for (key, default) in OUTPUT_SWITCHES.iter(){
+      assert_eq!(output_switch(&config, key), Some(*default), "{}", key);
+    }
+    let fingerprint = config.physics_fingerprint();
+
+    // A switch set by the user keeps its value; the others their defaults.
+    for (key, _) in OUTPUT_SWITCHES.iter(){
+      for value in [true, false]{
+        let config = config_with_output(&format!("{} = {}", key, value))
+          .unwrap();
+        for (other, default) in OUTPUT_SWITCHES.iter(){
+          let expected = if other == key { value } else { *default };
+          assert_eq!(output_switch(&config, other), Some(expected), 
+              "{} = {}: {}", key, value, other);
+        }
+        assert_eq!(config.physics_fingerprint(), fingerprint);
+      }
+    }
+
+    // output.info was removed.
+    let err = config_with_output("info = true").unwrap_err();
+    assert_eq!(err, CluEError::InvalidTOMLKeys(vec![
+        "output.info: removed; each [output] switch has its own default; \
+set the switches instead".to_string()]));
+
+    // cluster_signals is a valid key again; structure_pdb was renamed.
+    assert!(config_with_output("cluster_signals = true").is_ok());
+    let err = config_with_output("structure_pdb = true").unwrap_err();
+    assert_eq!(err, CluEError::InvalidTOMLKeys(vec![
+        "output.structure_pdb: removed; renamed to bath_spins, which is off \
+by default".to_string()]));
   }
 
 }

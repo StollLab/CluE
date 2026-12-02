@@ -6,9 +6,11 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `53a2f4094b53ca324487f234e03afcabd9cdf0b1` (`53a2f40`, "CIF 2", branch
-> `dev`, crate version `1.0.0-dev`). Keys, defaults, or behavior added or
-> changed after that commit are not covered.
+> `7473cd7e026fc91dee836734202f7df350264109` (`7473cd7`, "removed outdated
+> manual", branch `dev`, crate version `1.0.0-dev`), with the uncommitted
+> changes of `plan_output.md` (the `[output]` switches, and the removal of
+> `output.info`) included. Keys,
+> defaults, or behavior added or changed after that are not covered.
 
 The sources of truth are:
 
@@ -361,19 +363,59 @@ the same Zeeman frequency is connected.
 | Key | Type | Default | Writes |
 |-----|------|---------|--------|
 | `directory` | string | unset → `CluE-<16 hex digits>` (a hash of the physics settings and seed) | Output directory. `""` saves nothing. An existing directory with the output of a different simulation stops the run; one with the same simulation is resumed or extended. |
-| `info` | bool | `true` | Enables the instance files `bath`, `detected_spin`, `exchange_groups`, `structure_pdb`, and `tensors` (each also needs its own switch). |
-| `bath` | bool | `true` | `bath.csv` (needs `info`). |
-| `detected_spin` | bool | `true` | `detected_spin.xyzw` (needs `info`). |
-| `exchange_groups` | bool | `true` | `exchange_groups.csv`, if exchange groups exist (needs `info`). |
-| `structure_pdb` | bool | `true` | `structure_pdb.pdb` (needs `info`). |
-| `tensors` | bool | `false` | `tensors.txt` (needs `info`). |
-| `orientation_grid` | bool | `true` | `orientation_grid.xyzw` and `orientation_grid_polar.csv`. |
-| `orientation_signals` | bool | `true` | One directory per orientation with its signal. The switches below write into these directories, so they need `orientation_signals = true`. |
-| `auxiliary_signals` | bool | `false` | Auxiliary (cluster) signals. |
-| `clusters` | bool | `false` | `clusters.toml` (readable by `clustering.file`). |
-| `partition_table` | bool | `false` | The partition table, when clusters are built from the structure. |
-| `methyl_partitions` | bool | `false` | Methyl-partitioned CCE signals. |
-| `sans_spin_signals` | bool | `false` | `sans_spin_signals.csv`: the signal with each spin removed in turn. |
+| `bath` | bool | `true` | `bath.csv` in each instance directory. |
+| `bath_spins` | bool | `false` | `bath_spins.pdb` in each instance directory: the detected spin (serial 0) and the active bath particles of the instance (they depend on the drawn isotopes and voids), without `CONECT` records. |
+| `detected_spin` | bool | `true` | `detected_spin.xyzw` in each instance directory. |
+| `exchange_groups` | bool | `true` | `exchange_groups.csv` in each instance directory, if exchange groups exist. |
+| `tensors` | bool | `false` | `tensors.txt` in each instance directory. |
+| `orientation_grid` | bool | `true` | `orientation_grid.xyzw` and `orientation_grid_polar.csv` in each instance directory. |
+| `primary_cell` | bool | `true` | `primary_cell.pdb`, once per structure in its structure directory: the detected spin (serial 0, no `CONECT` record), every particle of the primary cell, active or not, and `CONECT` records for the bonds read from the structure file, each listed from both atoms. With more than 99 999 particles (the five-digit PDB serials), the `CONECT` records are left out and a message is printed; the run goes on. |
+| `orientation_signals` | bool | `true` | `signal.csv` in each orientation directory `ori_theta_<θ>deg_phi_<φ>deg/`. An orientation is recorded as complete only with this file, so only then does an interrupted instance resume from its finished orientations. The switches below create the orientation directories they write into and do not need `orientation_signals`. |
+| `auxiliary_signals` | bool | `false` | `auxiliary_signals/` in each orientation directory: the auxiliary signal of each cluster (its cluster signal divided by the signal of the empty cluster and by the auxiliary signals of its subclusters in the cluster set), one file `cluster_size_<n>_batch_<b>.csv` per batch of `run.cluster_batch_size` clusters. A resumed run reads the saved batches back instead of computing them. |
+| `cluster_signals` | bool | `false` | `cluster_signals/` in each orientation directory: the signal of each cluster before the empty-cluster and subcluster signals are divided out, one file per batch, as for `auxiliary_signals`. Not read back. |
+| `clusters` | bool | `false` | `clusters.toml` in each orientation directory (readable by `clustering.file`). |
+| `partition_table` | bool | `false` | `partition_table.csv` and `partition_table.toml` in each orientation directory, when clusters are built from the structure. |
+| `methyl_partitions` | bool | `false` | `methyl_partitions/` in each orientation directory: methyl-partitioned CCE signals (an extra calculation). |
+| `sans_spin_signals` | bool | `false` | `sans_spin_signals.csv` in each orientation directory: the signal with each spin removed in turn (an extra calculation). |
+
+The output directory, with the switch that writes each file (the files
+marked "always" are written whenever the output is saved):
+
+```text
+<output.directory>/
+  clue_manifest.toml                 always: the record of the output
+  rng_seed.txt                       always: the main seed
+  output_log.txt                     always: the terminal output, appended
+  signal.csv                         always: weighted average over structures
+  structures.csv                     always: index of the structure files
+  structure_<n>/                     one per structure, n = 1, 2, ...
+    signal.csv                       always: average over the instances
+    primary_cell.pdb                 primary_cell
+    run_<k>/                         one per instance, k = 1, ..., number_runs
+      signal.csv                     always: average over the orientations
+      bath.csv                       bath
+      bath_spins.pdb                 bath_spins
+      detected_spin.xyzw             detected_spin
+      exchange_groups.csv            exchange_groups
+      tensors.txt                    tensors
+      orientation_grid.xyzw          orientation_grid
+      orientation_grid_polar.csv     orientation_grid
+      ori_theta_<θ>deg_phi_<φ>deg/   one per orientation, if any switch
+                                     below is on
+        signal.csv                   orientation_signals
+        auxiliary_signals/           auxiliary_signals
+        cluster_signals/             cluster_signals
+        clusters.toml                clusters
+        partition_table.csv          partition_table
+        partition_table.toml         partition_table
+        sans_spin_signals.csv        sans_spin_signals
+        methyl_partitions/           methyl_partitions
+```
+
+Turning on a switch for an existing output resumes it: a missing
+`primary_cell.pdb` is written from the structure alone (the complete 
+instances are loaded); the other files are written by computing the 
+instances that lack them again.
 
 The output switches, `run.parallel`, `run.cluster_batch_size`,
 `run.number_runs`, and the structure file names/weights do not enter the
@@ -576,7 +618,8 @@ runs.
 | `pulse_sequence` (non-table value), `number_timepoints`, `number_timepoints2`, `tau_increments`, `tau2_increments` | `pulse_sequence.sequence`, `pulse_sequence.*` |
 | `rng_seed`, `number_runs`, `run_in_parallel`, `cluster_batch_size` | `run.rng_seed`, `run.number_runs`, `run.parallel`, `run.cluster_batch_size` |
 | `output_directory` | `output.directory` |
+| `output.structure_pdb` | `output.bath_spins` (`structure_pdb.pdb` is now `bath_spins.pdb`, off by default) |
 | `unit_of_distance`, `unit_of_energy`, `unit_of_magnetic_field`, `unit_of_time` | `units.distance`, `units.energy`, `units.magnetic_field`, `units.time` |
 | `[[groups]] selection` (and its keys) | `require`, `forbid`, `cells` (`cell_type` → `cells`; `within_distance`/`not_within_distance` → `require.distance`; `bonded_X` → `require.bonded_to.X`; `not_X` → `forbid.X`; `residue_sequence_numbers` → `residue_numbers`; `cell_ids` removed) |
 | `[[groups]] include` / `exclude` | `require` / `forbid` |
-| Removed: `min_cell_size`, `max_cell_size`, `[[pulses]]`, `detected_spin.electric_quadrupole`, `pair_cutoffs.coupling` (use `coupling_xx_yy`), `output.cluster_signals` (use `auxiliary_signals`), `output.config`, `run_name`, `populations`, `thermalize_cluster_populations` | see the error message for the reason |
+| Removed: `min_cell_size`, `max_cell_size`, `[[pulses]]`, `detected_spin.electric_quadrupole`, `pair_cutoffs.coupling` (use `coupling_xx_yy`), `output.config`, `output.info` (each `[output]` switch has its own default), `run_name`, `populations`, `thermalize_cluster_populations` | see the error message for the reason |

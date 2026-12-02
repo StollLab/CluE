@@ -16,19 +16,23 @@
 //!   structure_<n>/       one per structure, n = 1, 2, ...; files with
 //!                        identical contents are one structure
 //!     signal.csv         average over the instances of the structure
+//!     primary_cell.pdb   the primary cell, with CONECT records
 //!     run_<k>/           one per instance, k = 1, ..., number_runs
 //!       signal.csv
-//!       detected_spin.xyzw, bath.csv, structure_pdb.pdb, 
+//!       detected_spin.xyzw, bath.csv, bath_spins.pdb, 
 //!       exchange_groups.csv, tensors.txt, orientation_grid.xyzw,
 //!       orientation_grid_polar.csv
 //!       ori_theta_<θ>deg_phi_<φ>deg/
+//!         signal.csv, auxiliary_signals/, cluster_signals/, 
+//!         clusters.toml, partition_table.csv, partition_table.toml,
+//!         sans_spin_signals.csv, methyl_partitions/
 //! ```
 //! Every signal.csv starts with the time columns `tau` and `tau2` (in
 //! units.time), followed by the columns `signal_0`, `signal_1`, ...
 use crate::clue_errors::CluEError;
 use crate::config::{
   ClusterSource, Config, PartitionTableConfig, StructureInput, 
-  StructureSource, SAVE_DIR_ORIENTATION_PREFIX,
+  StructureSource, SAVE_DIR_ORIENTATION_PREFIX, SAVE_FILE_PRIMARY_CELL_PDB,
 };
 use crate::io::write_atomically;
 use crate::math::fnv1a_64;
@@ -71,14 +75,16 @@ const OUT_INFO_BATH: &str = "info.bath";
 const OUT_INFO_DETECTED_SPIN: &str = "info.detected_spin";
 const OUT_INFO_EXCHANGE_GROUPS: &str = "info.exchange_groups";
 const OUT_INFO_ORIENTATION_GRID: &str = "info.orientation_grid";
-const OUT_INFO_STRUCTURE_PDB: &str = "info.structure_pdb";
+const OUT_INFO_BATH_SPINS: &str = "info.bath_spins";
 const OUT_INFO_TENSORS: &str = "info.tensors";
 const OUT_ORIENTATION_SIGNALS: &str = "orientation_signals";
 const OUT_AUXILIARY_SIGNALS: &str = "auxiliary_signals";
+const OUT_CLUSTER_SIGNALS: &str = "cluster_signals";
 const OUT_CLUSTERS: &str = "clusters";
 const OUT_METHYL_PARTITIONS: &str = "methyl_partitions";
 const OUT_PARTITION_TABLE: &str = "partition_table";
 const OUT_SANS_SPIN_SIGNALS: &str = "sans_spin_signals";
+const OUT_STRUCTURE_PRIMARY_CELL: &str = "structure.primary_cell";
 
 // The most differences of the configuration listed in an error message.
 const MAX_LISTED_DIFFERENCES: usize = 40;
@@ -222,6 +228,8 @@ pub struct InputFileRecord{
 /// A structure is matched to its record by the content hash.
 /// A record without sources means the single source (`file`, `weight`)
 /// (`StructureRecord::sources()`).
+/// `outputs` are the output switches whose files in the structure 
+/// directory are written (see `structure_outputs()`).
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct StructureRecord{
   pub id: String,
@@ -235,6 +243,8 @@ pub struct StructureRecord{
   pub instances: Vec::<InstanceRecord>,
   #[serde(default)]
   pub sources: Vec::<SourceRecord>,
+  #[serde(default)]
+  pub outputs: Vec::<String>,
 }
 
 impl StructureRecord{
@@ -292,8 +302,10 @@ pub struct InstanceRecord{
 }
 
 /// `OrientationRecord` is the progress of one orientation of an instance.
-/// An orientation is recorded as complete only when its directory is 
-/// written (`output.orientation_signals = true`).
+/// An orientation is recorded as complete only when its signal is written
+/// (`output.orientation_signals = true`); the other switches of
+/// `orientation_outputs()` write into the orientation directory without
+/// making the orientation complete.
 /// `directory` is the orientation directory, relative to the instance 
 /// directory; `outputs` are the output switches that were on (see 
 /// `orientation_outputs()`), and `files` the files of the orientation 
@@ -471,50 +483,50 @@ pub fn input_files(config: &Config)
 //------------------------------------------------------------------------------
 /// This function returns the output switches of `config` that write files
 /// of an instance outside its orientation directories, and whether 
-/// orientation directories are written.
+/// orientation signals are written (`orientation_signals`).
+/// Without orientation signals, no orientation is recorded as complete,
+/// so the switches that write into the orientation directories 
+/// (`orientation_outputs()`) are listed here, and an instance written 
+/// without one of them is not complete.
 pub fn instance_outputs(config: &Config) -> Vec::<String>{
   let on = |switch: Option<bool>| switch == Some(true);
   let mut outputs = Vec::<String>::new();
-  // As in calculate_signal::write_instance_info() and 
-  // calculate_signal::optionally_save_tensors().
-  if on(config.write_info){
-    for (switch, name) in [(config.write_bath, OUT_INFO_BATH),
-      (config.write_detected_spin, OUT_INFO_DETECTED_SPIN),
-      (config.write_exchange_groups, OUT_INFO_EXCHANGE_GROUPS),
-      (config.write_structure_pdb, OUT_INFO_STRUCTURE_PDB),
-      (config.write_tensors, OUT_INFO_TENSORS)]
-    {
-      if on(switch){
-        outputs.push(name.to_string());
-      }
+  // As in calculate_signal::write_instance_info(), 
+  // calculate_signal::optionally_save_tensors(), and the orientation grid
+  // in calculate_signal::calculate_structure_signal().
+  for (switch, name) in [(config.write_bath, OUT_INFO_BATH),
+    (config.write_bath_spins_pdb, OUT_INFO_BATH_SPINS),
+    (config.write_detected_spin, OUT_INFO_DETECTED_SPIN),
+    (config.write_exchange_groups, OUT_INFO_EXCHANGE_GROUPS),
+    (config.write_orientation_grid, OUT_INFO_ORIENTATION_GRID),
+    (config.write_tensors, OUT_INFO_TENSORS)]
+  {
+    if on(switch){
+      outputs.push(name.to_string());
     }
-  }
-  // The orientation grid is written without output.info.
-  if on(config.write_orientation_grid){
-    outputs.push(OUT_INFO_ORIENTATION_GRID.to_string());
   }
   if on(config.write_orientation_signals){
     outputs.push(OUT_ORIENTATION_SIGNALS.to_string());
+  }else{
+    outputs.append(&mut orientation_outputs(config));
   }
   outputs.sort();
   outputs
 }
 //------------------------------------------------------------------------------
 /// This function returns the output switches of `config` that write files
-/// in an orientation directory. 
-/// Orientation directories exist only with 
-/// `output.orientation_signals = true`; otherwise the list is empty.
+/// in an orientation directory, other than the orientation signal 
+/// (`orientation_signals`). Each of them creates the orientation directory
+/// it writes into.
 pub fn orientation_outputs(config: &Config) -> Vec::<String>{
   let on = |switch: Option<bool>| switch == Some(true);
   let mut outputs = Vec::<String>::new();
-  if !on(config.write_orientation_signals){
-    return outputs;
-  }
   // As in calculate_signal::calculate_signal_at_orientation() and
   // cluster_signals::calculate_auxiliary_signals().
   let builds_clusters = matches!(config.cluster_source, 
       Some(ClusterSource::Structure) | None);
   for (switch, name) in [(config.write_auxiliary_signals,OUT_AUXILIARY_SIGNALS),
+    (config.write_cluster_signals, OUT_CLUSTER_SIGNALS),
     (config.write_clusters, OUT_CLUSTERS),
     (config.write_methyl_partitions, OUT_METHYL_PARTITIONS),
     (config.write_sans_spin_signals, OUT_SANS_SPIN_SIGNALS)]
@@ -528,6 +540,38 @@ pub fn orientation_outputs(config: &Config) -> Vec::<String>{
   }
   outputs.sort();
   outputs
+}
+//------------------------------------------------------------------------------
+/// This function returns the output switches of `config` that write files
+/// in a structure directory, once per structure.
+pub fn structure_outputs(config: &Config) -> Vec::<String>{
+  let mut outputs = Vec::<String>::new();
+  // As in calculate_signal::write_structure_files().
+  if config.write_primary_cell_pdb == Some(true){
+    outputs.push(OUT_STRUCTURE_PRIMARY_CELL.to_string());
+  }
+  outputs
+}
+//------------------------------------------------------------------------------
+/// This function returns the name of the file in a structure directory 
+/// that the structure output `output` (from `structure_outputs()`) writes.
+fn structure_output_file(output: &str) -> Option<String>{
+  match output{
+    OUT_STRUCTURE_PRIMARY_CELL 
+      => Some(format!("{}.pdb", SAVE_FILE_PRIMARY_CELL_PDB)),
+    _ => None,
+  }
+}
+//------------------------------------------------------------------------------
+// This function returns `true` if the structure files `struct_outputs` 
+// (from `structure_outputs()`) of the structure with the record `record` 
+// are recorded and present in `structure_dir`.
+fn structure_files_are_written(record: &StructureRecord, 
+    struct_outputs: &[String], structure_dir: &Path) -> bool
+{
+  is_subset(struct_outputs, &record.outputs)
+    && struct_outputs.iter().filter_map(|o| structure_output_file(o))
+    .all(|file| structure_dir.join(file).is_file())
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
@@ -746,6 +790,7 @@ fn completeness(manifest: &Manifest, config: &Config, dir: &str)
   };
   let inst_outputs = instance_outputs(config);
   let ori_outputs = orientation_outputs(config);
+  let struct_outputs = structure_outputs(config);
 
   let mut complete = [RNG_SEED_FILE, SIGNAL_FILE, 
     STRUCTURES_FILE].iter()
@@ -790,10 +835,13 @@ fn completeness(manifest: &Manifest, config: &Config, dir: &str)
     }
     let instances_added = number_runs.saturating_sub(record.instances.len());
 
-    // Changed sources (files or weights) need a new average.
+    // Changed sources (files or weights) need a new average; missing
+    // structure files are written by the run.
     if instances_complete < number_runs 
       || record.sources() != source_records(structure)
       || !Path::new(dir).join(&record.id).join(SIGNAL_FILE).is_file()
+      || !structure_files_are_written(record, &struct_outputs, 
+          &Path::new(dir).join(&record.id))
     {
       complete = false;
     }
@@ -1087,6 +1135,7 @@ pub struct OutputState{
   manifest: Manifest,
   instance_outputs: Vec::<String>,
   orientation_outputs: Vec::<String>,
+  structure_outputs: Vec::<String>,
 }
 
 impl OutputState{
@@ -1125,6 +1174,7 @@ impl OutputState{
       manifest,
       instance_outputs: instance_outputs(config),
       orientation_outputs: orientation_outputs(config),
+      structure_outputs: structure_outputs(config),
     };
 
     if let Some(dir) = &state.dir{
@@ -1178,6 +1228,7 @@ impl OutputState{
           number_runs: 0,
           instances: Vec::<InstanceRecord>::new(),
           sources: source_records(structure),
+          outputs: Vec::<String>::new(),
         });
         self.manifest.structures.len() - 1
       },
@@ -1230,6 +1281,32 @@ derived seed {}", record.file, instance.index, instance.seed, derived)));
   pub fn structure_dir(&self, s_idx: usize) -> Option<String>{
     let dir = self.dir.as_ref()?;
     Some(format!("{}/{}", dir, self.manifest.structures[s_idx].id))
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns `true` if the files of structure `s_idx` in its 
+  /// structure directory (`structure_outputs()`) are recorded and present,
+  /// or if the output is not saved.
+  pub fn structure_files_are_written(&self, s_idx: usize) -> bool{
+    let Some(structure_dir) = self.structure_dir(s_idx) else{
+      return true;
+    };
+    structure_files_are_written(&self.manifest.structures[s_idx], 
+        &self.structure_outputs, Path::new(&structure_dir))
+  }
+  //----------------------------------------------------------------------------
+  /// This function records the files of structure `s_idx` in its structure
+  /// directory (`structure_outputs()`) as written.
+  pub fn finish_structure_files(&mut self, s_idx: usize) 
+    -> Result<(),CluEError>
+  {
+    let record = &mut self.manifest.structures[s_idx];
+    for output in self.structure_outputs.iter(){
+      if !record.outputs.contains(output){
+        record.outputs.push(output.clone());
+      }
+    }
+    record.outputs.sort();
+    self.save()
   }
   //----------------------------------------------------------------------------
   /// This function returns the directory of instance `k` (from 0) of
@@ -1318,11 +1395,15 @@ differ", record.file, instance.index)));
   //----------------------------------------------------------------------------
   /// This function records orientation `i` of instance `k` of structure 
   /// `s_idx` as complete with the files in `orientation_dir`. 
-  /// Without an orientation directory, nothing is recorded, and the 
+  /// Without an orientation directory or without orientation signals 
+  /// (`output.orientation_signals`), nothing is recorded, and the 
   /// orientation is computed again if the instance is resumed.
   pub fn finish_orientation(&mut self, s_idx: usize, k: usize, i: usize,
       orientation_dir: &Option<String>) -> Result<(),CluEError>
   {
+    if !self.instance_outputs.iter().any(|o| o == OUT_ORIENTATION_SIGNALS){
+      return Ok(());
+    }
     let (Some(instance_dir), Some(orientation_dir)) 
       = (self.instance_dir(s_idx, k), orientation_dir) 
     else{
@@ -1831,11 +1912,17 @@ build uses"));
   //----------------------------------------------------------------------------
   // Plan test 11: without orientation directories, an unfinished instance
   // is computed again from its seed.
+  // The switches that write into the orientation directories are turned 
+  // off, since each of them creates the orientation directories.
   #[test]
   fn test_without_orientation_directories(){
     let out = temp_dir("no_orientations");
     let config = small_config(&out, "rng_seed = 4", &[RANDOM[0],
-        ("orientation_signals = true","orientation_signals = false")]);
+        ("orientation_signals = true","orientation_signals = false"),
+        ("clusters = true","clusters = false"),
+        ("partition_table = true","partition_table = false"),
+        ("methyl_partitions = true","methyl_partitions = false")]);
+    assert!(orientation_outputs(&config).is_empty());
     let (_, signal) = crate::run(config.clone()).unwrap();
     let dir_1 = instance_dir(&out, 1);
     assert!(std::fs::read_dir(&dir_1).unwrap().flatten()
@@ -2027,6 +2114,7 @@ label: \"h\",\n        },\n    ],\n}";
         }],
         sources: vec![SourceRecord{file: "a.pdb".to_string(), weight: 0.125},
           SourceRecord{file: "b.pdb".to_string(), weight: 0.125}],
+        outputs: vec![OUT_STRUCTURE_PRIMARY_CELL.to_string()],
       }],
     };
     let text = toml::to_string(&manifest).unwrap();
@@ -2066,23 +2154,29 @@ label: \"h\",\n        },\n    ],\n}";
     assert_eq!(entry_names(&out), vec![MANIFEST_FILE, OUTPUT_LOG_FILE,
         RNG_SEED_FILE, SIGNAL_FILE, "structure_1", STRUCTURES_FILE]);
     let structure_dir = format!("{}/structure_1", out);
-    assert_eq!(entry_names(&structure_dir), vec!["run_1", "run_2", 
-        SIGNAL_FILE]);
+    assert_eq!(entry_names(&structure_dir), vec!["primary_cell.pdb", "run_1",
+        "run_2", SIGNAL_FILE]);
 
     let manifest = read_manifest(&out).unwrap().unwrap();
     assert_eq!(manifest.structures.len(), 1);
     let record = &manifest.structures[0];
     assert_eq!(record.id, "structure_1");
+    assert_eq!(record.outputs, vec![OUT_STRUCTURE_PRIMARY_CELL.to_string()]);
     for k in 1..=2{
       let run_dir = format!("{}/run_{}", structure_dir, k);
       let names = entry_names(&run_dir);
       // The files about the structure are in the instance directory 
-      // (output.info, bath, detected_spin, orientation_grid are on; 
-      // structure_pdb is off in the asset).
+      // (bath, detected_spin, orientation_grid are on; bath_spins is off
+      // in the asset, tensors by default); primary_cell.pdb is only in
+      // the structure directory.
       for file in [SIGNAL_FILE, "bath.csv", "detected_spin.xyzw", 
         "orientation_grid.xyzw", "orientation_grid_polar.csv"]
       {
         assert!(names.contains(&file.to_string()), "{}: {:?}", file, names);
+      }
+      for absent in ["bath_spins.pdb", "primary_cell.pdb", "tensors.txt"]{
+        assert!(!names.contains(&absent.to_string()), "{}: {:?}", absent, 
+            names);
       }
       for old in ["info", "orientations"]{
         assert!(!names.contains(&old.to_string()), "{}: {:?}", old, names);
@@ -2263,7 +2357,7 @@ number_runs");
         STRUCTURES_FILE]);
     for id in ["structure_1", "structure_2"]{
       assert_eq!(entry_names(&format!("{}/{}", out, id)), 
-          vec!["run_1", "run_2", SIGNAL_FILE]);
+          vec!["primary_cell.pdb", "run_1", "run_2", SIGNAL_FILE]);
     }
     let s_a = read_structure("structure_1");
     let s_b = read_structure("structure_2");
@@ -2404,7 +2498,7 @@ number_runs");
     crate::run(config.clone()).unwrap();
     assert_eq!(instances(&out), saved_instances);
     assert_eq!(entry_names(&format!("{}/structure_3", out)), 
-        vec!["run_1", "run_2", SIGNAL_FILE]);
+        vec!["primary_cell.pdb", "run_1", "run_2", SIGNAL_FILE]);
     let s_d = read_structure("structure_3");
     let mut expected = Vec::<Signal>::new();
     add_scaled(&mut expected, &s_d, 0.2);
@@ -2431,7 +2525,7 @@ number_runs");
     let record = |id: &str| StructureRecord{id: id.to_string(), 
       file: "a.pdb".to_string(), content_hash: "0".to_string(), weight: 1.0,
       seed: 0, number_runs: 1, instances: Vec::<InstanceRecord>::new(),
-      sources: Vec::<SourceRecord>::new()};
+      sources: Vec::<SourceRecord>::new(), outputs: Vec::<String>::new()};
     assert_eq!(next_structure_number(&[]), 1);
     assert_eq!(next_structure_number(&[record("structure_1")]), 2);
     assert_eq!(next_structure_number(&[record("structure_1"), 
@@ -2608,6 +2702,420 @@ g_matrix.values")]);
     assert_eq!(signals[signals.len() - 1].data, signal);
 
     let _ = std::fs::remove_dir_all(&out);
+  }
+  //----------------------------------------------------------------------------
+  // The [output] switches of `ASSET`.
+  const ASSET_OUTPUT: [&str; 9] = ["auxiliary_signals = false", 
+    "bath = true", "clusters = true", "partition_table = true", 
+    "exchange_groups = true", "bath_spins = false", 
+    "orientation_signals = true", "methyl_partitions = true", 
+    "orientation_grid = true"];
+  //----------------------------------------------------------------------------
+  // This function returns `small_toml(dir, run, &[])` with the [output] 
+  // switches of the asset replaced by the lines `output`.
+  fn output_toml(dir: &str, run: &str, output: &[&str]) -> String{
+    let mut toml = small_toml(dir, run, &[]);
+    for line in ASSET_OUTPUT.iter(){
+      let line = format!("  {}\n", line);
+      assert!(toml.contains(&line), "{}", line);
+      toml = toml.replacen(&line, "", 1);
+    }
+    let directory = format!("directory = '{}'", dir);
+    let lines = output.iter().map(|l| format!("\n  {}", l))
+      .collect::<String>();
+    toml.replace(&directory, &format!("{}{}", directory, lines))
+  }
+  //----------------------------------------------------------------------------
+  // The [output] switches that are on by default, turned off.
+  const DEFAULT_ON_OFF: [&str; 6] = ["bath = false", "detected_spin = false",
+    "exchange_groups = false", "orientation_grid = false", 
+    "orientation_signals = false", "primary_cell = false"];
+  //----------------------------------------------------------------------------
+  // This function returns the [output] lines that turn every switch off,
+  // except the switches set by the lines `on`.
+  fn off_except<'a>(on: &[&'a str]) -> Vec::<&'a str>{
+    let key = |line: &str| line.split('=').next().unwrap().trim().to_string();
+    let mut lines = DEFAULT_ON_OFF.iter()
+      .filter(|off| on.iter().all(|l| key(l) != key(off)))
+      .copied().collect::<Vec::<&str>>();
+    lines.extend_from_slice(on);
+    lines
+  }
+  //----------------------------------------------------------------------------
+  fn output_config(dir: &str, run: &str, output: &[&str]) -> Config{
+    let mut config = Config::from_toml_string(&output_toml(dir, run, output))
+      .unwrap();
+    config.set_tau_axis().unwrap();
+    config
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the files of instance `k` (from 1) of the only 
+  // structure of the output in `out`, outside its orientation directories.
+  fn instance_files(out: &str, k: usize) -> Vec::<String>{
+    list_files(&instance_dir(out, k), Some(SAVE_DIR_ORIENTATION_PREFIX))
+      .unwrap()
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the output line of `clue_oxide --check` for the
+  // input `toml`.
+  fn check_output_line(toml: &str, name: &str) -> String{
+    let input_file = format!("{}.toml", temp_dir(name));
+    std::fs::write(&input_file, toml).unwrap();
+    let report = crate::check(CommandLineInput::new(vec![
+          "clue_oxide".into(), "-c".into(), input_file.clone()]).unwrap());
+    let _ = std::fs::remove_file(&input_file);
+    assert!(report.is_ok(), "{:?}", report.messages());
+    report.messages()[1].1.clone()
+  }
+  //----------------------------------------------------------------------------
+  // This function builds instance `k` (from 0) of the only structure of 
+  // `config` as a run does, with the instance seed.
+  fn instance_structure(config: &Config, k: usize) 
+    -> crate::structure::Structure
+  {
+    let structure_input = &config.structure_inputs().unwrap()[0];
+    let seed = structure_seed(config.rng_seed.unwrap(), 
+        structure_input.content_hash);
+    let seeds = instance_seeds(seed, k + 1);
+    let mut rng = ChaCha20Rng::seed_from_u64(seeds[k]);
+    crate::structure::Structure::build_structure_from_file(&mut rng, config,
+        &structure_input.file).unwrap()
+  }
+  //----------------------------------------------------------------------------
+  // Plan output test 4: each switch writes its files.
+  #[test]
+  fn test_output_switches_write_their_files(){
+    let run = "rng_seed = 3";
+
+    // The defaults: primary_cell.pdb in the structure directory; 
+    // bath_spins.pdb and tensors.txt are off.
+    let out = temp_dir("switches_default");
+    let config = output_config(&out, run, &[]);
+    assert_eq!(instance_outputs(&config), vec!["info.bath", 
+        "info.detected_spin", "info.exchange_groups", "info.orientation_grid",
+        "orientation_signals"]);
+    assert!(orientation_outputs(&config).is_empty());
+    crate::run(config).unwrap();
+    assert_eq!(entry_names(&format!("{}/structure_1", out)), 
+        vec!["primary_cell.pdb", "run_1", SIGNAL_FILE]);
+    assert_eq!(instance_files(&out, 1), vec!["bath.csv", "detected_spin.xyzw",
+        "exchange_groups.csv", "orientation_grid.xyzw", 
+        "orientation_grid_polar.csv", SIGNAL_FILE]);
+    let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
+    assert_eq!(entry_names(&ori_dir), vec![SIGNAL_FILE]);
+    let _ = std::fs::remove_dir_all(&out);
+
+    // bath_spins = true: bath_spins.pdb holds the detected spin and the 
+    // active bath particles of the instance (Structure::write_pdb()).
+    let out = temp_dir("switches_bath_spins");
+    let config = output_config(&out, run, &["bath_spins = true"]);
+    assert!(instance_outputs(&config).contains(&"info.bath_spins".to_string()));
+    crate::run(config.clone()).unwrap();
+    let written = std::fs::read(format!("{}/bath_spins.pdb", 
+          instance_dir(&out, 1))).unwrap();
+    let expected_file = format!("{}_expected.pdb", out);
+    instance_structure(&config, 0).write_pdb(&expected_file).unwrap();
+    assert_eq!(written, std::fs::read(&expected_file).unwrap());
+    let _ = std::fs::remove_file(&expected_file);
+    let _ = std::fs::remove_dir_all(&out);
+
+    // Every switch that only writes files on, except bath_spins.
+    let out = temp_dir("switches_all");
+    let config = output_config(&out, run, &["auxiliary_signals = true",
+        "bath = true", "cluster_signals = true", "clusters = true",
+        "detected_spin = true", "exchange_groups = true", 
+        "orientation_grid = true", "orientation_signals = true",
+        "partition_table = true", "primary_cell = true", "tensors = true"]);
+    assert!(!instance_outputs(&config)
+        .contains(&"info.bath_spins".to_string()));
+    crate::run(config).unwrap();
+    assert_eq!(instance_files(&out, 1), vec!["bath.csv", "detected_spin.xyzw",
+        "exchange_groups.csv", "orientation_grid.xyzw", 
+        "orientation_grid_polar.csv", SIGNAL_FILE, "tensors.txt"]);
+    let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
+    assert_eq!(entry_names(&ori_dir), vec!["auxiliary_signals", 
+        "cluster_signals", "clusters.toml", "partition_table.csv", 
+        "partition_table.toml", SIGNAL_FILE]);
+    assert!(Path::new(&format!("{}/structure_1/primary_cell.pdb", out))
+        .is_file());
+    let _ = std::fs::remove_dir_all(&out);
+
+    // Every switch off except bath.
+    let out = temp_dir("switches_only_bath");
+    let config = output_config(&out, run, &off_except(&["bath = true"]));
+    assert_eq!(instance_outputs(&config), vec!["info.bath"]);
+    crate::run(config.clone()).unwrap();
+    assert_eq!(instance_files(&out, 1), vec!["bath.csv", SIGNAL_FILE]);
+    assert!(orientation_dirs(&instance_dir(&out, 1)).is_empty());
+    assert_eq!(entry_names(&format!("{}/structure_1", out)), 
+        vec!["run_1", SIGNAL_FILE]);
+    assert_eq!(inspect_output(&config), Ok(OutputStatus::Complete(out.clone())));
+    let _ = std::fs::remove_dir_all(&out);
+  }
+  //----------------------------------------------------------------------------
+  // Plan output test 5: primary_cell.pdb is written once per structure, 
+  // the same for every instance, and a resumed output without it writes 
+  // it from a structure built only for it.
+  #[test]
+  fn test_primary_cell_once_per_structure(){
+    let out = temp_dir("primary_cell");
+    let toml = output_toml(&out, "number_runs = 2\nrng_seed = 3", &[]);
+    let mut config = Config::from_toml_string(&toml).unwrap();
+    config.set_tau_axis().unwrap();
+    let (_, signal) = crate::run(config.clone()).unwrap();
+    let file = format!("{}/structure_1/primary_cell.pdb", out);
+    let written = std::fs::read(&file).unwrap();
+    assert!(!written.is_empty());
+
+    // The structures of both instances give the same file.
+    for k in 0..2{
+      let filename = format!("{}_instance_{}.pdb", out, k);
+      instance_structure(&config, k).write_primary_cell_pdb(&filename)
+        .unwrap();
+      assert_eq!(std::fs::read(&filename).unwrap(), written);
+      let _ = std::fs::remove_file(&filename);
+    }
+    // No instance directory has it.
+    for k in 1..=2{
+      assert!(!instance_files(&out, k).contains(&"primary_cell.pdb"
+            .to_string()));
+    }
+
+    // An output without the record of the file (as written before the 
+    // switch existed), or without the file, is resumed: the instances are
+    // loaded and the file is written.
+    for forget_record in [true, false]{
+      if forget_record{
+        edit_manifest(&out, |m| m.structures[0].outputs.clear());
+      }
+      std::fs::remove_file(&file).unwrap();
+      match inspect_output(&config){
+        Ok(OutputStatus::Resume(_, summaries)) => {
+          assert_eq!(summaries[0].instances_complete, 2);
+        },
+        other => panic!("expected Resume, got {:?}", other),
+      }
+      assert!(check_output_line(&toml, "primary_cell_check")
+          .starts_with(&format!("output {}: a run resumes: 2 of 2 instances \
+complete", out)));
+      let (_, signal_again) = crate::run(config.clone()).unwrap();
+      assert_eq!(signal_again, signal);
+      assert_eq!(std::fs::read(&file).unwrap(), written);
+      assert_eq!(read_manifest(&out).unwrap().unwrap().structures[0].outputs,
+          vec![OUT_STRUCTURE_PRIMARY_CELL.to_string()]);
+      assert_eq!(inspect_output(&config), 
+          Ok(OutputStatus::Complete(out.clone())));
+
+      // A second resume writes nothing.
+      let before = tree_snapshot(&out);
+      crate::run(config.clone()).unwrap();
+      assert_eq!(before, tree_snapshot(&out));
+    }
+
+    // Without the switch, a missing file does not make the output 
+    // incomplete.
+    std::fs::remove_file(&file).unwrap();
+    let mut without = config.clone();
+    without.write_primary_cell_pdb = Some(false);
+    assert_eq!(inspect_output(&without), 
+        Ok(OutputStatus::Complete(out.clone())));
+    let _ = std::fs::remove_dir_all(&out);
+  }
+  //----------------------------------------------------------------------------
+  // Plan output test 6: the switches that write into the orientation 
+  // directories do not need orientation_signals.
+  #[test]
+  fn test_orientation_switches_without_orientation_signals(){
+    let run = "rng_seed = 6\ncluster_batch_size = 4";
+    let cases: [(&str, &[&str]); 6] = [
+      ("auxiliary_signals", &["auxiliary_signals"]),
+      ("cluster_signals", &["cluster_signals"]),
+      ("clusters", &["clusters.toml"]),
+      ("partition_table", &["partition_table.csv", "partition_table.toml"]),
+      ("sans_spin_signals", &["sans_spin_signals.csv"]),
+      ("methyl_partitions", &["methyl_partitions"]),
+    ];
+    for (key, entries) in cases.iter(){
+      let switch = format!("{} = true", key);
+      let out_off = temp_dir(&format!("ori_off_{}", key));
+      let out_on = temp_dir(&format!("ori_on_{}", key));
+      let off = output_config(&out_off, run, &off_except(&[&switch]));
+      let on = output_config(&out_on, run, &off_except(&[
+          "orientation_signals = true", &switch]));
+      assert_eq!(orientation_outputs(&off), vec![key.to_string()]);
+      assert_eq!(orientation_outputs(&on), vec![key.to_string()]);
+      assert_eq!(instance_outputs(&off), vec![key.to_string()]);
+      assert_eq!(instance_outputs(&on), vec![OUT_ORIENTATION_SIGNALS]);
+
+      let (_, signal_off) = crate::run(off.clone()).unwrap();
+      let (_, signal_on) = crate::run(on.clone()).unwrap();
+      assert_eq!(signal_off, signal_on, "{}", key);
+
+      // Only the output of the switch, without signal.csv, with the same
+      // files as with orientation_signals.
+      let dirs_off = orientation_dirs(&instance_dir(&out_off, 1));
+      assert_eq!(dirs_off.len(), 1, "{}", key);
+      assert_eq!(entry_names(&dirs_off[0]), entries.to_vec(), "{}", key);
+      let dirs_on = orientation_dirs(&instance_dir(&out_on, 1));
+      let mut names_on = entries.to_vec();
+      names_on.push(SIGNAL_FILE);
+      names_on.sort();
+      assert_eq!(entry_names(&dirs_on[0]), names_on, "{}", key);
+      let files_on = tree_snapshot(&dirs_on[0]).into_iter()
+        .filter(|(f,_)| f != SIGNAL_FILE).collect::<Vec::<_>>();
+      assert_eq!(tree_snapshot(&dirs_off[0]), files_on, "{}", key);
+
+      // No orientation is complete without its signal; the instance is.
+      let manifest = read_manifest(&out_off).unwrap().unwrap();
+      let instance = &manifest.structures[0].instances[0];
+      assert!(instance.complete);
+      assert!(instance.orientations.iter().all(|o| !o.complete));
+      assert_eq!(inspect_output(&off), 
+          Ok(OutputStatus::Complete(out_off.clone())));
+
+      let _ = std::fs::remove_dir_all(&out_off);
+      let _ = std::fs::remove_dir_all(&out_on);
+    }
+
+    // All switches off: no orientation directory.
+    let out = temp_dir("ori_none");
+    let none = output_config(&out, run, &off_except(&[]));
+    assert!(orientation_outputs(&none).is_empty());
+    assert!(instance_outputs(&none).is_empty());
+    let (_, signal_none) = crate::run(none.clone()).unwrap();
+    assert!(orientation_dirs(&instance_dir(&out, 1)).is_empty());
+
+    // The output of a run with all switches off is resumed, not complete,
+    // when clusters or auxiliary signals are requested.
+    for switch in ["clusters = true", "auxiliary_signals = true"]{
+      let toml = output_toml(&out, run, &off_except(&[switch]));
+      let mut more = Config::from_toml_string(&toml).unwrap();
+      more.set_tau_axis().unwrap();
+      assert!(matches!(inspect_output(&more), Ok(OutputStatus::Resume(..))),
+          "{}", switch);
+      assert!(check_output_line(&toml, "ori_none_check")
+          .starts_with(&format!("output {}: a run resumes", out)));
+    }
+    let _ = std::fs::remove_dir_all(&out);
+
+    // orientation_signals alone: only signal.csv in the orientation 
+    // directory.
+    let out = temp_dir("ori_signal_only");
+    let config = output_config(&out, run, &off_except(&[
+        "orientation_signals = true"]));
+    let (_, signal) = crate::run(config).unwrap();
+    assert_eq!(signal, signal_none);
+    let dirs = orientation_dirs(&instance_dir(&out, 1));
+    assert_eq!(entry_names(&dirs[0]), vec![SIGNAL_FILE]);
+    let _ = std::fs::remove_dir_all(&out);
+
+    // An interrupted run with auxiliary signals and without orientation 
+    // signals is recomputed from its saved batches, with the same result.
+    let out = temp_dir("ori_aux_resume");
+    let config = output_config(&out, run, &off_except(&[
+        "auxiliary_signals = true"]));
+    let (_, signal) = crate::run(config.clone()).unwrap();
+    let dir_1 = instance_dir(&out, 1);
+    edit_manifest(&out, |m| m.structures[0].instances[0].complete = false);
+    std::fs::remove_file(format!("{}/{}", dir_1, SIGNAL_FILE)).unwrap();
+    match inspect_output(&config){
+      Ok(OutputStatus::Resume(_, summaries)) => {
+        assert_eq!(summaries[0].instances_complete, 0);
+        assert_eq!(summaries[0].orientations_complete, 0);
+      },
+      other => panic!("expected Resume, got {:?}", other),
+    }
+    let batches = tree_snapshot(&orientation_dirs(&dir_1)[0]);
+    let (_, signal_again) = crate::run(config.clone()).unwrap();
+    assert_eq!(signal, signal_again);
+    assert_eq!(batches, tree_snapshot(&orientation_dirs(&dir_1)[0]));
+    assert_eq!(inspect_output(&config), Ok(OutputStatus::Complete(out.clone())));
+    let _ = std::fs::remove_dir_all(&out);
+  }
+  //----------------------------------------------------------------------------
+  // Plan output test 7: cluster_signals/ and auxiliary_signals/ have a 
+  // switch each.
+  #[test]
+  fn test_cluster_and_auxiliary_signals(){
+    let run = "rng_seed = 7\ncluster_batch_size = 4";
+    let base = off_except(&["orientation_signals = true"]);
+    let cases: [(&[&str], &[&str]); 3] = [
+      (&["auxiliary_signals = true"], &["auxiliary_signals"]),
+      (&["cluster_signals = true"], &["cluster_signals"]),
+      (&["auxiliary_signals = true", "cluster_signals = true"], 
+       &["auxiliary_signals", "cluster_signals"]),
+    ];
+    let mut signals = Vec::<Vec::<num_complex::Complex64>>::new();
+    let mut batch_files = Vec::<Vec::<(String,Vec::<u8>)>>::new();
+    let mut outs = Vec::<String>::new();
+    for (ii, (switches, dirs)) in cases.iter().enumerate(){
+      let out = temp_dir(&format!("batch_dirs_{}", ii));
+      let mut lines = base.to_vec();
+      lines.extend_from_slice(switches);
+      let config = output_config(&out, run, &lines);
+      let (_, signal) = crate::run(config).unwrap();
+      let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
+      let mut names = dirs.to_vec();
+      names.push(SIGNAL_FILE);
+      assert_eq!(entry_names(&ori_dir), names);
+      signals.push(signal);
+      batch_files.push(tree_snapshot(&ori_dir).into_iter()
+          .filter(|(f,_)| f != SIGNAL_FILE).collect());
+      outs.push(out);
+    }
+    assert_eq!(signals[0], signals[1]);
+    assert_eq!(signals[0], signals[2]);
+    // Both switches write the files that each switch writes alone.
+    let mut both = batch_files[0].clone();
+    both.append(&mut batch_files[1].clone());
+    both.sort();
+    assert_eq!(batch_files[2], both);
+    // The cluster signals of the pairs are divided by the signals of their
+    // subclusters in the auxiliary signals, so the files differ.
+    let file = |dir: &str| batch_files[2].iter()
+      .find(|(f,_)| *f == format!("{}/cluster_size_2_batch_0.csv", dir))
+      .unwrap().1.clone();
+    assert_ne!(file("auxiliary_signals"), file("cluster_signals"));
+
+    // A run with auxiliary signals, interrupted after some batches, is 
+    // resumed with cluster signals: every batch gets its cluster signals,
+    // also the loaded ones, with the files and the signal of a run with
+    // both switches.
+    let out = &outs[0];
+    let dir_1 = instance_dir(out, 1);
+    let ori_dir = orientation_dirs(&dir_1)[0].clone();
+    edit_manifest(out, |m| {
+      m.structures[0].instances[0].complete = false;
+      m.structures[0].instances[0].orientations[0].complete = false;
+    });
+    std::fs::remove_file(format!("{}/{}", dir_1, SIGNAL_FILE)).unwrap();
+    std::fs::remove_file(format!("{}/{}", ori_dir, SIGNAL_FILE)).unwrap();
+    let aux_dir = format!("{}/auxiliary_signals", ori_dir);
+    let mut removed = 0;
+    for name in entry_names(&aux_dir){
+      if name.starts_with("cluster_size_2_batch_") && name != 
+        "cluster_size_2_batch_0.csv"
+      {
+        std::fs::remove_file(format!("{}/{}", aux_dir, name)).unwrap();
+        removed += 1;
+      }
+    }
+    assert!(removed > 0);
+    let mut lines = base.to_vec();
+    lines.extend_from_slice(cases[2].0);
+    let resumed = output_config(out, run, &lines);
+    assert!(matches!(inspect_output(&resumed), Ok(OutputStatus::Resume(..))));
+    let (_, signal) = crate::run(resumed.clone()).unwrap();
+    assert_eq!(signal, signals[2]);
+    assert_eq!(tree_snapshot(&ori_dir).into_iter()
+        .filter(|(f,_)| f != SIGNAL_FILE).collect::<Vec::<_>>(), 
+        batch_files[2]);
+    assert_eq!(inspect_output(&resumed), 
+        Ok(OutputStatus::Complete(out.clone())));
+
+    for out in outs.iter(){
+      let _ = std::fs::remove_dir_all(out);
+    }
   }
   //----------------------------------------------------------------------------
 }

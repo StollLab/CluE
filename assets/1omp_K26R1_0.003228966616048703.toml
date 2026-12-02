@@ -40,10 +40,9 @@
   auxiliary_signals = false
   bath = true
   clusters = true
-  info = true
   partition_table = true
   exchange_groups = true
-  structure_pdb = false
+  bath_spins = false
   orientation_signals = true
   methyl_partitions = true
   orientation_grid = true

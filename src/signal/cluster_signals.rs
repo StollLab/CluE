@@ -128,7 +128,15 @@ fn calculate_auxiliary_signals(
           // config, seed, and batch size). A file that does not match the
           // batch, for example one left incomplete by an older version,
           // is recomputed and overwritten.
-          if Path::new(&aux_filename).exists(){
+          // A loaded batch skips the cluster signals, so with 
+          // output.cluster_signals a batch is loaded only if its cluster 
+          // signals are saved too.
+          let cluster_signals_missing 
+            = config.write_cluster_signals == Some(true)
+            && !Path::new(&format!("{}/{}/cluster_size_{}_batch_{}.csv",
+                  path, SAVE_DIR_CLUSTER_SIGNALS, cluster_size, ibatch))
+            .exists();
+          if !cluster_signals_missing && Path::new(&aux_filename).exists(){
              match load_batch_signals(&mut clusters[cluster_size],
                  idx,batch_size,n_tot,&aux_filename)
              {
@@ -164,7 +172,7 @@ fn calculate_auxiliary_signals(
 
       // Decide if the cluster signals should be saved.
       if let Some(path) = &save_path_opt{
-        if config.write_auxiliary_signals == Some(true){
+        if config.write_cluster_signals == Some(true){
           let save_dir = format!("{}/{}",path, SAVE_DIR_CLUSTER_SIGNALS);
           match std::fs::create_dir_all(save_dir.clone()){
             Ok(_) => (),

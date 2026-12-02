@@ -9,14 +9,15 @@ use crate::config::{
   ClusterSource,
   StructureInput,
   SAVE_FILE_BATH, 
+  SAVE_FILE_BATH_SPINS_PDB,
   SAVE_FILE_CLUSTERS, 
   SAVE_FILE_DET_SPIN_COOR,
   SAVE_FILE_EXCHANGE_GROUPS,
   SAVE_FILE_METHYL_PARTITIONS,
   SAVE_DIR_ORIENTATION_PREFIX,
   SAVE_FILE_ORIENTATIONS,
+  SAVE_FILE_PRIMARY_CELL_PDB,
   SAVE_FILE_SANS_SPIN_SIGNALS,
-  SAVE_FILE_STRUCTURE_PDB,
   SAVE_FILE_TENSORS,
 };
 use crate::CluEError;
@@ -46,6 +47,7 @@ use crate::output_manifest::{
   SIGNAL_FILE,
   draw_seeds,
   instance_seeds,
+  orientation_outputs,
   structure_seed,
 };
 use crate::Structure;
@@ -147,6 +149,18 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
       }
     }
 
+    // If every instance was loaded, the files of the structure directory
+    // that are missing are written from a structure built with the 
+    // structure seed. These files do not depend on the seed: the seed 
+    // only enters the detected-spin tensors, the isotopes, and the voids,
+    // which change no atom or bond of the primary cell.
+    if !output.structure_files_are_written(s_idx){
+      let mut rng = ChaCha20Rng::seed_from_u64(seed);
+      let structure = Structure::build_structure_from_file(&mut rng, config,
+          &structure_input.file)?;
+      write_structure_files(output, s_idx, &structure, config)?;
+    }
+
     for sig in structure_signals.iter_mut(){
       sig.scale_mut(ONE/(number_runs as f64));
     }
@@ -246,6 +260,12 @@ fn calculate_structure_signal(seed: u64, config: &Config,
   // Build input structure.
   let structure = Structure::build_structure_from_file(&mut rng, config,
       &structure_input.file)?;
+
+  // The first computed instance of a structure writes the files of the 
+  // structure directory.
+  if !output.structure_files_are_written(s_idx){
+    write_structure_files(output, s_idx, &structure, config)?;
+  }
 
   // Generate coupling tensors.
   let tensors = HamiltonianTensors::generate(&mut rng, &structure, config)?;
@@ -509,12 +529,14 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   };
 
   if let Some(save_dir) =  &save_path_opt{
-    let save_path = format!("{}/signal.csv", save_dir);
-    let headers = (0..=max_cluster_size)
-      .map(|ii| format!("signal_{}",ii))
-      .collect::<Vec::<String>>();
+    if config.write_orientation_signals == Some(true){
+      let save_path = format!("{}/{}", save_dir, SIGNAL_FILE);
+      let headers = (0..=max_cluster_size)
+        .map(|ii| format!("signal_{}",ii))
+        .collect::<Vec::<String>>();
 
-    write_vec_signals(tau_axes, &order_n_signals, headers, &save_path)?;
+      write_vec_signals(tau_axes, &order_n_signals, headers, &save_path)?;
+    }
 
     if config.write_sans_spin_signals == Some(true){
       let save_path = format!("{}/{}.csv",save_dir,
@@ -656,9 +678,25 @@ fn calculate_methyl_partition_cce(
   Ok(())
 } 
 //------------------------------------------------------------------------------
+// This function writes the files of the directory of structure `s_idx` 
+// (`output_manifest::structure_outputs()`), built as `structure`, and 
+// records them, if the output is saved.
+fn write_structure_files(output: &mut OutputState, s_idx: usize,
+    structure: &Structure, config: &Config) -> Result<(),CluEError>
+{
+  let Some(structure_dir) = output.structure_dir(s_idx) else{
+    return Ok(());
+  };
+  if config.write_primary_cell_pdb == Some(true){
+    structure.write_primary_cell_pdb(&format!("{}/{}.pdb", structure_dir,
+          SAVE_FILE_PRIMARY_CELL_PDB))?;
+  }
+  output.finish_structure_files(s_idx)
+}
+//------------------------------------------------------------------------------
 // This function creates the directory `save_dir` of an instance and
-// writes the files about the structure into it (`output.info` and the 
-// switches below it).
+// writes the files about the structure into it (`bath`, `bath_spins`, 
+// `detected_spin`, and `exchange_groups`).
 fn write_instance_info(
     save_dir: &str,
     structure: &Structure,
@@ -671,39 +709,37 @@ fn write_instance_info(
           err.to_string())),
   }
 
-  if config.write_info == Some(true){
-
-    if config.write_detected_spin == Some(true){
-      if let Some(det) = &structure.detected_particle{
-        let mut coors = det.weighted_coordinates.clone();
-        let pdb_origin = &structure.pdb_origin;
-        coors.translate_mut(
-            &[-pdb_origin.x(),-pdb_origin.y(),-pdb_origin.z()]
-        );
-        coors = coors.scale(1.0/ANGSTROM);
-        coors.to_csv(
-          &format!("{}/{}.xyzw", save_dir, SAVE_FILE_DET_SPIN_COOR),
-        )?;
-      }
+  if config.write_detected_spin == Some(true){
+    if let Some(det) = &structure.detected_particle{
+      let mut coors = det.weighted_coordinates.clone();
+      let pdb_origin = &structure.pdb_origin;
+      coors.translate_mut(
+          &[-pdb_origin.x(),-pdb_origin.y(),-pdb_origin.z()]
+      );
+      coors = coors.scale(1.0/ANGSTROM);
+      coors.to_csv(
+        &format!("{}/{}.xyzw", save_dir, SAVE_FILE_DET_SPIN_COOR),
+      )?;
     }
+  }
 
-    if config.write_bath == Some(true){
-      structure.bath_to_csv(
-          &format!("{}/{}.csv", save_dir, SAVE_FILE_BATH),
-          config)?;
-    }
+  if config.write_bath == Some(true){
+    structure.bath_to_csv(
+        &format!("{}/{}.csv", save_dir, SAVE_FILE_BATH),
+        config)?;
+  }
 
-    if config.write_structure_pdb == Some(true){
-      structure.write_pdb(&format!("{}/{}.pdb", 
-            save_dir, SAVE_FILE_STRUCTURE_PDB))?;
-    }
+  // The active particles depend on the isotopes and voids of the instance.
+  if config.write_bath_spins_pdb == Some(true){
+    structure.write_pdb(&format!("{}/{}.pdb", 
+          save_dir, SAVE_FILE_BATH_SPINS_PDB))?;
+  }
 
-    if let Some(exchange_group_manager) = &structure.exchange_groups{
-      if config.write_exchange_groups == Some(true){
-        let csv_file = format!("{}/{}.csv",
-            save_dir,SAVE_FILE_EXCHANGE_GROUPS);
-        exchange_group_manager.to_csv(&csv_file,structure)?;
-      }
+  if let Some(exchange_group_manager) = &structure.exchange_groups{
+    if config.write_exchange_groups == Some(true){
+      let csv_file = format!("{}/{}.csv",
+          save_dir,SAVE_FILE_EXCHANGE_GROUPS);
+      exchange_group_manager.to_csv(&csv_file,structure)?;
     }
   }
 
@@ -719,12 +755,11 @@ fn optionally_save_tensors(
 {
   // The instance directory exists (write_instance_info()).
   if let Some(save_dir) = &save_dir_opt{
-    if config.write_info == Some(true)
-      && config.write_tensors == Some(true){
-        let tensor_path = format!("{}/{}.txt",save_dir,SAVE_FILE_TENSORS);
+    if config.write_tensors == Some(true){
+      let tensor_path = format!("{}/{}.txt",save_dir,SAVE_FILE_TENSORS);
 
-        tensors.save(&tensor_path,structure)?;
-      }
+      tensors.save(&tensor_path,structure)?;
+    }
   }
   Ok(())
 }
@@ -742,11 +777,14 @@ fn get_orientation_save_dir(
   clue_println!(
       "\nMagnetic field orientation: θ = {} degrees; φ = {} degrees.", 
       theta_degrees, phi_degrees);
-  // Determine if/where to save results.
+  // Determine if/where to save results: the orientation directory is 
+  // written if the orientation signal or any other file of it is written.
   let save_path_opt = match path_opt{
     Some(path) => {
 
-      if config.write_orientation_signals == Some(true){ 
+      if config.write_orientation_signals == Some(true)
+        || !orientation_outputs(config).is_empty()
+      { 
       
         let save_path = format!("{}/{}", path, save_dir);
       
