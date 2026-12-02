@@ -1538,8 +1538,9 @@ mod tests{
     // Group sanity.
     let n_particles0 = structure.cell_indices.len();
     let mut group_indices = HashMap::<String,Vec::<usize>>::new();
-    for idx0 in 0..n_particles0{
-      let particle = &structure.bath_particles[idx0];
+    for (idx0, particle) in structure.bath_particles[..n_particles0].iter()
+      .enumerate()
+    {
       let label = label_of(idx0);
       if particle.element == Element::Hydrogen{
         assert!(label.is_some(), "hydrogen {} has no group", idx0);
@@ -1562,10 +1563,11 @@ mod tests{
     // Outside the primary cell, no copy is within 4 A of the detected spin,
     // so each hydrogen copy is in a solvent group.
     for cell in 1..n_cells{
-      for idx0 in 0..n_particles0{
+      for (idx0, particle) in structure.bath_particles[..n_particles0].iter()
+        .enumerate()
+      {
         let label = extracell_label_of(idx0,cell);
         assert_ne!(label,Some("CLOSE_H"));
-        let particle = &structure.bath_particles[idx0];
         if particle.element != Element::Hydrogen{ continue; }
         let expected = match particle.residue.as_deref(){
           Some("SOL") => vec!["WATER_H"],

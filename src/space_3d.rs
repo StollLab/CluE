@@ -558,9 +558,8 @@ impl std::ops::Neg for Vector3D {
   type Output = Vector3D;
   fn neg(self) -> Vector3D{
     let mut out = self;
-    let n = out.elements.len();
-    for ii in 0..n{
-      out.elements[ii] = -out.elements[ii];  
+    for element in out.elements.iter_mut(){
+      *element = -*element;
     }
 
     out

@@ -101,13 +101,7 @@ impl AdjacencyList{
   //----------------------------------------------------------------------------
   /// This function returns the number of active vertices.
   pub fn n_active_vertices(&self) -> usize{
-    let mut counter = 0;
-    for ii in 0..self.len(){
-      if self.list[ii].is_some(){
-        counter += 1;
-      }
-    }
-    counter
+    self.list.iter().filter(|neighbors| neighbors.is_some()).count()
   }
   //----------------------------------------------------------------------------
   /// This method returns a list of the active vertices.
@@ -116,8 +110,8 @@ impl AdjacencyList{
 
     let mut vertices = Vec::<usize>::with_capacity(counter);
 
-    for ii in 0..self.len(){
-      if self.list[ii].is_some(){
+    for (ii, neighbors) in self.list.iter().enumerate(){
+      if neighbors.is_some(){
         vertices.push(ii);
       }
     }

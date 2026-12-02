@@ -660,8 +660,8 @@ fn calculate_methyl_partition_cce(
 
       let mut part_signal = Signal::ones(n_tot);
 
-      for size_idx in 0..(*value_cluster_set).len() {
-        for cluster in value_cluster_set.clusters[size_idx].iter(){
+      for clusters_of_size in value_cluster_set.clusters.iter(){
+        for cluster in clusters_of_size.iter(){
           if let Ok(Some(aux_signal)) = &cluster.signal{
             part_signal = &part_signal * aux_signal;
           }

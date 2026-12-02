@@ -231,8 +231,8 @@ code is not rustfmt-formatted and a reformat would produce large diffs):
   Keep `cargo clippy --all-targets` free of warnings: follow clippy's advice 
   where all results are identical.  When clippy's advice would give different 
   behavior, check with the user before adding an `#[allow...]` in the code.
-  All the `#[allow...]`s should have a comment explaining why it is needed.   
-  Cite the literature (DOI and equation number) when you implement equations 
+  All the `#[allow...]`s should have a comment explaining why it is needed.     
+- Cite the literature (DOI and equation number) when you implement equations 
   from a paper.
 
 ## Versioning and releases

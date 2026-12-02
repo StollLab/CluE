@@ -1299,11 +1299,11 @@ structure".to_string())));
     assert_eq!(structure.molecules.len(), 1 + n_wat + n_gly);
 
     assert_eq!(structure.molecules[0].len(),29);
-    for ii in 1..=1500{
-      assert_eq!(structure.molecules[ii].len(),14);
+    for molecule in structure.molecules[1..=1500].iter(){
+      assert_eq!(molecule.len(),14);
     }
-    for ii in 1501..structure.molecules.len(){
-      assert_eq!(structure.molecules[ii].len(),3);
+    for molecule in structure.molecules.iter().skip(1501){
+      assert_eq!(molecule.len(),3);
     }
   }
 }
