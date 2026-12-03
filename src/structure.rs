@@ -105,7 +105,9 @@ impl DetectedSpin{
 /// because it was dropped, cannot have a spin, or cannot be within the radius.
 /// `cell_offsets` is the set of displacements for periodic boundary conditions.
 /// `cell_edges` are the edges of the unit cell, as given to `Structure::new`;
-/// it is empty if there is no unit cell.
+/// it is empty if there is no unit cell. Unlike `cell_offsets`, which
+/// `set_cell_shifts()` replaces with the lattice shifts, they are kept, and
+/// give the CRYST1 record of `write_primary_cell_pdb()` and the GRO box.
 /// `cell_ids` lists the unit cell that each particle is in.
 /// `connections` lists chemical bonds.
 /// `molecules` is the set of molecules in the system.
@@ -126,8 +128,9 @@ impl DetectedSpin{
 /// `pdb_origin` is the origin of the pdb frame.
 /// `space_group` is the space group of the unit cell, if one is specified.
 /// `symmetry_expanded` is `true` if the structure file was expanded to 
-/// P 1 with its symmetry operators (`RawStructure::into_structure()`), so 
-/// that molecules can be split across the cell boundary.
+/// P 1 with the symmetry operators that it lists or that its space group
+/// symbol gives (`RawStructure::into_structure()`), so that molecules can
+/// be split across the cell boundary.
 /// `cell_frame_error` is the error to stop with if the unit cell is used
 /// (molecules made whole across the cell boundary, or the cell replicated),
 /// when the structure file says that its coordinates may be in another frame
@@ -779,10 +782,10 @@ impl Structure{
 /// any case) or if its first line that is not blank or a comment starts 
 /// with "data_", and a PDB file (`pdb::read_pdb()`) otherwise.
 /// If the file lists symmetry operators that are not the identity (CIF
-/// symmetry operators, PDB REMARK 290 SMTRY records), or, for a PDB file
-/// with a unit cell and no SMTRY records, if its CRYST1 space group is not
-/// P 1, the structure is expanded to space group P 1
-/// (`RawStructure::into_structure()`).
+/// symmetry operators, PDB REMARK 290 SMTRY records), or, for a file with
+/// a unit cell and no listed operators, if its space group symbol (PDB 
+/// CRYST1, CIF Hall or Hermann-Mauguin symbol) is not P 1, the structure 
+/// is expanded to space group P 1 (`RawStructure::into_structure()`).
 /// Symmetry images of one atom closer than `site_tolerance` (meters) are one
 /// site (`raw_structure::site_tolerance()`).
 /// Compressed files (".gz") are not read.

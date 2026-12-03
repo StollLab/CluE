@@ -80,6 +80,7 @@ pub enum CluEError{
   DetectedSpinMultiplicityChanged(usize,usize),
   DetectedSpinPositionNotFinite(String),
   DetectedSpinSelectsNoParticles(String),
+  DetectedSpinGroupSpansSymmetryImages(String,usize),
   DuplicateSerial(u32),
   ExpectedClusterSetWithNSizes(usize,usize),
   ExpectedTOMLArray(String),
@@ -346,7 +347,7 @@ from the CONECT records of the structure file", label),
 
       CluEError::CannotParseCellType(cell_type) => write!(f,
           "cannot parse \"{}\" as cells; the options are \"all\", \
-\"primary\", and \"extra\"", cell_type),
+\"primary\", \"extra\", and \"asymmetric\"", cell_type),
 
       CluEError::CannotParseClusterMethod(method) => write!(f,
           "cannot parse \"{}\" as a cluster method; the options are \
@@ -547,6 +548,14 @@ detected_spin.position and the coordinates in the structure file",
 
       CluEError::DetectedSpinSelectsNoParticles(selection) => write!(f,
           "the detected spin position is the centroid of {}", selection),
+
+      CluEError::DetectedSpinGroupSpansSymmetryImages(label, n_images) 
+        => write!(f,
+          "group \"{}\" places the detected spin, but it selects atoms of {} \
+symmetry images of the structure file expanded to P 1, so their centroid is \
+in general not the position of the spin; set cells = \"asymmetric\" in the \
+group to select only the atoms of the file, or give the position as serials",
+          label, n_images),
 
       CluEError::ExpectedClusterSetWithNSizes(n_exp,n_act) => write!(f,
           "expected a cluster set with {} sizes, but got {} sizes",
@@ -1135,10 +1144,13 @@ entries, but the signals have {} time points",
           filename, n_tau, n_tau2, n_data),
 
       CluEError::SpaceGroupNotP1(space_group) => write!(f,
-          "the structure has space group \"{}\", but \
-structure.replicate_unit_cell only applies lattice translations; expand the \
-structure to space group P 1 or set structure.replicate_unit_cell = false",
-          space_group),
+          "the structure has space group \"{}\" and was not expanded to \
+space group P 1, but structure.replicate_unit_cell only applies lattice \
+translations; CluE expands a structure with the symmetry operators of its \
+file, or with those of its space group symbol (PDB CRYST1, CIF Hall or \
+Hermann-Mauguin symbol), but not from a space group number alone. Give the \
+symbol or the operators in the file, expand the structure to P 1, or set \
+structure.replicate_unit_cell = false", space_group),
 
       CluEError::SpaceGroupNumberMismatch(file,tag,given,symbol,number)
         => write!(f,
@@ -1394,7 +1406,20 @@ entries, but the signals have 5 time points"),
 headers and 2 columns of data"),
       (CluEError::CannotParseCellType(s("all_cells")),
        "cannot parse \"all_cells\" as cells; the options are \"all\", \
-\"primary\", and \"extra\""),
+\"primary\", \"extra\", and \"asymmetric\""),
+      (CluEError::SpaceGroupNotP1(s("No. 14")),
+       "the structure has space group \"No. 14\" and was not expanded to \
+space group P 1, but structure.replicate_unit_cell only applies lattice \
+translations; CluE expands a structure with the symmetry operators of its \
+file, or with those of its space group symbol (PDB CRYST1, CIF Hall or \
+Hermann-Mauguin symbol), but not from a space group number alone. Give the \
+symbol or the operators in the file, expand the structure to P 1, or set \
+structure.replicate_unit_cell = false"),
+      (CluEError::DetectedSpinGroupSpansSymmetryImages(s("label"),2),
+       "group \"label\" places the detected spin, but it selects atoms of 2 \
+symmetry images of the structure file expanded to P 1, so their centroid is \
+in general not the position of the spin; set cells = \"asymmetric\" in the \
+group to select only the atoms of the file, or give the position as serials"),
       (CluEError::DensityMatrixTraceVanishes(s("Tr[exp(-βH)]"),1e-15),
        "cannot normalize the thermal density matrix: |Tr[exp(-βH)]| = 1e-15 \
 is below 1e-12; check the temperature and the energy scale of the \

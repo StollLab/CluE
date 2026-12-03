@@ -6,10 +6,12 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `d3de3a7a729e5c3e2e5c70f7885a0f0429201f30` (`d3de3a7`, "clippy", branch
-> `dev`, crate version `1.0.0-dev`), with the uncommitted changes of
-> `plan_inferbonds.md` (`structure.infer_bonds`) included. Keys,
-> defaults, or behavior added or changed after that are not covered.
+> `4bd8af444c513ec41df1164a84b20d15ab213836` (`4bd8af4`, "cif reader
+> update", branch `dev`, crate version `1.0.0-dev`), with the uncommitted
+> changes of steps 6 and 7 of `plan_pdb_symmetry.md` (`cells =
+> "asymmetric"`, the detected-spin check after a symmetry expansion, and
+> the `CRYST1` record of `primary_cell.pdb`) included. Keys, defaults, or
+> behavior added or changed after that are not covered.
 
 The sources of truth are:
 
@@ -143,10 +145,10 @@ time unit is also used for the time column of the output signal files.
 | `file` | string or array | **required** | Structure file(s); see below. |
 | `radius` | number (distance) | **required** | Bath radius around the detected spin. A particle (or, for an exchange group such as a methyl, the group's centroid) farther than this from the detected spin is inactive. |
 | `pdb_model_index` | non-negative integer | `0` | Model to read: the n-th `MODEL`/`ENDMDL` block of a PDB file, or the n-th distinct `_atom_site.pdbx_PDB_model_num` (in order of first appearance) of a PDBx/mmCIF file. A core CIF file has one model. |
-| `replicate_unit_cell` | `true`, `false`, or `[n1, n2, n3]` | `true` | Periodic replication of the unit cell. `true`: as many cells as needed to fill `radius`. `false`: no replication. `[n1, n2, n3]`: that many extra cells on each side along each cell edge (integers 0 ≤ n ≤ 2147483647); a message is printed if fewer than needed to fill `radius`. Without cell information, nothing is replicated. Replicating a structure whose space group is not P 1 is an error. |
+| `replicate_unit_cell` | `true`, `false`, or `[n1, n2, n3]` | `true` | Periodic replication of the unit cell. `true`: as many cells as needed to fill `radius`. `false`: no replication. `[n1, n2, n3]`: that many extra cells on each side along each cell edge (integers 0 ≤ n ≤ 2147483647); a message is printed if fewer than needed to fill `radius`. Without cell information, nothing is replicated. A structure whose file is not in space group P 1 is first expanded to P 1 with its symmetry operators or space group symbol (see "Unit cell and crystal symmetry" below); replicating a structure that was not expanded and whose space group is not P 1 (a CIF file that gives only the space group number) is an error. |
 | `clash_distance` | number (distance) | `0.01` Å (1e-12 m) | If two active particles of the primary cell are closer than this, the run stops with an error naming them. A non-positive value disables the check. |
 | `infer_bonds` | `true`, `false`, or a table | `true` (the table with its defaults) | Bonds inferred from interatomic distances, added to the bonds of the structure file; see below. `false`: bonds of the file only. |
-| `clash_distance_pbc` | number (distance) | unset | Two uses. (1) With replication, an active particle in another unit cell that is closer than this to an active particle of a lower-numbered cell is made inactive; unset, 0, or non-finite disables this. (2) When a file is expanded with its symmetry operators (CIF symmetry, PDB `REMARK 290 SMTRY`), symmetry images closer than this are one site; if unset, not finite, or not positive, 0.01 Å is used. |
+| `clash_distance_pbc` | number (distance) | unset | Two uses. (1) With replication, an active particle in another unit cell that is closer than this to an active particle of a lower-numbered cell is made inactive; unset, 0, or non-finite disables this. (2) When a file is expanded to P 1 (PDB `REMARK 290 SMTRY` or CRYST1 space group, CIF operator loop, Hall or Hermann-Mauguin symbol), symmetry images of one atom closer than this are one site; if unset, not finite, or not positive, 0.01 Å is used. |
 
 ### `structure.file`
 
@@ -184,6 +186,83 @@ file = [{file = "a.pdb", weight = 2.0},    # entries with weights
   a csv `cluster_expansion.clustering.partition_table` are not allowed
   (they refer to the atoms of one structure).
 
+### Unit cell and crystal symmetry
+
+The unit cell comes from the PDB `CRYST1` record (the placeholder cubic
+cell of 1 Å with 90° angles means no cell) or the CIF `_cell_length_*` and
+`_cell_angle_*` items (mmCIF `_cell.*`). The cell edges follow the PDB
+orthogonalisation: a along x, b in the xy plane. A file whose coordinates
+are an asymmetric unit is expanded to the full unit cell (space group
+P 1) when it is read, before bonds are inferred and groups are applied:
+
+| File | Symmetry operators used |
+|------|-------------------------|
+| PDB with `REMARK 290 SMTRY` records | The SMTRY operators. If the `CRYST1` space group is not P 1, its operators are compared with them; a message says if they differ (an origin shift also makes them differ) or cannot be compared. The SMTRY operators are used either way. |
+| PDB without SMTRY records, `CRYST1` space group other than P 1, with a cell | The operators of the space group symbol. An unknown symbol, a symbol of a group with two origin choices without `:1` or `:2`, or a cell that does not fit the symbol is an error. |
+| PDB without SMTRY records, space group but no cell | None; a message says that the symbol was not used. |
+| CIF block with an operator loop (`_space_group_symop_operation_xyz`, `_symmetry_equiv_pos_as_xyz`, and their mmCIF forms) | The listed operators; the symbols and the number are not read. |
+| CIF block without an operator loop, with a cell | The Hall symbol (`_space_group_name_Hall`, `_symmetry_space_group_name_Hall`) if given, otherwise the Hermann-Mauguin symbol (`_space_group_name_H-M_alt`, `_symmetry_space_group_name_H-M`). If both are given and the Hermann-Mauguin symbol gives other operators, a message says so and the Hall symbol is used. A space group number (`_space_group_IT_number`, `_symmetry_Int_Tables_number`) must be that of the symbol used, otherwise it is an error; a number that is not a whole number from 1 to 230 is an error. |
+| CIF block with only a space group number (not 1) | None (a number does not fix the setting); a message. The space group is kept as `"No. <n>"`, so `replicate_unit_cell` other than `false` is an error. |
+| Space group P 1 (in any spelling, e.g. `"P1"`, `"p 1"`), or no space group | None. |
+
+Space group symbols: Hermann-Mauguin symbols with or without spaces, in any
+case, with `_` or parentheses for screw axes (`"P 21/c"`, `"P2_1/c"`,
+`"P2(1)/c"`), short monoclinic symbols (unique axis b, e.g. `"P 21/c"` is
+`"P 1 21/c 1"`), full symbols for other cell choices (e.g. `"P 1 1 21/b"`),
+and a setting suffix `:1` or `:2` (origin choice) or `:H` or `:R`
+(hexagonal or rhombohedral axes). The 24 groups with two origin choices
+(Nos. 48, 50, 59, 68, 70, 85, 86, 88, 125, 126, 129, 130, 133, 134, 137,
+138, 141, 142, 201, 203, 222, 224, 227, 228) need the suffix, since the
+two origins give different structures. A rhombohedral symbol without a
+suffix uses hexagonal axes if they fit the cell, otherwise rhombohedral
+axes. `"H 3"`-style symbols are the hexagonal setting. The table of the 530
+settings and the Hall-symbol generator follow cctbx `sgtbx` (Hall, Acta
+Cryst. A37, 517 (1981); Grosse-Kunstleve, Acta Cryst. A55, 383 (1999)).
+
+Checks of the expansion:
+
+- **Cell metric.** Every operator of a space group symbol must map the
+  lattice onto itself: for the metric tensor G of the cell and each
+  rotation R, every element of RᵀGR − G divided by the lengths of its two
+  edges must be at most 1e-3. A symbol of another crystal system than the
+  cell (e.g. `"P 4"` with a ≠ b) is an error.
+- **Sites.** Images of one atom closer than the site distance
+  (`clash_distance_pbc`, default 0.01 Å) are one atom (atoms on special
+  positions). The atoms of the file keep their coordinates and serials;
+  images are moved into the unit cell and get serials after the largest
+  serial of the file.
+- **Overlapping images.** Atoms with an image closer than 0.5 Å to an image
+  of another atom under another operator are listed in a message. If the
+  operators come from a space group symbol and at least 10% of the atoms
+  overlap, it is an error: the file likely holds more than the asymmetric
+  unit (for example the whole cell) or uses another origin choice. With
+  operators listed in the file it is only reported (often partly occupied
+  disorder across a symmetry element).
+- **Bonds.** The bonds of the file are repeated for every operator. CIF
+  bond symmetry codes (`_geom_bond_site_symmetry_*`,
+  `_struct_conn.ptnr*_symmetry`) number the operators of the operator loop;
+  in a block without one, bonds whose codes name an operator other than 1
+  are left out, with a message (`infer_bonds` can add them).
+- **PDB `MTRIX` records.** A noncrystallographic operator whose copies are
+  not in the file (column 60, iGiven, not `1`, and the operator is not the
+  identity) is an error, since the file then holds only part of the
+  asymmetric unit; CluE does not apply `MTRIX` operators.
+- **PDB `SCALE` records.** `SCALEn` must be the inverse of the cell matrix
+  of `CRYST1` (applied to each cell edge it must give 1 or 0 within 1e-3
+  plus the rounding of six decimals, with |Un| ≤ 1e-3). If not, the
+  coordinates may be in another frame; this is an error when the cell is
+  used: for the expansion, to make molecules whole (only a warning, and
+  molecules are left as they are, with `replicate_unit_cell = false`), and
+  for replication. A PDBx/mmCIF `_atom_sites.fract_transf_matrix` that does
+  not fit the cell is always an error.
+
+After the expansion, the images of an atom have its atom name, residue,
+residue number, and chain ID, so `require.residues`, `require.names`, and
+the like also select every image. `cells = "asymmetric"` in a group
+restricts it to the atoms of the file (section 14). The images of a spin
+label are bath atoms: their nuclei are bath spins, but their unpaired
+electrons are not modelled.
+
 ### `structure.infer_bonds`
 
 CluE builds molecules, makes them whole across the cell boundary, finds
@@ -208,7 +287,9 @@ optional:
 Rule: atoms i and j are bonded if
 `min_distance <= d < fudge_factor*(r_i + r_j) + tolerance`, where d is the
 minimum-image distance if the file was expanded to P 1 with its symmetry
-operators (CIF symmetry operators, PDB `REMARK 290 SMTRY`; the expansion
+operators (PDB `REMARK 290 SMTRY` or `CRYST1` space group, CIF operator
+loop, Hall or Hermann-Mauguin symbol; see "Unit cell and crystal
+symmetry"; the expansion
 moves images into the unit cell and so splits molecules across the cell
 boundary) and the structure fits its cell (it spans at most two cells along
 each edge), and the plain distance otherwise. Atoms of a file without
@@ -292,7 +373,7 @@ infer_bonds.metal_radii = "high-spin"
 |-------|---------|
 | `[x, y, z]` (three **floats**) | Coordinates in the frame of the structure file, in `units.distance`. |
 | `[s1, s2, ...]` (integers) | Centroid of the atoms with these serial numbers (0 ≤ s ≤ 4294967295). Every serial must exist. Three integers print a hint, since `[1, 2, 3]` is read as serials, not coordinates. |
-| `["group1", ...]` (strings) | Centroid over the atoms selected by these `[[groups]]`. Each group must select at least one atom and must not use `require.distance`. |
+| `["group1", ...]` (strings) | Centroid over the atoms selected by these `[[groups]]`. Each group must select at least one atom and must not use `require.distance`. For a structure expanded to P 1 (section 4, "Unit cell and crystal symmetry"), a group that selects atoms of more than one symmetry image is an error, since the centroid of several images is in general not the spin position: set `cells = "asymmetric"` in the group to select only the atoms of the file, or give serials (images have their own serials; serials are also the way for a spin label on a special position, half of which is an image). |
 | `[[x, y, z, w], ...]` (rows of four floats) | Delocalized spin: a weighted distribution of positions (`units.distance`). Weights must sum to 1 within `weight_tolerance`. |
 | `"file.csv"` | The same distribution read from a csv file with columns x, y, z, w (`units.distance`); an optional first row of non-numeric headers is skipped. |
 
@@ -456,7 +537,7 @@ the same Zeeman frequency is connected.
 | `exchange_groups` | bool | `true` | `exchange_groups.csv` in each instance directory, if exchange groups exist. |
 | `tensors` | bool | `false` | `tensors.txt` in each instance directory. |
 | `orientation_grid` | bool | `true` | `orientation_grid.xyzw` and `orientation_grid_polar.csv` in each instance directory. |
-| `primary_cell` | bool | `true` | `primary_cell.pdb`, once per structure in its structure directory: the detected spin (serial 0, no `CONECT` record), every particle of the primary cell, active or not, and `CONECT` records for the bonds read from the structure file, each listed from both atoms. With more than 99 999 particles (the five-digit PDB serials), the `CONECT` records are left out and a message is printed; the run goes on. |
+| `primary_cell` | bool | `true` | `primary_cell.pdb`, once per structure in its structure directory: a `CRYST1` record of the unit cell (if the structure has one), the detected spin (`HETATM`, serial 0, residue `DET`, no `CONECT` record), every particle of the primary cell, active or not, in the frame of the structure file, and `CONECT` records for the bonds of the structure (read and inferred), each listed from both atoms. The `CRYST1` record gives the cell of the input file with space group `P 1` (Z = 1), whatever the space group of the input file, and the file has no `REMARK 290` records, so reading it again gives the particles of the simulation without an expansion (the detected spin is skipped by the PDB reader, with a message, since its element `e` is not an atom). For a structure expanded to P 1, the primary cell holds every symmetry image, so the file is the P 1 unit cell; for a structure that was not expanded (only possible with `replicate_unit_cell = false` if its space group is not P 1), it holds the atoms of the input file. With more than 99 999 particles (the five-digit PDB serials), the `CONECT` records are left out and a message is printed; the run goes on. |
 | `orientation_signals` | bool | `true` | `signal.csv` in each orientation directory `ori_theta_<θ>deg_phi_<φ>deg/`. An orientation is recorded as complete only with this file, so only then does an interrupted instance resume from its finished orientations. The switches below create the orientation directories they write into and do not need `orientation_signals`. |
 | `auxiliary_signals` | bool | `false` | `auxiliary_signals/` in each orientation directory: the auxiliary signal of each cluster (its cluster signal divided by the signal of the empty cluster and by the auxiliary signals of its subclusters in the cluster set), one file `cluster_size_<n>_batch_<b>.csv` per batch of `run.cluster_batch_size` clusters. A resumed run reads the saved batches back instead of computing them. |
 | `cluster_signals` | bool | `false` | `cluster_signals/` in each orientation directory: the signal of each cluster before the empty-cluster and subcluster signals are divided out, one file per batch, as for `auxiliary_signals`. Not read back. |
@@ -477,7 +558,9 @@ marked "always" are written whenever the output is saved):
   structures.csv                     always: index of the structure files
   structure_<n>/                     one per structure, n = 1, 2, ...
     signal.csv                       always: average over the instances
-    primary_cell.pdb                 primary_cell
+    primary_cell.pdb                 primary_cell: the P 1 unit cell
+                                     with CRYST1, the detected spin, and
+                                     CONECT records
     run_<k>/                         one per instance, k = 1, ..., number_runs
       signal.csv                     always: average over the orientations
       bath.csv                       bath
@@ -525,14 +608,15 @@ and ¹⁶O are inactive) and default couplings.
 | `name` | string | **required** | Group label, used by `detected_spin.position`, tensor axes, and output files. |
 | `require` | table | — | Atoms must match all of its attributes (section below). |
 | `forbid` | table | — | Atoms must match none of its attributes. |
-| `cells` | string | `"all"` | Unit cells the group applies to: `"all"`, `"primary"`, or `"extra"` (the periodic copies). |
+| `cells` | string | `"all"` | Unit cells the group applies to: `"all"`, `"primary"`, `"extra"` (the periodic copies), or `"asymmetric"`: the asymmetric part of the primary cell, i.e. the atoms of the structure file without the symmetry images of an expansion to P 1 (section 4, "Unit cell and crystal symmetry"); for a structure that was not expanded it is the primary cell. Like `"primary"`, an `"asymmetric"` group is not used for the periodic copies. If a group has several entries, the last `cells` given applies. |
 | `drop_probability` | float in [0, 1] | `0.0` | Probability that a cosubstitution set of the group is removed (made inactive) in an instance. |
 | `cosubstitute` | string | `"particle"` | Atoms that get the same random isotope and are dropped together: `"particle"` (each atom alone), `"group"` (or `"filter"`; all atoms of the group), `"same_molecule"` (the group's atoms in the same molecule). |
 | `abundance_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation of the sum of the isotope abundances from 1; within it they are renormalized, otherwise it is an error. |
 | `<isotope>` | table | — | Isotope table, e.g. `1H`, `2H`, `13C`, `14N`, `e` (section below). The key must be the exact isotope string (mass number + element symbol, or `e`). |
 
 A group needs a `require` or a `forbid` table, otherwise it selects nothing
-and is an error. `require = {}` selects all atoms (of the cells of `cells`).
+and is an error. `require = {}` selects all atoms (of the cells of `cells`;
+with `cells = "asymmetric"`, all atoms of the file).
 
 ### Selection attributes (`require`, `forbid`, and their `bonded_to`)
 

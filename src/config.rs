@@ -109,8 +109,8 @@ pub struct Config{
   /// With `replicate_unit_cell`, active particles in other unit cells that
   /// are closer than it to an active particle are made inactive
   /// (`trim_pbc_clashes`).
-  /// When a structure file is expanded with its symmetry operators (CIF
-  /// symmetry operators, PDB REMARK 290 SMTRY records), symmetry images of
+  /// When a structure file is expanded to P 1 (with the symmetry operators
+  /// it lists or those of its space group symbol), symmetry images of
   /// one atom closer than it are one site; if it is unset, not finite, or
   /// not positive, that distance is 0.01 angstroms
   /// (`raw_structure::site_tolerance()`).
@@ -1865,7 +1865,7 @@ impl Config{
         n_extra += 1;
         n_primary += 1;
       },
-      CellType::PrimaryCell => n_primary += 1,
+      CellType::PrimaryCell | CellType::Asymmetric => n_primary += 1,
       CellType::Extracells => n_extra += 1,
       }
     }
@@ -1879,7 +1879,8 @@ impl Config{
         self.extracell_particles.push(particle_config.clone());
         particles.push(particle_config.clone());
       },
-      CellType::PrimaryCell => particles.push(particle_config.clone()),
+      CellType::PrimaryCell | CellType::Asymmetric 
+        => particles.push(particle_config.clone()),
       CellType::Extracells 
         => self.extracell_particles.push(particle_config.clone()),
       }
@@ -2393,6 +2394,42 @@ mod tests{
     assert_eq!(config.particles[0].cell_type,
         crate::config::particle_config::CellType::PrimaryCell);
     assert!(config.particles[0].filter.is_some());
+
+    // cells = "asymmetric": a primary cell group whose filter is restricted
+    // to the asymmetric unit, whether cells comes before or after require,
+    // in the same entry or in another one with the same name.
+    let mut expected =
+      crate::structure::particle_filter::ParticleFilter::new();
+    expected.elements = vec![Element::Hydrogen];
+    expected.asymmetric_unit = true;
+    for groups in [
+      "cells = \"asymmetric\"\nrequire.elements = \"H\"",
+      "require.elements = \"H\"\ncells = \"asymmetric\"",
+      "cells = \"asymmetric\"\n[[groups]]\nname = \"g\"\n\
+require.elements = \"H\"",
+      "require.elements = \"H\"\n[[groups]]\nname = \"g\"\n\
+cells = \"asymmetric\"",
+    ]{
+      let config = Config::from_toml_string(&format!(
+            "[[groups]]\nname = \"g\"\n{}", groups)).unwrap();
+      assert_eq!(labels(&config.particles), vec!["g"], "{}", groups);
+      assert!(config.extracell_particles.is_empty(), "{}", groups);
+      assert_eq!(config.particles[0].cell_type,
+          crate::config::particle_config::CellType::Asymmetric, "{}", groups);
+      assert_eq!(config.particles[0].filter.as_ref(), Some(&expected),
+          "{}", groups);
+    }
+    // A later cells value of the same group lifts the restriction.
+    let config = Config::from_toml_string(r##"
+        [[groups]]
+        name = "g"
+        cells = "asymmetric"
+        require.elements = "H"
+        [[groups]]
+        name = "g"
+        cells = "primary"
+        "##).unwrap();
+    assert!(!config.particles[0].filter.as_ref().unwrap().asymmetric_unit);
 
     // Entries with the same name add to the filter; 
     // a later value of the same key replaces the earlier one.

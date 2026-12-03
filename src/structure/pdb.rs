@@ -145,8 +145,7 @@ pub fn read_pdb(filename: &str,target_model: usize)
 //   are used if there is a unit cell; a symbol that is unknown, does not
 //   fix the origin, or does not fit the cell is an error. Without a unit
 //   cell, no operators are used and a message says so; the space group is
-//   kept, so that replicating the cell is still an error
-//   (`SpaceGroupNotP1`).
+//   kept (nothing is replicated without a cell, `set_cell_shifts()`).
 // - Otherwise there are no operators.
 fn choose_operators(filename: &str, smtry_operators: Vec::<SymmetryOperation>,
     space_group: Option<&str>, cell_edges: &[Vector3D])
@@ -1409,11 +1408,18 @@ impl Structure{
   }
   //----------------------------------------------------------------------------
   /// This function writes the primary cell of a `Structure` in PDB format:
-  /// the detected spin (serial 0), every particle of the primary cell, 
-  /// active or not (serials 1, 2, ...), and `CONECT` records for the bonds
-  /// of `Structure::connections` between the written particles; each bond
-  /// is listed from both of its atoms. The detected spin has no `CONECT`
-  /// record.
+  /// a `CRYST1` record of the unit cell (`cryst1_record()`), if the 
+  /// structure has one, the detected spin (serial 0), every particle of the
+  /// primary cell, active or not (serials 1, 2, ...), and `CONECT` records
+  /// for the bonds of `Structure::connections` between the written 
+  /// particles; each bond is listed from both of its atoms. The detected
+  /// spin has no `CONECT` record.
+  /// The `CRYST1` record always names the space group P 1, and the file has
+  /// no `REMARK 290 SMTRY` records, so that reading it again gives the 
+  /// particles of the simulation without an expansion: for a structure 
+  /// expanded to P 1 (`Structure::symmetry_expanded`), the primary cell 
+  /// holds every symmetry image, so the file is the P 1 unit cell; for a
+  /// structure that was not expanded, it holds the atoms of the file.
   /// The PDB format has five columns for serial numbers: with more than 
   /// 99 999 particles, no `CONECT` record is written and a message is 
   /// printed.
@@ -1436,7 +1442,14 @@ impl Structure{
 
     let pdb_chars_per_line = 81;
     let mut pdb = String::with_capacity(
-        (2*primary_indices.len() + 1)*pdb_chars_per_line);
+        (2*primary_indices.len() + 2)*pdb_chars_per_line);
+
+    match self.cryst1_record(){
+      Ok(Some(record)) => pdb.push_str(&record),
+      Ok(None) => (),
+      Err(reason) => clue_println!("{} has no CRYST1 record: {}.", filename,
+          reason),
+    }
 
     pdb.push_str(&self.get_detected_particle_pdb_string()?);
 
@@ -1492,6 +1505,50 @@ PDB format; no CONECT records were written.", filename,
             err.to_string()));
     }
     Ok(())
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the CRYST1 record of the unit cell 
+  // `Structure::cell_edges`, with the cell lengths (A) and angles (degrees)
+  // and the space group P 1 (Z = 1), whatever the space group of the
+  // structure file: the written particles are those of the simulation (all
+  // symmetry images for a structure expanded to P 1, only the atoms of the
+  // file for one that was not expanded), so reading the file again gives
+  // the same particles.
+  // It returns `Ok(None)` for a structure without a unit cell, and the 
+  // reason as `Err` if the record cannot describe the cell: edges that do 
+  // not follow the PDB orthogonalisation (a along x, b in the xy plane, 
+  // `cell_edges_from_parameters()`), in which the coordinates are written.
+  // https://www.wwpdb.org/documentation/file-format-content/format33/sect8.html
+  fn cryst1_record(&self) -> Result<Option<String>,String>{
+    let [a, b, c] = match self.cell_edges.as_slice(){
+      [] => return Ok(None),
+      [a, b, c] => [a, b, c],
+      edges => return Err(format!("the unit cell has {} edges", 
+            edges.len())),
+    };
+
+    // The written coordinates are in the frame of the structure file;
+    // the cell lengths and angles describe the same cell only in the PDB 
+    // orthogonalisation.
+    const FRAME_TOLERANCE: f64 = 1e-9;
+    if a.y().abs() > FRAME_TOLERANCE*a.norm() 
+      || a.z().abs() > FRAME_TOLERANCE*a.norm()
+      || b.z().abs() > FRAME_TOLERANCE*b.norm()
+    {
+      return Err("the cell edges are not in the PDB orthogonalisation \
+(a along x, b in the xy plane)".to_string());
+    }
+
+    // The file holds the particles of the simulation and no symmetry
+    // operators, so its space group is P 1 whatever the space group of the
+    // structure file: another symbol would make a reader expand the
+    // particles again.
+    let angle = |u: &Vector3D, v: &Vector3D|
+      (u.dot(v)/(u.norm()*v.norm())).clamp(-1.0, 1.0).acos()
+      *180.0/crate::physical_constants::PI;
+    Ok(Some(format!("CRYST1{:9.3}{:9.3}{:9.3}{:7.2}{:7.2}{:7.2} {:<11}{:>4}\n",
+        a.norm()/ANGSTROM, b.norm()/ANGSTROM, c.norm()/ANGSTROM,
+        angle(b, c), angle(a, c), angle(a, b), "P 1", 1)))
   }
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------
@@ -2969,6 +3026,9 @@ of 1"),
       let pdb = std::fs::read_to_string(&filename).unwrap();
 
       let (atoms, bonds) = pdb_atoms_and_bonds(&pdb);
+      // The CRYST1 record of the file's cell (P 1), first.
+      assert_eq!(pdb.lines().next().unwrap(), concat!("CRYST1   72.568",
+            "   72.568   72.568  90.00  90.00  90.00 P 1           1"));
       // The detected spin, then the primary cell in bath order.
       assert_eq!(atoms.len(), n_primary + 1);
       assert_eq!(&atoms[0][0..11], "HETATM    0");
@@ -3026,7 +3086,172 @@ of 1"),
     }
   }
   //----------------------------------------------------------------------------
-  // The limit of the PDB serial numbers: 99 999 atoms get CONECT records, 
+  // Test 13 of plan_pdb_symmetry.md: the primary_cell.pdb of a structure
+  // expanded to P 1 is the P 1 unit cell, with a CRYST1 record of the
+  // original cell and the space group P 1; read again, it is not expanded
+  // a second time and gives the same cell and coordinates.
+  #[test]
+  fn test_primary_cell_pdb_of_expanded_structure(){
+    use crate::config::Config;
+    use crate::io::FromTOMLString;
+    use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
+
+    // TEMPO.pdb with the CRYST1 space group P 1 21 1 in place of P 1.
+    let text = std::fs::read_to_string("assets/TEMPO.pdb").unwrap();
+    let mut lines = text.lines().filter(|line| !line.starts_with("CRYST1"))
+      .map(|line| line.to_string()).collect::<Vec::<String>>();
+    lines.insert(0, cryst1_line([72.5676; 3], [90.0; 3], "P 1 21 1"));
+    let input = std::env::temp_dir().join(format!(
+          "clue_oxide_test_tempo_p21_in_{}.pdb", std::process::id()));
+    std::fs::write(&input, lines.join("\n")).unwrap();
+    let input = input.to_str().unwrap().to_string();
+    let edges = cell_edges_from_parameters(72.5676, 72.5676, 72.5676,
+        90.0, 90.0, 90.0);
+
+    for replicate in ["false", "true"]{
+      let mut config = Config::from_toml_string(&format!(r##"
+        structure.file = "{}"
+        structure.radius = 20
+        structure.replicate_unit_cell = {}
+        detected_spin.position = [28,29]
+        "##, input, replicate)).unwrap();
+      config.set_defaults().unwrap();
+      let mut rng = ChaCha20Rng::seed_from_u64(0);
+      let structure = Structure::build_structure(&mut rng,&config).unwrap();
+      assert!(structure.symmetry_expanded);
+      let n_primary = 58;
+      assert_eq!((0..structure.number()).filter(|&idx|
+            structure.cell_id(idx).unwrap() == 0).count(), n_primary);
+
+      let output = std::env::temp_dir().join(format!(
+            "clue_oxide_test_tempo_p21_out_{}_{}.pdb", replicate,
+            std::process::id()));
+      let output = output.to_str().unwrap().to_string();
+      structure.write_primary_cell_pdb(&output).unwrap();
+      let pdb = std::fs::read_to_string(&output).unwrap();
+      assert_eq!(pdb.lines().next().unwrap(),
+          concat!("CRYST1   72.568   72.568   72.568  90.00  90.00  90.00",
+            " P 1           1"));
+      assert_eq!(pdb_atoms_and_bonds(&pdb).0.len(), n_primary + 1);
+
+      // Read again: P 1, so no second expansion; the same cell, and the
+      // coordinates in the frame of the input file, to the precision of
+      // the written coordinates.
+      let read_back = parse_pdb(&output, 0).unwrap();
+      std::fs::remove_file(&output).unwrap();
+      assert!(!read_back.symmetry_expanded);
+      assert_eq!(read_back.space_group.as_deref(), Some("P 1"));
+      assert_eq!(read_back.number(), n_primary);
+      for (edge, expected) in read_back.cell_edges.iter().zip(edges.iter()){
+        assert!((edge - expected).norm() < 1e-3*ANGSTROM);
+      }
+      for idx in 0..n_primary{
+        let r = &structure.bath_particles[idx].coordinates
+          - &structure.pdb_origin;
+        assert!((&read_back.bath_particles[idx].coordinates - &r).norm()
+            < 1e-3*ANGSTROM, "{}", idx);
+      }
+    }
+    std::fs::remove_file(&input).unwrap();
+  }
+  //----------------------------------------------------------------------------
+  // The primary_cell.pdb of a structure that was not expanded although its
+  // space group is not P 1 (the identity as the only SMTRY operator, which
+  // takes precedence over the CRYST1 symbol P 1 21 1) holds the atoms of
+  // the file with the space group P 1, so that reading it again gives the
+  // same atoms and not their expansion with the operators of P 1 21 1.
+  #[test]
+  fn test_primary_cell_pdb_of_unexpanded_structure(){
+    use crate::config::Config;
+    use crate::io::FromTOMLString;
+    use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
+
+    let text = std::fs::read_to_string("assets/TEMPO.pdb").unwrap();
+    let mut lines = vec![cryst1_line([72.5676; 3], [90.0; 3], "P 1 21 1")];
+    lines.extend(smtry_lines(1, IDENTITY, [0.0; 3]));
+    lines.extend(text.lines().filter(|line| !line.starts_with("CRYST1"))
+      .map(|line| line.to_string()));
+    let input = std::env::temp_dir().join(format!(
+          "clue_oxide_test_tempo_p21_identity_in_{}.pdb", std::process::id()));
+    std::fs::write(&input, lines.join("\n")).unwrap();
+    let input = input.to_str().unwrap().to_string();
+
+    let mut config = Config::from_toml_string(&format!(r##"
+      structure.file = "{}"
+      structure.radius = 20
+      structure.replicate_unit_cell = false
+      detected_spin.position = [28,29]
+      "##, input)).unwrap();
+    config.set_defaults().unwrap();
+    let mut rng = ChaCha20Rng::seed_from_u64(0);
+    let structure = Structure::build_structure(&mut rng,&config);
+    std::fs::remove_file(&input).unwrap();
+    let structure = structure.unwrap();
+    assert!(!structure.symmetry_expanded);
+    assert_eq!(structure.space_group.as_deref(), Some("P 1 21 1"));
+    let n_atoms = 29;
+    assert_eq!(structure.number(), n_atoms);
+
+    let output = std::env::temp_dir().join(format!(
+          "clue_oxide_test_tempo_p21_identity_out_{}.pdb", std::process::id()));
+    let output = output.to_str().unwrap().to_string();
+    structure.write_primary_cell_pdb(&output).unwrap();
+    let pdb = std::fs::read_to_string(&output).unwrap();
+    assert_eq!(pdb.lines().next().unwrap(),
+        concat!("CRYST1   72.568   72.568   72.568  90.00  90.00  90.00",
+          " P 1           1"));
+
+    // Read again: the same atoms, not expanded.
+    let read_back = parse_pdb(&output, 0);
+    std::fs::remove_file(&output).unwrap();
+    let read_back = read_back.unwrap();
+    assert!(!read_back.symmetry_expanded);
+    assert_eq!(read_back.number(), n_atoms);
+    for idx in 0..n_atoms{
+      let r = &structure.bath_particles[idx].coordinates
+        - &structure.pdb_origin;
+      assert!((&read_back.bath_particles[idx].coordinates - &r).norm()
+          < 1e-3*ANGSTROM, "{}", idx);
+    }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_cryst1_record(){
+    let edges = cell_edges_from_parameters(10.0, 12.0, 14.0, 80.0, 95.0,
+        100.0);
+    let mut structure = Structure::new(Vec::<Particle>::new(),
+        AdjacencyList::with_capacity(0), edges.clone());
+    let record = |structure: &Structure| structure.cryst1_record();
+
+    // P 1 with Z = 1, whatever the space group of the structure file and
+    // whether the structure was expanded: the file holds the particles of
+    // the simulation, without symmetry operators.
+    let p1 = concat!("CRYST1   10.000   12.000   14.000  80.00  95.00 100.00",
+        " P 1           1\n").to_string();
+    for space_group in [None, Some("p1"), Some("P 21 21 21"), Some("No. 14"),
+        Some("-P 2ybc 2ybc 1")]
+    {
+      structure.space_group = space_group.map(|s| s.to_string());
+      for expanded in [false, true]{
+        structure.symmetry_expanded = expanded;
+        assert_eq!(record(&structure), Ok(Some(p1.clone())), "{:?} {}",
+            space_group, expanded);
+      }
+    }
+    structure.symmetry_expanded = false;
+
+    // Cell edges in another orientation than the PDB one.
+    structure.space_group = None;
+    structure.cell_edges = vec![edges[1].clone(), edges[0].clone(),
+      edges[2].clone()];
+    assert!(record(&structure).is_err());
+
+    // No unit cell: no record.
+    structure.cell_edges = Vec::<Vector3D>::new();
+    assert_eq!(record(&structure), Ok(None));
+  }
+  //----------------------------------------------------------------------------
+  // The limit of the PDB serial numbers: 99 999 atoms get CONECT records,
   // 100 000 atoms do not, and the file is still written.
   #[test]
   fn test_primary_cell_pdb_serial_limit(){
@@ -3051,7 +3276,8 @@ of 1"),
       let pdb = std::fs::read_to_string(&filename).unwrap();
       std::fs::remove_file(&filename).unwrap();
 
-      // No detected spin.
+      // No unit cell and no detected spin.
+      assert!(!pdb.contains("CRYST1"));
       assert_eq!(pdb.lines().filter(|l| l.starts_with("HETATM")).count(), 
           n_atoms);
       let conect = pdb.lines().filter(|l| l.starts_with("CONECT"))

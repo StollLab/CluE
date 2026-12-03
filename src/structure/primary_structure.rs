@@ -13,6 +13,7 @@ use crate::config::particle_config::Cosubstitute;
 use crate::structure::IntegrationGrid;
 use crate::structure::DetectedSpin;
 use crate::structure::reciprocal_vectors;
+use crate::math;
 use crate::space_3d::Vector3D;
 
 use rand_chacha::ChaCha20Rng;
@@ -106,10 +107,23 @@ impl Structure{
           }
 
           // Each group must contribute to the centroid.
-          if filter.filter(self).is_empty(){
+          let indices = filter.filter(self);
+          if indices.is_empty(){
             return Err(CluEError::DetectedSpinSelectsNoParticles(format!(
                     "group \"{}\", but that group selects no particles",
                     label)));
+          }
+
+          // After an expansion to P 1, the images of a residue, chain, or
+          // atom name all pass the same filter; their centroid is in
+          // general not the spin position (it can lie on a symmetry
+          // element).
+          let images = math::unique(indices.iter()
+              .map(|&idx| self.bath_particles[idx].symmetry_image)
+              .collect::<Vec::<Option<u32>>>());
+          if images.len() > 1{
+            return Err(CluEError::DetectedSpinGroupSpansSymmetryImages(
+                  label.to_string(), images.len()));
           }
 
           filters.push(filter);
@@ -1041,6 +1055,93 @@ mod tests{
     let mut rng = ChaCha20Rng::seed_from_u64(0);
     structure.build_primary_structure(&mut rng,&config)?;
     Ok(structure)
+  }
+  //----------------------------------------------------------------------------
+  // This function reads assets/TEMPO.pdb with the CRYST1 space group
+  // "P 1 21 1" in place of "P 1", which the reader expands to P 1 from the
+  // symbol: the 29 atoms of the file and their 29 images under
+  // (-x, y+1/2, -z).
+  fn read_tempo_p21() -> Structure{
+    let text = std::fs::read_to_string("assets/TEMPO.pdb").unwrap();
+    let mut lines = text.lines().filter(|line| !line.starts_with("CRYST1"))
+      .map(|line| line.to_string()).collect::<Vec::<String>>();
+    lines.insert(0, format!("CRYST1{:9.3}{:9.3}{:9.3}{:7.2}{:7.2}{:7.2} \
+{:<11}{:>4}", 72.5676, 72.5676, 72.5676, 90.0, 90.0, 90.0, "P 1 21 1", 2));
+    let filename = std::env::temp_dir().join(format!(
+          "clue_oxide_test_tempo_p21_{}.pdb", std::process::id()));
+    std::fs::write(&filename, lines.join("\n")).unwrap();
+    let structure = pdb::parse_pdb(filename.to_str().unwrap(), 0);
+    std::fs::remove_file(&filename).unwrap();
+    let structure = structure.unwrap();
+    assert_eq!(structure.bath_particles.len(), 58);
+    assert!(structure.symmetry_expanded);
+    structure
+  }
+  //----------------------------------------------------------------------------
+  // Tests 11 and 12 of plan_pdb_symmetry.md: after an expansion to P 1,
+  // a group with cells = "asymmetric" selects exactly the atoms of the file,
+  // and a group-based detected spin position that selects atoms of several
+  // symmetry images is an error.
+  #[test]
+  fn test_asymmetric_group_after_expansion(){
+    use crate::io::FromTOMLString;
+    let config_with = |cells: &str| Config::from_toml_string(&format!(r##"
+        structure.file = "assets/TEMPO.pdb"
+        structure.radius = 20
+        detected_spin.position = ["nitroxide"]
+        structure.replicate_unit_cell = false
+        [[groups]]
+        name = "nitroxide"
+        require.names = ["N", "O"]
+        {}
+        "##, cells)).unwrap();
+
+    // The group selects the N and O atoms of both images.
+    let structure = read_tempo_p21();
+    let config = config_with("");
+    let filter = config.particles[0].filter.as_ref().unwrap();
+    let selected = filter.filter(&structure);
+    assert_eq!(selected.len(), 4);
+    let mut rng = ChaCha20Rng::seed_from_u64(0);
+    let mut structure = read_tempo_p21();
+    assert_eq!(structure.build_primary_structure(&mut rng, &config).err(),
+        Some(CluEError::DetectedSpinGroupSpansSymmetryImages(
+            "nitroxide".to_string(), 2)));
+
+    // With cells = "asymmetric", it selects only the N and O of the file,
+    // the atoms with serials 28 and 29.
+    let structure = read_tempo_p21();
+    let config = config_with("cells = \"asymmetric\"");
+    let filter = config.particles[0].filter.as_ref().unwrap();
+    let selected = filter.filter(&structure);
+    assert_eq!(selected.iter().map(|&idx| structure.bath_particles[idx]
+          .serial).collect::<Vec::<Option<u32>>>(), vec![Some(28), Some(29)]);
+    let asymmetric = {
+      let mut all = ParticleFilter::new();
+      all.asymmetric_unit = true;
+      all.filter(&structure)
+    };
+    assert_eq!(asymmetric, (0..29).collect::<Vec::<usize>>());
+    assert!(structure.bath_particles[..29].iter()
+        .all(|p| p.symmetry_image == Some(0)));
+
+    // The detected spin is then at the N-O midpoint of the file.
+    let mut structure = read_tempo_p21();
+    structure.build_primary_structure(&mut rng, &config).unwrap();
+    let r_n = Vector3D::from([36.440, 36.900, 37.100]).scale(ANGSTROM);
+    let r_o = Vector3D::from([35.290, 36.430, 37.810]).scale(ANGSTROM);
+    assert!((&structure.pdb_origin + &(&r_n + &r_o).scale(0.5)).norm()
+        < 1e-9*ANGSTROM);
+
+    // Without an expansion, the group with cells = "asymmetric" is the
+    // group without it.
+    let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
+    assert!(structure.bath_particles.iter().all(|p| p.symmetry_image.is_none()));
+    assert_eq!(config.particles[0].filter.as_ref().unwrap().filter(&structure)
+        .len(), 2);
+    structure.build_primary_structure(&mut rng, &config).unwrap();
+    assert!((&structure.pdb_origin + &(&r_n + &r_o).scale(0.5)).norm()
+        < 1e-9*ANGSTROM);
   }
   //----------------------------------------------------------------------------
   #[test]

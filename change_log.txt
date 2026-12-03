@@ -14,6 +14,35 @@ NOTE:
   renamed"); entries written before that name them include and exclude.
 
 ADDED:
+  Expansion to space group P 1 from a space group symbol 
+  (plan_pdb_symmetry.md). A PDB file without REMARK 290 SMTRY records whose
+  CRYST1 space group is not P 1, and a CIF block without an operator loop
+  that gives a Hall symbol (_space_group_name_Hall) or a Hermann-Mauguin
+  symbol, are expanded with the operators of the symbol, if the file has 
+  a unit cell. The 530 settings and the Hall-symbol generator follow cctbx
+  sgtbx (src/structure/space_group.rs, checked against spglib). Symbols 
+  are read with or without spaces, in any case, with "_" or parentheses
+  for screw axes, as short monoclinic symbols, and with the settings :1,
+  :2, :H, :R. Errors: an unknown symbol, a group with two origin choices
+  without :1 or :2, operators that do not fit the cell metric, and a CIF
+  space group number that is not that of the symbol. A PDB file with both
+  SMTRY records and a CRYST1 symbol uses the SMTRY operators and prints a
+  message if the two differ. A CIF block with only a space group number
+  is not expanded (message), so replicating its cell is an error.
+  Overlapping symmetry images (closer than 0.5 angstroms to an image of 
+  another atom) are reported; with operators from a symbol and at least
+  10% of the atoms overlapping, it is an error (the file likely holds more
+  than the asymmetric unit, or another origin choice).
+  PDB MTRIX and SCALE checks: an MTRIX operator whose copies are not in 
+  the file (iGiven not 1, not the identity) is an error; SCALE records that
+  do not fit the CRYST1 cell are an error when the cell is used (expansion,
+  making molecules whole, replication), and a warning with
+  structure.replicate_unit_cell = false, where molecules are then not
+  made whole.
+  Group key value cells = "asymmetric": the atoms of the structure file, 
+  without the symmetry images of an expansion to P 1 (the whole primary
+  cell for a structure that was not expanded); not applied to the 
+  periodic copies.
   structure.infer_bonds (plan_inferbonds.md): bonds inferred from 
   interatomic distances, added to the bonds of the structure file before
   molecules, methyl groups, [[groups]] selections and cosubstitution are
@@ -325,6 +354,21 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  primary_cell.pdb starts with a CRYST1 record of the unit cell, always 
+  with the space group P 1: for a structure expanded to P 1 the file is
+  the P 1 unit cell, and reading it again does not expand it a second 
+  time; for a structure that was not expanded, it holds the atoms of the
+  structure file, which reading it again does not expand either.
+  A detected_spin.position given by groups is an error if a group selects
+  atoms of more than one symmetry image of an expanded structure (the 
+  images have the atom names, residues, and chains of their atoms); set
+  cells = "asymmetric" in the group or give serials.
+  CIF bonds with symmetry codes of operators other than 1 in a block 
+  without an operator loop are left out with a message.
+  Output directories written by 1.0.0-dev before these changes may hold
+  results of structures that are now expanded differently (PDB files with
+  a CRYST1 space group and no SMTRY records, CIF blocks without an 
+  operator loop) and can still be resumed; start them anew.
   Bonds are inferred by default (structure.infer_bonds, where = 
   "missing"): atoms without a bond in the structure file (standard 
   residues of wwPDB files, riding hydrogens of SHELXL files, files without

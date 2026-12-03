@@ -27,7 +27,9 @@ type CxMat = Array2::<Complex64>;
 /// `filter` selects the set of particles to modify.
 /// `properties` specify the custom properties.
 /// `cell_type` (the group key `cells`) allows for treating the main cell and
-/// PBC copies differently.
+/// PBC copies differently, and for selecting only the asymmetric part of 
+/// the main cell (`CellType::Asymmetric`, which sets
+/// `ParticleFilter::asymmetric_unit`).
 #[derive(Debug,Clone,PartialEq)]
 pub struct ParticleConfig{
   pub label: String,
@@ -160,6 +162,12 @@ hydrogen, so it applies to all hydrogens.", self.label, symbol, key);
               include, exclude, unit_of_distance)?);
       }
     }
+    // The cells key may come before or after require and forbid, also in 
+    // another entry with the same name, so the restriction is set from the
+    // cell type of the group as read so far.
+    if let Some(filter) = &mut self.filter{
+      filter.asymmetric_unit = self.cell_type == CellType::Asymmetric;
+    }
     if let Some(properties) = &mut self.properties {
       properties.set_from_toml_table(&table,unit_of_energy,&self.label)?;
     }else{
@@ -196,13 +204,21 @@ hydrogen, so it applies to all hydrogens.", self.label, symbol, key);
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This enum specifies the unit cells that a group is used for
-/// (the group key `cells`): all cells, the primary cell, or the periodic 
-/// copies of the primary cell (`Config::set_extracell_particles()`).
+/// (the group key `cells`): all cells, the primary cell, the periodic 
+/// copies of the primary cell (`Config::set_extracell_particles()`), or
+/// the asymmetric part of the primary cell. 
+/// The asymmetric part is the atoms of the structure file, without the
+/// symmetry images that the expansion to P 1 adds 
+/// (`RawStructure::into_structure()`); without an expansion it is the whole
+/// primary cell. Like `PrimaryCell`, `Asymmetric` groups are not used for 
+/// the periodic copies; the restriction to the atoms of the file is made by
+/// `ParticleFilter::asymmetric_unit`.
 #[derive(Debug,Clone,PartialEq)]
 pub enum CellType{
   AllCells,
   PrimaryCell,
   Extracells,
+  Asymmetric,
 }
 impl CellType{
   fn from(cell_type: &str) -> Result<Self,CluEError>{
@@ -210,6 +226,7 @@ impl CellType{
       "all" => Ok(Self::AllCells),
       "primary" => Ok(Self::PrimaryCell),
       "extra" => Ok(Self::Extracells),
+      "asymmetric" => Ok(Self::Asymmetric),
       _ => Err(CluEError::CannotParseCellType(cell_type.to_string())),
     }
   }

@@ -14,6 +14,11 @@ use std::collections::HashMap;
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// `ParticleFilter` specify information to filter out a select subset of
 /// particles from a `Structure`.
+/// `asymmetric_unit` restricts the selection to the asymmetric part of the
+/// primary cell: particles in cell 0 whose `Particle::symmetry_image` is 
+/// `None` (no expansion to P 1) or `Some(0)` (the atoms of the file).
+/// It is set from the group key `cells = "asymmetric"` 
+/// (`ParticleConfig::set_from_toml_table()`), not from `require` or `forbid`.
 #[derive(Debug,Clone,Default,PartialEq)]
 pub struct ParticleFilter{
 
@@ -65,7 +70,7 @@ pub struct ParticleFilter{
   pub bonded_chain_ids: Vec::<String>, 
   pub not_bonded_chain_ids: Vec::<String>, 
 
-
+  pub asymmetric_unit: bool,
 
 }
 
@@ -322,6 +327,19 @@ impl ParticleFilter{
       idx: usize, particle: &Particle, cell: Option<usize>) -> Option<usize>
   {
     let particles = &structure.bath_particles;
+
+      // Asymmetric part of the primary cell.
+      if self.asymmetric_unit{
+        let cell_id = match cell{
+          Some(cell_id) => Some(cell_id),
+          None => structure.cell_id(idx).ok(),
+        };
+        if cell_id != Some(0) || !matches!(particle.symmetry_image, None 
+            | Some(0)){
+          return None;
+        }
+      }
+
       // Index
       if (!self.indices.is_empty() && !self.indices.contains(&idx))
        || self.not_indices.contains(&idx){
@@ -1306,6 +1324,40 @@ mod tests{
   }
 
   //----------------------------------------------------------------------------
+  // Test 11 of plan_pdb_symmetry.md: `asymmetric_unit` passes only particles
+  // in cell 0 that are atoms of the file (`symmetry_image` `None` or
+  // `Some(0)`).
+  #[test]
+  fn test_asymmetric_unit(){
+    let images = [Some(0), Some(1), Some(0), Some(2)];
+    let particles = images.iter().enumerate().map(|(ii, image)|{
+      let mut particle = Particle::new(Element::Carbon, ii as f64, 0.0, 0.0);
+      particle.symmetry_image = *image;
+      particle
+    }).collect::<Vec::<Particle>>();
+    let mut structure = structure_of(particles);
+
+    let mut filter = ParticleFilter::new();
+    filter.elements = vec![Element::Carbon];
+    assert_eq!(filter.filter(&structure), vec![0, 1, 2, 3]);
+    filter.asymmetric_unit = true;
+    assert_eq!(filter.filter(&structure), vec![0, 2]);
+    assert_eq!(filter.filter_indices(&structure, &[1, 2, 3]), vec![2]);
+    // The copies of the primary cell in other cells are never selected.
+    assert_eq!(filter.filter_in_cell(&structure, 0), vec![0, 2]);
+    structure.cell_offsets = vec![Vector3D::zeros(); 2];
+    assert_eq!(filter.filter_in_cell(&structure, 1), Vec::<usize>::new());
+    // A particle outside cell 0 is not selected by `filter()`.
+    structure.cell_ids[2] = 1;
+    assert_eq!(filter.filter(&structure), vec![0]);
+
+    // Without an expansion, the asymmetric part is the whole primary cell.
+    let particles = (0..3).map(|ii| Particle::new(Element::Carbon,
+          ii as f64, 0.0, 0.0)).collect::<Vec::<Particle>>();
+    let structure = structure_of(particles);
+    assert_eq!(filter.filter(&structure), vec![0, 1, 2]);
+  }
+  //----------------------------------------------------------------------------
   #[test]
   fn test_passes_field(){
     let include = [1,2];
@@ -1444,6 +1496,7 @@ mod tests{
       not_bonded_chain_ids: s("D"),
       within_distance: None,
       not_within_distance: None,
+      asymmetric_unit: false,
     };
     assert_eq!(filter, expected);
 

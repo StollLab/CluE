@@ -137,8 +137,8 @@ impl Structure{
   /// `InferBonds::set_defaults()`), and returns what it did.
   /// Atoms i and j are bonded if
   /// `min_distance <= d_ij < fudge_factor*(r_i + r_j) + tolerance`, where
-  /// d_ij is the minimum-image distance if the structure was expanded with
-  /// the symmetry operators of its file (`symmetry_expanded`) and fits its
+  /// d_ij is the minimum-image distance if the structure was expanded to
+  /// P 1 when it was read (`symmetry_expanded`) and fits its
   /// unit cell (`check_structure_fits_cell()`), and the plain distance
   /// otherwise; neither is an electron, a free cation, or an atom without
   /// a radius; they are not both hydrogen; and if both have an alternate
@@ -386,7 +386,7 @@ impl Structure{
   //----------------------------------------------------------------------------
   // This function returns how distances are measured for bonds up to
   // `max_cutoff` long: as minimum-image distances if the structure was 
-  // expanded with the symmetry operators of its file (`symmetry_expanded`),
+  // expanded to P 1 when it was read (`symmetry_expanded`),
   // since the expansion moves the images into the unit cell and so splits
   // molecules across the cell boundary, and if it fits its unit cell 
   // (`check_structure_fits_cell()`); plainly otherwise. 

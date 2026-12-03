@@ -714,7 +714,8 @@ fn old_selection_key_hint(group_path: &str, old_key: &str, only_cells: bool)
 
   match old_key{
     "cell_type" => return format!("replaced by {} = \"all\", \"primary\", \
-or \"extra\" (was \"all_cells\", \"primary_cell\", \"extracells\"){}", 
+or \"extra\" (was \"all_cells\", \"primary_cell\", \"extracells\"), or \
+\"asymmetric\"{}", 
         at(KEY_CELLS), include_all),
     "primary_cell" => return format!("replaced by {} = \"primary\" (true) \
 or \"extra\" (false){}", at(KEY_CELLS), include_all),
@@ -1395,7 +1396,7 @@ groups[0].require.bonded_to.elements", g, n),
 longer supported", g, n),
         format!("{}.cell_type {}: replaced by groups[0].cells = \"all\", \
 \"primary\", or \"extra\" (was \"all_cells\", \"primary_cell\", \
-\"extracells\")", g, n),
+\"extracells\"), or \"asymmetric\"", g, n),
         format!("{}.elements {}: moved to groups[0].require.elements", g, n),
         format!("{}.elemnts {}: unknown key; the selection table is replaced \
 by groups[0].require, groups[0].forbid, and groups[0].cells", g, n),
@@ -1418,8 +1419,8 @@ groups[1].require, groups[1].forbid, and groups[1].cells".to_string(),
         // A selection with only cell keys selected every atom of its cells.
         "groups[2].selection.cell_type (group \"primary_only\"): replaced by \
 groups[2].cells = \"all\", \"primary\", or \"extra\" (was \"all_cells\", \
-\"primary_cell\", \"extracells\"), together with groups[2].require = {} \
-to select all atoms as before".to_string(),
+\"primary_cell\", \"extracells\"), or \"asymmetric\", together with \
+groups[2].require = {} to select all atoms as before".to_string(),
         "groups[3].selection.primary_cell (group \"extra_only\"): replaced \
 by groups[3].cells = \"primary\" (true) or \"extra\" (false), together \
 with groups[3].require = {} to select all atoms as before".to_string(),
