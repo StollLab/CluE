@@ -987,4 +987,56 @@ mod tests{
       assert!((v - ONE).norm() < 1e-12, "{}", v);
     }
   }
+  //----------------------------------------------------------------------------
+  // CCE keeps only the secular hyperfine terms S_z·(A_zx I_x + A_zy I_y
+  // + A_zz I_z) along the field (build_block_diag_hamiltonian); gCCE
+  // diagonalizes the full electron + cluster Hamiltonian. The terms CCE
+  // drops shift the nuclear frequencies by about A²/ν_e, so the two
+  // methods must agree when ν_e ≫ A²·t_max. With a radius of 1.5 Å the
+  // only bath spin is the nitroxide 14N (A_zz = 101.4 MHz, a single
+  // cluster), whose ESEEM shows the difference. The g-matrix is isotropic
+  // because CCE quantizes the electron along the field, not along gᵀB.
+  // At 120 T the methods agree (RMSD 8.8e-5 when written). At 1.2 T they
+  // differ (RMSD 4.1e-2 when written, the 14N part of report_issues.md
+  // AR8); this also shows that the 14N is in the bath.
+  #[test]
+  fn test_cce_and_gcce_agree_for_14n_at_high_field(){
+    let rmsd_cce_gcce = |field: &str| -> f64{
+      let mut signals = Vec::<Vec::<Complex64>>::with_capacity(2);
+      for method in ["cce", "gcce"]{
+        let dir = std::env::temp_dir().join(format!(
+              "clue_oxide_test_14n_{}_{}_{}", method, field,
+              std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = dir.to_str().unwrap().to_string();
+
+        let mut toml = std::fs::read_to_string(ASSET_GCCE).unwrap();
+        for (old, new) in [
+          ("radius = 300", "radius = 1.5"),
+          ("magnetic_field = 1.2", &format!("magnetic_field = {}", field)),
+          ("method = \"gcce\"", &format!("method = \"{}\"", method)),
+          ("g_matrix.values = [2.00841, 2.00604, 2.00223]",
+           "g_matrix.values = [2.0023, 2.0023, 2.0023]"),
+          ("[output]", &format!("[output]\n  directory = '{}'", dir)),
+        ]{
+          assert!(toml.contains(old), "{}", old);
+          toml = toml.replace(old, new);
+        }
+        let config = Config::from_toml_string(&toml).unwrap();
+        let (_, signal) = crate::run(config).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(signal.len(), 301);
+        signals.push(signal);
+      }
+      let sum_sq: f64 = signals[0].iter().zip(signals[1].iter())
+        .map(|(a, b)| (a - b).norm_sqr()).sum();
+      (sum_sq/(signals[0].len() as f64)).sqrt()
+    };
+
+    let rmsd_high = rmsd_cce_gcce("120");
+    assert!(rmsd_high < 1e-3, "{}", rmsd_high);
+
+    let rmsd_low = rmsd_cce_gcce("1.2");
+    assert!(rmsd_low > 1e-2, "{}", rmsd_low);
+  }
 }
