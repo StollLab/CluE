@@ -542,7 +542,8 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
       let save_path = format!("{}/{}.csv",save_dir,
           SAVE_FILE_SANS_SPIN_SIGNALS);
 
-      caculate_sans_spin_signals(&order_n_signals[max_cluster_size - 1],
+      // The reference is the full signal, of order max_cluster_size.
+      caculate_sans_spin_signals(&order_n_signals[max_cluster_size],
         &cluster_set, structure, config, &save_path, tau_axes)?;
     }
 
@@ -559,7 +560,10 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
 } 
 //------------------------------------------------------------------------------
 // For each active spin in structure, this function calculates the signal,
-// where the spin is dropped. 
+// where the spin is dropped: `ref_signal` (the full signal) divided by the
+// product of the auxiliary signals of the clusters that contain the spin.
+// Column `sans_<i>` is the spin with reference index i, the `index` column
+// of bath.csv.
 fn caculate_sans_spin_signals(ref_signal: &Signal,
     cluster_set: &ClusterSet, structure: &Structure, config: &Config, 
     save_path: &str, tau_axes: &TauAxes)
@@ -573,14 +577,13 @@ fn caculate_sans_spin_signals(ref_signal: &Signal,
     *sig = ref_signal / sig;
   }
 
-  let headers = structure.bath_particles.iter().enumerate()
-    .filter_map(|(idx,particle)| 
-        if particle.active{
-          Some( format!("sans_{}",idx) )
-        }else{
-          None
-        }
-    ).collect::< Vec::<String> >();
+  let mut headers = Vec::<String>::with_capacity(spin_signals.len());
+  for (idx,particle) in structure.bath_particles.iter().enumerate(){
+    if particle.active{
+      let ref_idx = structure.get_reference_index_from_bath_index(idx)?;
+      headers.push( format!("sans_{}",ref_idx) );
+    }
+  }
 
   write_vec_signals(tau_axes,&spin_signals,headers,save_path)
 }
