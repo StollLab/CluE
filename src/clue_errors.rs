@@ -8,6 +8,7 @@ use std::fmt;
 pub enum CluEError{
   AllSignalsNotSameLength(String),
   AllVectorsNotSameLength(String),
+  AmbiguousSpaceGroupSymbol(String,String,String),
   AnalyticCCEPairNotSpinHalf(String,usize,usize,usize,usize),
   AnalyticCCEPairZeemanMismatch(String,usize,usize,f64),
   BondsAreNotDefined(String),
@@ -115,6 +116,7 @@ pub enum CluEError{
   InvalidStructureFile(String),
   InvalidStructureGlob(String,String),
   InvalidStructureWeight(String,String),
+  InvalidHallSymbol(String,String),
   InvalidSymmetryCode(String),
   InvalidSymmetryOperation(String,String),
   InvalidTOMLKeys(Vec::<String>),
@@ -209,6 +211,7 @@ pub enum CluEError{
   ResidueNumberAboveMaxInPDB(String,String,usize),
   SecondaryFilterRequiresAnIndex(String),
   SignalTauAxesLength(String,usize,usize,usize),
+  SpaceGroupIncompatibleCell(String,String,String),
   SpaceGroupNotP1(String),
   SpinGridWeightsDoNotSumToOne(f64,f64),
   SpinAlreadyPartitioned(usize,i32),
@@ -236,6 +239,8 @@ pub enum CluEError{
   UnequalLengths(String,usize,String,usize),
   UnexpectedPulseStep(usize,String),
   UnknownPulse(String),
+  UnknownSpaceGroupNumber(String,u32),
+  UnknownSpaceGroupSymbol(String,String),
   UnrecognizedOption(String),
   UnrecognizedOutput(String,Vec::<String>),
   UnrecognizedVectorSpecifier(String),
@@ -1005,6 +1010,29 @@ a weights file lists structure files, not other weights files", file, inner),
           "\"{}\" is a structure weights file and has a weight in \
 structure.file; set the weights in the csv file", file),
 
+      CluEError::AmbiguousSpaceGroupSymbol(file,symbol,candidates) 
+        => write!(f,
+          "the space group \"{}\" of \"{}\" does not fix the origin: it \
+fits {}; add the origin choice to the symbol (\":1\" or \":2\") or list the \
+symmetry operators in the file", symbol, file, candidates),
+
+      CluEError::InvalidHallSymbol(hall,reason) => write!(f,
+          "cannot read the Hall symbol \"{}\": {}", hall, reason),
+
+      CluEError::SpaceGroupIncompatibleCell(file,symbol,reason) => write!(f,
+          "the space group \"{}\" does not fit the unit cell of \"{}\": {}",
+          symbol, file, reason),
+
+      CluEError::UnknownSpaceGroupNumber(file,number) => write!(f,
+          "\"{}\" gives the space group number {}, but space groups are \
+numbered 1 to 230", file, number),
+
+      CluEError::UnknownSpaceGroupSymbol(file,symbol) => write!(f,
+          "the space group \"{}\" of \"{}\" is not one of the 530 settings \
+of the 230 space groups (International Tables for Crystallography Vol. B, \
+Table A1.4.2.7); write it as in that table, such as \"P 1 21/c 1\" or \
+\"F d -3 m :2\", or list the symmetry operators in the file", symbol, file),
+
       CluEError::InvalidSymmetryCode(code) => write!(f,
           "cannot read the symmetry code \"{}\"; symmetry codes are \"n\" or \
 \"n_klm\", where n >= 1 numbers the symmetry operators and the digits k, l, \
@@ -1463,6 +1491,25 @@ weights file lists structure files, not other weights files"),
       (CluEError::StructureWeightsFileWithWeight(s("w.csv")),
        "\"w.csv\" is a structure weights file and has a weight in \
 structure.file; set the weights in the csv file"),
+      (CluEError::AmbiguousSpaceGroupSymbol(s("a.pdb"),s("F d -3 m"),
+          s("\"F d -3 m :1\" and \"F d -3 m :2\"")),
+       "the space group \"F d -3 m\" of \"a.pdb\" does not fix the origin: \
+it fits \"F d -3 m :1\" and \"F d -3 m :2\"; add the origin choice to the \
+symbol (\":1\" or \":2\") or list the symmetry operators in the file"),
+      (CluEError::InvalidHallSymbol(s("P 22"),s("a reason")),
+       "cannot read the Hall symbol \"P 22\": a reason"),
+      (CluEError::SpaceGroupIncompatibleCell(s("a.pdb"),s("P 4"),
+          s("a reason")),
+       "the space group \"P 4\" does not fit the unit cell of \"a.pdb\": a \
+reason"),
+      (CluEError::UnknownSpaceGroupNumber(s("a.cif"),231),
+       "\"a.cif\" gives the space group number 231, but space groups are \
+numbered 1 to 230"),
+      (CluEError::UnknownSpaceGroupSymbol(s("a.pdb"),s("P 7")),
+       "the space group \"P 7\" of \"a.pdb\" is not one of the 530 settings \
+of the 230 space groups (International Tables for Crystallography Vol. B, \
+Table A1.4.2.7); write it as in that table, such as \"P 1 21/c 1\" or \
+\"F d -3 m :2\", or list the symmetry operators in the file"),
       (CluEError::InvalidSymmetryCode(s("0_555")),
        "cannot read the symmetry code \"0_555\"; symmetry codes are \"n\" or \
 \"n_klm\", where n >= 1 numbers the symmetry operators and the digits k, l, \

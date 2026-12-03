@@ -99,6 +99,9 @@ src/
     cif/core_cif.rs  core CIF `_atom_site`, `_geom_bond`, site symmetry -> `RawStructure`
     symmetry.rs      `SymmetryOperation` ("-x+1/2,y,-z", or from Cartesian SMTRY),
                      `SymmetryCode` ("4_565"); format-independent
+    space_group.rs   operators from a Hermann-Mauguin symbol, Hall symbol, or
+                     space group number (530 settings from cctbx), checked
+                     against the cell metric; format-independent
     raw_structure.rs `RawStructure` (atoms, bonds with symmetry codes, cell,
                      operators) -> `Structure`, with expansion to P 1
     infer_bonds.rs   `Structure::infer_bonds`: bonds from distances, run in
@@ -148,6 +151,7 @@ cargo test                # unit tests (in-module #[cfg(test)]) + tests/test_1om
 - Unit tests should be placed at the end of the files containing the code they test.
 - Tests should be relevant, human-readable, and minimize fluff.
 - The quality of the test matters more than it passing: if the test reveals behavior that is not expected, this should be brought to the user for discussion.  Do not just put an eception in the test. 
+- Check with the user before adding or changing hard coded reference values.
 
 ### Python bindings
 

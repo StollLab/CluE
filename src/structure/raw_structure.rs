@@ -430,7 +430,8 @@ symmetry operators) or as the site multiplicity", v, n_ops, v, n_ops)))
 // lattice translation.
 // It errs if a composition is not in the list, since then the operators are
 // not the operators of a space group.
-fn compose_operators(operators: &[SymmetryOperation], filename: &str)
+pub(crate) fn compose_operators(operators: &[SymmetryOperation], 
+    filename: &str)
   -> Result<Vec::<Vec::<usize>>,CluEError>
 {
   let n_ops = operators.len();

@@ -4,6 +4,7 @@ pub mod cell;
 pub mod cif;
 pub mod raw_structure;
 pub mod symmetry;
+pub mod space_group;
 pub mod gro;
 pub mod infer_bonds;
 pub mod pdb;
