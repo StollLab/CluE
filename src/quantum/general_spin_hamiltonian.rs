@@ -304,6 +304,9 @@ pub fn propagate_pulse_sequence(
   Ok(Signal{data: signal})
 }
 //------------------------------------------------------------------------------
+/// This function returns the propagators for the steps
+/// `config.tau_increments` and the propagators U(τ) at each point of the
+/// τ axis (`Config::construct_tau_axis`).
 pub fn get_free_evolutions_propagators(//hamiltonian: &CxMat,
     eigvals: &Array1::<f64>, eigvecs: &CxMat,
     config: &Config) -> Result<(Vec::<CxMat>,Vec::<CxMat>),CluEError>
@@ -317,24 +320,17 @@ pub fn get_free_evolutions_propagators(//hamiltonian: &CxMat,
   if number_timepoints.is_empty(){
     return Err(CluEError::NoTimepoints);
   }
-  let n_tot = config.get_total_number_timesteps();
 
   let dus = get_propagators_from_eig(eigvals,eigvecs,tau_increments)?;
 
-  let mut u_of_taus = Vec::<CxMat>::with_capacity(n_tot);
-  u_of_taus.push( CxMat::eye(dus[0].dim().0) );
-
-  for (idt,_dt) in tau_increments.iter().enumerate(){
-    let n_timepoints = number_timepoints[idt];
-    for _ in 1..n_timepoints{
-      let idx_u = u_of_taus.len() - 1;
-      u_of_taus.push( dus[idt].dot(&u_of_taus[idx_u]));
-    }
-  }
+  let u_of_taus = accumulate_propagators(&dus, number_timepoints, "")?;
 
   Ok((dus,u_of_taus))
 }
 //------------------------------------------------------------------------------
+/// This function returns the propagators for the steps
+/// `config.tau2_increments` and the propagators U(τ2) at each point of the
+/// τ2 axis (`Config::construct_tau_axis`).
 pub fn get_2nd_free_evolutions_propagators(//hamiltonian: &CxMat,
     eigvals: &Array1::<f64>, eigvecs: &CxMat,
     config: &Config) -> Result<(Vec::<CxMat>,Vec::<CxMat>),CluEError>
@@ -348,22 +344,44 @@ pub fn get_2nd_free_evolutions_propagators(//hamiltonian: &CxMat,
   if number_timepoints.is_empty(){
     return Err(CluEError::NoTimepoints2);
   }
-  let n_tot = config.get_total_number_timesteps();
 
   let dus = get_propagators_from_eig(eigvals,eigvecs,tau_increments)?;
 
-  let mut u_of_taus = Vec::<CxMat>::with_capacity(n_tot);
-  u_of_taus.push( CxMat::eye(dus[0].dim().0) );
+  let u_of_taus = accumulate_propagators(&dus, number_timepoints, "2")?;
 
-  for (idt,_dt) in tau_increments.iter().enumerate(){
-    let n_timepoints = number_timepoints[idt];
-    for _ in 1..n_timepoints{
-      let idx_u = u_of_taus.len() - 1;
-      u_of_taus.push( dus[idt].dot(&u_of_taus[idx_u]));
+  Ok((dus,u_of_taus))
+}
+//------------------------------------------------------------------------------
+/// This function returns the propagators U(τ_k) = exp(-i2πHτ_k) at the
+/// points τ_k of a segmented time axis, from the step propagators
+/// `dus[s]` = exp(-i2πH dt_s).
+/// Segment s has `number_timepoints[s]` points, spaced by dt_s, and its
+/// first point is τ = Σ_{j<s} n_j dt_j, as in `Config::construct_tau_axis`:
+/// the propagator for a point is stored before the step to the next point.
+/// `suffix` is "" for tau and "2" for tau2; it is used in error messages.
+fn accumulate_propagators(dus: &[CxMat], number_timepoints: &[usize],
+    suffix: &str) -> Result<Vec::<CxMat>,CluEError>
+{
+  if dus.len() != number_timepoints.len(){
+    return Err(CluEError::LengthMismatchTimepointsIncrements(
+          suffix.to_string(), number_timepoints.len(), dus.len()));
+  }
+  let Some(du0) = dus.first() else{
+    return Ok(Vec::<CxMat>::new());
+  };
+
+  let n_tot = number_timepoints.iter().sum::<usize>();
+  let mut u_of_taus = Vec::<CxMat>::with_capacity(n_tot);
+  let mut u = CxMat::eye(du0.dim().0);
+
+  for (du, &n_timepoints) in dus.iter().zip(number_timepoints.iter()){
+    for _ in 0..n_timepoints{
+      u_of_taus.push(u.clone());
+      u = du.dot(&u);
     }
   }
 
-  Ok((dus,u_of_taus))
+  Ok(u_of_taus)
 }
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------
@@ -950,6 +968,114 @@ mod tests{
     let result = get_2nd_free_evolutions_propagators(&eigvals, &eigvecs, 
         &config);
     assert_eq!(result.err(), Some(CluEError::NoTimepoints2));
+  }
+  //----------------------------------------------------------------------------
+  // For H = ν Sz (eigenvalues -ν/2, ν/2 in this order, eigenvectors the
+  // identity), U(t) = diag(exp(iπνt), exp(-iπνt)).
+  // With two segments per axis, the propagator for point k of each axis
+  // must be U(τ_k), where τ_k is point k of the axis from
+  // Config::construct_tau_axis: one propagator per point, and the first
+  // point of segment 2 at n_1·dt_1.
+  #[test]
+  fn test_free_evolution_propagators_multi_segment(){
+    let nu = 1.0e6;
+    let eigvals = Array1::<f64>::from_vec(vec![-0.5*nu, 0.5*nu]);
+    let eigvecs = CxMat::eye(2);
+
+    let mut config = Config::new();
+    config.number_timepoints = vec![2,3];
+    config.tau_increments = vec![1.0e-7, 3.7e-7];
+    config.number_timepoints2 = vec![3,2];
+    config.tau2_increments = vec![5.0e-8, 2.0e-7];
+    config.set_tau_axis().unwrap();
+
+    let u_exact = |t: f64| {
+      let phi = crate::physical_constants::PI*nu*t;
+      let mut u = CxMat::zeros((2,2));
+      u[[0,0]] = Complex::<f64>::new(0.0, phi).exp();
+      u[[1,1]] = Complex::<f64>::new(0.0, -phi).exp();
+      u
+    };
+
+    let (_dus, u_of_taus) = get_free_evolutions_propagators(&eigvals,
+        &eigvecs, &config).unwrap();
+    let tau_axis = config.get_tau_axis().unwrap();
+    assert_eq!(tau_axis.len(), 5);
+    assert_eq!(u_of_taus.len(), tau_axis.len());
+    for (u, &t) in u_of_taus.iter().zip(tau_axis.iter()){
+      assert!(approx_eq(u, &u_exact(t), 1e-12));
+    }
+
+    let (_du2s, u_of_tau2s) = get_2nd_free_evolutions_propagators(&eigvals,
+        &eigvecs, &config).unwrap();
+    let tau2_axis = config.get_tau2_axis().unwrap();
+    assert_eq!(tau2_axis.len(), 5);
+    assert_eq!(u_of_tau2s.len(), tau2_axis.len());
+    for (u, &t) in u_of_tau2s.iter().zip(tau2_axis.iter()){
+      assert!(approx_eq(u, &u_exact(t), 1e-12));
+    }
+
+    // Segment counts and step propagators of different lengths.
+    let dus = vec![CxMat::eye(2)];
+    let result = accumulate_propagators(&dus, &[2,3], "2");
+    assert_eq!(result.err(),
+        Some(CluEError::LengthMismatchTimepointsIncrements(
+            "2".to_string(), 2, 1)));
+  }
+  //----------------------------------------------------------------------------
+  // Standard sequences with two-segment time axes, for one spin-1/2 with
+  // H = ν Sz, ρ = Sx + Sy, D = Sx, and identity pulses: the sequence is a
+  // free evolution for T, and Tr[ρ D(T)]/Tr[ρ D(0)] = cos(φ) - sin(φ), with
+  // φ = 2πνT (see test_signal_is_trace_of_rho_times_detection_operator).
+  // T = τ (FID), 2τ (Hahn echo), 2τ + 2τ2 (refocused Hahn echo, τ outer).
+  #[test]
+  fn test_standard_sequences_multi_segment(){
+    let nu = 1.0e6;
+    let eigvals = Array1::<f64>::from_vec(vec![-0.5*nu, 0.5*nu]);
+    let one = Complex::<f64>::new(1.0,0.0);
+    let zero = Complex::<f64>::new(0.0,0.0);
+    let eigvecs = ndarray::array![[zero, one],[one, zero]];
+
+    let e = CxMat::eye(2);
+    let sx = spin_x(2);
+    let rho = &sx + &spin_y(2);
+    let pulses = vec![PulseStep::Pulse(&e),PulseStep::Pulse(&e),
+        PulseStep::Detect(&sx)];
+
+    let f = |t: f64| {
+      let phi = 2.0*crate::physical_constants::PI*nu*t;
+      phi.cos() - phi.sin()
+    };
+
+    for sequence in ["fid", "hahn", "refocused_hahn_echo"]{
+      let mut config = Config::from_toml_string(&format!(r##"
+        cluster_expansion.method = "gcce"
+        conditions.magnetic_field = 1.2
+        pulse_sequence.sequence = "{sequence}"
+        pulse_sequence.number_timepoints = [3, 4]
+        pulse_sequence.tau_increments = [0.1, 0.37]
+        pulse_sequence.number_timepoints2 = [2, 3]
+        pulse_sequence.tau2_increments = [0.05, 0.2]
+      "##)).unwrap();
+      config.set_defaults().unwrap();
+      config.set_tau_axis().unwrap();
+      let tau_axis = config.get_tau_axis().unwrap();
+      let tau2_axis = config.get_tau2_axis().unwrap();
+
+      let expected: Vec::<f64> = match sequence{
+        "fid" => tau_axis.iter().map(|&t| f(t)).collect(),
+        "hahn" => tau_axis.iter().map(|&t| f(2.0*t)).collect(),
+        _ => tau_axis.iter().flat_map(|&t| tau2_axis.iter()
+            .map(move |&t2| f(2.0*t + 2.0*t2))).collect(),
+      };
+
+      let signal = propagate_pulse_sequence(&pulses, &rho, &eigvals,
+          &eigvecs, &config).unwrap();
+      assert_eq!(signal.len(), expected.len(), "{sequence}");
+      for (v,v0) in signal.data.iter().zip(expected.iter()){
+        assert!((v - v0).norm() < 1e-12, "{sequence}: {v} != {v0}");
+      }
+    }
   }
   //----------------------------------------------------------------------------
   // The signal must be Tr[ρ U^† D U], not Tr[ρ^T U^† D U]; the two differ

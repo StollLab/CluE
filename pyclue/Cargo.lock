@@ -146,7 +146,6 @@ dependencies = [
  "mcmf",
  "ndarray",
  "ndarray-linalg",
- "ndarray-rand",
  "num-complex",
  "rand 0.8.5",
  "rand_chacha",
@@ -1022,17 +1021,6 @@ dependencies = [
  "num-traits",
  "rand 0.8.5",
  "thiserror 2.0.12",
-]
-
-[[package]]
-name = "ndarray-rand"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f093b3db6fd194718dcdeea6bd8c829417deae904e3fcc7732dabcd4416d25d8"
-dependencies = [
- "ndarray",
- "rand 0.8.5",
- "rand_distr",
 ]
 
 [[package]]

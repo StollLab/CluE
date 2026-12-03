@@ -577,64 +577,70 @@ mod tests {
     let det_h = (Array1::<f64>::zeros(1) ,CxMat::eye(1));
     let spin_ops = ClusterSpinOperators::new(det_h,&[2],2,&config).unwrap();
 
-    let nt = 21;
-    config.number_timepoints = vec![nt];
     let delta_hf = a1 - a2;
     let freq = appa_hahn_frequency(delta_hf,b);
-    config.tau_increments = vec![0.05/freq];
-    config.pulse_sequence = Some(PulseSequence::CarrPurcell(1));
+    // One segment, and two segments (the second starts at τ = 11·dt_1).
+    let time_axes = [(vec![21], vec![0.05/freq]),
+      (vec![11, 10], vec![0.05/freq, 0.13/freq])];
+    for (number_timepoints, tau_increments) in time_axes{
+      let nt = number_timepoints.iter().sum::<usize>();
+      config.number_timepoints = number_timepoints;
+      config.tau_increments = tau_increments;
+      config.pulse_sequence = Some(PulseSequence::CarrPurcell(1));
 
-    config.set_defaults().unwrap();
-    config.set_tau_axis().unwrap();
+      config.set_defaults().unwrap();
+      config.set_tau_axis().unwrap();
   
-    let hamiltonian = build_block_diag_hamiltonian(&spin_indices,&spin_ops, &tensors,
-        &config).unwrap();
+      let hamiltonian = build_block_diag_hamiltonian(&spin_indices,&spin_ops, &tensors,
+          &config).unwrap();
 
-    // The analytic pair signal (appa_hahn) is that of the unpolarized bath.
-    // Average the signal exactly over the four product eigenstates of the
-    // one-spin Hamiltonians (each sampled with p = 1/4 without a
-    // temperature), which equals the signal of ρ = 1/4.
-    let mut signal = Signal{data: vec![ZERO; nt]};
-    let eigvecs: Vec::<CxMat> = spin_indices.iter().map(|&n| {
-        let h = build_single_spin_hamiltonian(&tensors, n, false).unwrap();
-        eigh_hermitian(&h, UPLO::Lower).unwrap().1
-      }).collect();
-    for k1 in 0..2{
-      for k2 in 0..2{
-        let states = SpinStates{ states: vec![
-          CxMat::eye(2).column(0).to_owned().into_shape_with_order((2,1))
-            .unwrap(),
-          eigvecs[0].column(k1).to_owned().into_shape_with_order((2,1))
-            .unwrap(),
-          eigvecs[1].column(k2).to_owned().into_shape_with_order((2,1))
-            .unwrap(),
-        ]};
-        let density_matrix = states.density_matrix_for(&spin_indices)
-          .unwrap();
-        let s = propagate_pulse_sequence_block_diag(
-            &density_matrix, &hamiltonian, &config).unwrap();
-        for (v, w) in signal.data.iter_mut().zip(s.data.iter()){
-          *v += w*0.25;
+      // The analytic pair signal (appa_hahn) is that of the unpolarized bath.
+      // Average the signal exactly over the four product eigenstates of the
+      // one-spin Hamiltonians (each sampled with p = 1/4 without a
+      // temperature), which equals the signal of ρ = 1/4.
+      let mut signal = Signal{data: vec![ZERO; nt]};
+      let eigvecs: Vec::<CxMat> = spin_indices.iter().map(|&n| {
+          let h = build_single_spin_hamiltonian(&tensors, n, false).unwrap();
+          eigh_hermitian(&h, UPLO::Lower).unwrap().1
+        }).collect();
+      for k1 in 0..2{
+        for k2 in 0..2{
+          let states = SpinStates{ states: vec![
+            CxMat::eye(2).column(0).to_owned().into_shape_with_order((2,1))
+              .unwrap(),
+            eigvecs[0].column(k1).to_owned().into_shape_with_order((2,1))
+              .unwrap(),
+            eigvecs[1].column(k2).to_owned().into_shape_with_order((2,1))
+              .unwrap(),
+          ]};
+          let density_matrix = states.density_matrix_for(&spin_indices)
+            .unwrap();
+          let s = propagate_pulse_sequence_block_diag(
+              &density_matrix, &hamiltonian, &config).unwrap();
+          for (v, w) in signal.data.iter_mut().zip(s.data.iter()){
+            *v += w*0.25;
+          }
         }
       }
-    }
 
-    assert_eq!(signal.data.len(),nt);
+      assert_eq!(signal.data.len(),nt);
 
-    let ref_signal_opt = appa_hahn(
-        &spin_indices,&tensors,&config).unwrap();
-    let Some(ref_signal) = ref_signal_opt else{
-      panic!("Could not calculate reference signal.");
-    };
-
-    for (ii,v) in signal.data.iter().enumerate(){
-      let v0 = ref_signal.data[ii];
-      let err: f64 = if (v+v0).norm() < 1e12{
-        (v-v0).norm()
-      }else{
-        (2.0+(v-v0)/(v+v0)).norm()
+      let ref_signal_opt = appa_hahn(
+          &spin_indices,&tensors,&config).unwrap();
+      let Some(ref_signal) = ref_signal_opt else{
+        panic!("Could not calculate reference signal.");
       };
-      assert!(err < 1e-9);
+      assert_eq!(ref_signal.data.len(),nt);
+
+      for (ii,v) in signal.data.iter().enumerate(){
+        let v0 = ref_signal.data[ii];
+        let err: f64 = if (v+v0).norm() < 1e12{
+          (v-v0).norm()
+        }else{
+          (2.0+(v-v0)/(v+v0)).norm()
+        };
+        assert!(err < 1e-9);
+      }
     }
   }
   //----------------------------------------------------------------------------
