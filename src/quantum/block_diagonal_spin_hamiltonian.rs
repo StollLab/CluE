@@ -21,7 +21,16 @@ type CxMat = Array2::<Complex<f64>>;
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This function evolves the quantum system according to the specified
 /// pulse sequence and returns the time dependent expectation value of the
-/// measurement.
+/// measurement: ⟨S+⟩ = Tr[ρ(t) |α⟩⟨β|] of the detected-spin transition
+/// (β = m_S of `transition[0]`, α = m_S of `transition[1]`, see
+/// `build_block_diag_hamiltonian`), for every pulse sequence.
+/// S+ = |α⟩⟨β| detects the coherence |β⟩⟨α| ⊗ ρ_bath(t) of the density
+/// matrix. Ideal π pulses swap α and β, so this coherence starts as
+/// |β⟩⟨α| after the π/2 pulse for an even number of π pulses and as
+/// |α⟩⟨β| for an odd number. With U the product of the bath propagators
+/// (Uα, Uβ of the m_S blocks) along the ket path and V along the bra
+/// path, the bath part of the coherence at detection is U ρ V†, and the
+/// signal is Tr[ρ u] with u = V† U.
 pub fn propagate_pulse_sequence_block_diag(
     density_matrix: &CxMat, hamiltonian: &BlockDiagSpinHamiltonian, config: &Config)
   -> Result<Signal,CluEError>
@@ -77,12 +86,16 @@ pub fn propagate_pulse_sequence_block_diag(
     let u: CxMat;
     match pulse_sequence{
       PulseSequence::CarrPurcell(0) => // FID
-        // U = Uα† Uβ 
+        // No π pulse: |β⟩⟨α| ⊗ ρ evolves to |β⟩⟨α| ⊗ Uβ ρ Uα†, so
+        // U = Uα† Uβ.
         u = u_alpha_dag.dot(u_beta),
 
       PulseSequence::CarrPurcell(1) => // Hahn echo
-        // U = Uα† Uβ† Uα Uβ 
-        u = u_alpha_dag.dot(&u_beta_dag.dot(&u_alpha.dot(u_beta))),  
+        // One π pulse: |α⟩⟨β| ⊗ ρ evolves to |α⟩⟨β| ⊗ Uα ρ Uβ†, the π
+        // pulse makes it |β⟩⟨α|, and it evolves to
+        // |β⟩⟨α| ⊗ Uβ Uα ρ Uβ† Uα†, so U = Uβ† Uα† Uβ Uα
+        // (its adjoint Uα† Uβ† Uα Uβ would give ⟨S−⟩).
+        u = u_beta_dag.dot(&u_alpha_dag.dot(&u_beta.dot(u_alpha))),
       
       PulseSequence::CarrPurcell(2) => // CP-2
         // U = (Uα† Uβ† Uβ† Uα†)  (Uβ Uα Uα Uβ) 
@@ -106,8 +119,11 @@ pub fn propagate_pulse_sequence_block_diag(
               .t().map(|v| v.conj()))
             .dot( &(u_beta.dot(&aabb.dot(&u_aa.dot(u_beta)))));
         }else{
-          u = ((u_beta.dot(&aabb.dot(u_alpha))).t().map(|v| v.conj()))
-            .dot( &(u_alpha.dot(&bbaa.dot(u_beta))) );
+          // Odd number of π pulses: the coherence starts as |α⟩⟨β|, as
+          // for the Hahn echo; ket path Uβ aabb Uα, bra path Uα bbaa Uβ
+          // (the adjoint (Uβ aabb Uα)† (Uα bbaa Uβ) would give ⟨S−⟩).
+          u = ((u_alpha.dot(&bbaa.dot(u_beta))).t().map(|v| v.conj()))
+            .dot( &(u_beta.dot(&aabb.dot(u_alpha))) );
         }
       },
 

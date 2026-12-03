@@ -354,7 +354,18 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
-  primary_cell.pdb starts with a CRYST1 record of the unit cell, always 
+  CCE (cluster_expansion.method = "cce") returns <S+> of the detected-spin
+  transition for every pulse sequence (report_issues.md AP2). The Hahn
+  echo and CP-n with an odd number of pi pulses returned <S->, while the
+  FID, CP-n with an even number of pi pulses and the refocused Hahn echo
+  returned <S+>. The Hahn and odd CP-n signals are now the complex
+  conjugates of the earlier ones: the real part is unchanged, the
+  imaginary part changes sign (propagate_pulse_sequence_block_diag).
+  gCCE matches CCE with detected_spin.detection_operator = "S+".
+  assets/1omp_K26R1_0.003228966616048703_gcce.toml now uses
+  detection_operator = [[0.0,1.0],[0.0,0.0]] (S+ in the eigen frame; was
+  S-), so that its gCCE signal has the convention of CCE.
+  primary_cell.pdb starts with a CRYST1 record of the unit cell, always
   with the space group P 1: for a structure expanded to P 1 the file is
   the P 1 unit cell, and reading it again does not expand it a second 
   time; for a structure that was not expanded, it holds the atoms of the

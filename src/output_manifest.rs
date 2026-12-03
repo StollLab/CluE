@@ -2678,9 +2678,10 @@ re_signal_1,im_signal_1,re_signal_2,im_signal_2\n"),
 [\"detect\"]]\n  number_timepoints2 = [3]\n  tau2_increments = [8e-2]"),
           // The block-diagonal propagation of method "cce" supports only
           // the standard sequences.
-          // gCCE settings of assets/1omp_K26R1_0.003228966616048703_gcce.toml.
+          // gCCE settings of assets/1omp_K26R1_0.003228966616048703_gcce.toml
+          // (detection operator S+, the CCE convention).
           ("method = \"cce\"", "method = \"gcce\""),
-          ("g_matrix.values", "detection_operator = [[0.0,0.0],[1.0,0.0]]\n  \
+          ("g_matrix.values", "detection_operator = [[0.0,1.0],[0.0,0.0]]\n  \
 g_matrix.values")]);
     let n1 = config.get_tau_axis().unwrap().len();
     assert_eq!(config.get_total_number_timesteps(), n1*3);

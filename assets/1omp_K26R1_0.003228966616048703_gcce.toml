@@ -31,9 +31,12 @@
   g_matrix.values = [2.00841, 2.00604, 2.00223]
   g_matrix.axes.x = {from = "r1_n", to ="r1_o"}
   g_matrix.axes.y = {from = "r1_c2", to ="r1_c5"}
+  # S+ in the eigen frame (index 0 = upper level, m_S = +1/2 for the
+  # electron): the convention of CCE, which returns <S+> for every pulse
+  # sequence (report_issues.md AP1, AP2).
   detection_operator = [
+    [0.0,1.0],
     [0.0,0.0],
-    [1.0,0.0],
   ]
   
 [orientations]
