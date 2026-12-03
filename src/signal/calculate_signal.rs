@@ -808,7 +808,138 @@ fn get_orientation_save_dir(
   Ok((save_dir,save_path_opt))
 }
 //------------------------------------------------------------------------------
-  
 
 
+#[cfg(test)]
+mod tests{
+  use super::*;
+  use crate::io::FromTOMLString;
+  use crate::output_manifest::{instance_dir_name,structure_output_dirs};
 
+  const ASSET: &str = "assets/1omp_K26R1_0.003228966616048703.toml";
+  //----------------------------------------------------------------------------
+  // This function runs the 1omp test input with a radius of 8 Å, 11 time
+  // points, single-spin clusters up to pairs, and sans-spin signals, with the
+  // replacements `changes`, and returns the output directory, the
+  // orientation directory and the instance directory of the run (one
+  // structure, one instance, one orientation).
+  fn run_small(name: &str, changes: &[(&str,&str)])
+    -> (String,String,String)
+  {
+    let dir = std::env::temp_dir().join(format!(
+          "clue_oxide_test_sans_spin_{}_{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir = dir.to_str().unwrap().to_string();
+
+    let mut toml = std::fs::read_to_string(ASSET).unwrap()
+      .replace("radius = 300","radius = 8")
+      .replace("number_timepoints = [301]","number_timepoints = [11]")
+      .replace("partitioning = \"exchange_groups\"",
+          "partitioning = \"singles\"")
+      .replace("[output]", &format!(
+            "[output]\n  directory = '{}'\n  sans_spin_signals = true", dir));
+    for (old, new) in changes.iter(){
+      assert!(toml.contains(old), "{}", old);
+      toml = toml.replace(old, new);
+    }
+    let config = Config::from_toml_string(&toml).unwrap();
+    assert_eq!(config.max_cluster_size, Some(2));
+    assert_eq!(config.mean_fields, Some(false));
+    crate::run(config).unwrap();
+
+    let structures = structure_output_dirs(&dir).unwrap();
+    assert_eq!(structures.len(), 1);
+    let instance_dir = format!("{}/{}", structures[0].2, instance_dir_name(1));
+    let ori_dirs = std::fs::read_dir(&instance_dir).unwrap()
+      .map(|e| e.unwrap().path())
+      .filter(|p| p.is_dir() && p.file_name().unwrap().to_str().unwrap()
+          .starts_with(SAVE_DIR_ORIENTATION_PREFIX))
+      .map(|p| p.to_str().unwrap().to_string())
+      .collect::<Vec::<String>>();
+    assert_eq!(ori_dirs.len(), 1);
+    (dir, ori_dirs[0].clone(), instance_dir)
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the names (the "re_" headers without the prefix)
+  // and the signals of a signal csv file.
+  fn read_named_signals(filename: &str) -> Vec::<(String,Signal)>{
+    let header = std::fs::read_to_string(filename).unwrap()
+      .lines().next().unwrap().to_string();
+    let names = header.split(',')
+      .filter_map(|h| h.strip_prefix("re_").map(|n| n.to_string()));
+    let (_, signals) = load_csv_to_vec_signals(filename).unwrap();
+    let named = names.zip(signals).collect::<Vec::<(String,Signal)>>();
+    assert!(!named.is_empty());
+    named
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the (index, particle, active) columns of bath.csv.
+  fn read_bath(instance_dir: &str) -> Vec::<(String,String,String)>{
+    std::fs::read_to_string(format!("{}/{}.csv",instance_dir,SAVE_FILE_BATH))
+      .unwrap().lines().skip(1).map(|line| {
+        let cols = line.split(',').collect::<Vec::<&str>>();
+        (cols[0].to_string(), cols[1].to_string(), cols[5].to_string())
+      }).collect()
+  }
+  //----------------------------------------------------------------------------
+  // In CCE without mean fields, the auxiliary signal of a cluster depends
+  // only on the spins of the cluster, and the clusters of the bath without
+  // spin i are the clusters that do not contain i. The column sans_<i> of
+  // sans_spin_signals.csv (the full signal divided by the auxiliary signals
+  // of the clusters that contain i) must therefore equal the signal of a
+  // second run in which spin i is not active. The second run does not use
+  // the sans-spin code. The removed spin is the nitroxide 14N (group
+  // "r1_n"); the column is found through the `index` column of bath.csv,
+  // which also checks the column labels.
+  #[test]
+  fn test_sans_spin_signal_equals_run_without_the_spin(){
+    let (out_full, ori_full, inst_full) = run_small("full", &[]);
+    let (out_drop, ori_drop, inst_drop) = run_small("drop", &[(
+        "require.names = \"N1\"\n",
+        "require.names = \"N1\"\n  14N.active = false\n")]);
+
+    // The baths differ only in the activity of the 14N.
+    let bath_full = read_bath(&inst_full);
+    let bath_drop = read_bath(&inst_drop);
+    assert_eq!(bath_full.len(), bath_drop.len());
+    let differences = bath_full.iter().zip(bath_drop.iter())
+      .filter(|(a,b)| a != b).collect::<Vec::<_>>();
+    assert_eq!(differences.len(), 1);
+    let (full_row, drop_row) = differences[0];
+    assert_eq!((full_row.1.as_str(), full_row.2.as_str()), ("14N", "true"));
+    assert_eq!((drop_row.1.as_str(), drop_row.2.as_str()), ("14N", "false"));
+
+    // One column per active spin, labelled with its bath.csv index.
+    let sans_signals = read_named_signals(
+        &format!("{}/{}.csv", ori_full, SAVE_FILE_SANS_SPIN_SIGNALS));
+    let active_labels = bath_full.iter().filter(|row| row.2 == "true")
+      .map(|row| format!("sans_{}", row.0)).collect::<Vec::<String>>();
+    let labels = sans_signals.iter().map(|(name,_)| name.clone())
+      .collect::<Vec::<String>>();
+    assert_eq!(labels, active_labels);
+
+    let label = format!("sans_{}", full_row.0);
+    let sans = &sans_signals.iter().find(|(name,_)| *name == label).unwrap().1;
+
+    let full = &read_named_signals(&format!("{}/{}", ori_full, SIGNAL_FILE))[2];
+    let drop = &read_named_signals(&format!("{}/{}", ori_drop, SIGNAL_FILE))[2];
+    assert_eq!(full.0, "signal_2");
+    assert_eq!(drop.0, "signal_2");
+
+    assert_eq!(sans.len(), drop.1.len());
+    for (v, v0) in sans.data.iter().zip(drop.1.data.iter()){
+      assert!((v - v0).norm() < 1e-12, "{} != {}", v, v0);
+    }
+
+    // Removing the 14N changes the signal (by about 0.08 here), so the
+    // comparison above can tell the spin's sans-spin signal from the full
+    // signal.
+    let change = full.1.data.iter().zip(drop.1.data.iter())
+      .map(|(v, v0)| (v - v0).norm()).fold(0.0, f64::max);
+    assert!(change > 1e-2, "{}", change);
+
+    for dir in [out_full, out_drop]{
+      let _ = std::fs::remove_dir_all(dir);
+    }
+  }
+}
