@@ -8,6 +8,7 @@ use crate::isotopes::Isotope;
 use crate::structure::{Structure, particle::Particle, reciprocal_vectors};
 use crate::structure::raw_structure::{DEFAULT_SITE_TOLERANCE, RawBond,
   RawStructure};
+use crate::structure::space_group::{SpaceGroupMatch, operators_from_symbol};
 use crate::structure::symmetry::{SymmetryCode, SymmetryOperation};
 use crate::space_3d::Vector3D;
 
@@ -26,10 +27,11 @@ const PDB_MAX_RESIDUE_SEQUENCE_NUMBER: usize = 9_999;
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This function reads a PDB file and tries to build a `Structure`.
 /// If it cannot it will err.
-/// If the file lists symmetry operators (REMARK 290 SMTRY), the structure
-/// is expanded to space group P 1 (see `read_pdb()`) with the default site
-/// tolerance `DEFAULT_SITE_TOLERANCE`; runs read files with
-/// `read_structure_file()`, which uses `structure.clash_distance_pbc`.
+/// If the file lists symmetry operators (REMARK 290 SMTRY), or has a unit
+/// cell and a CRYST1 space group other than P 1, the structure is expanded
+/// to space group P 1 (see `read_pdb()`) with the default site tolerance
+/// `DEFAULT_SITE_TOLERANCE`; runs read files with `read_structure_file()`,
+/// which uses `structure.clash_distance_pbc`.
 pub fn parse_pdb(filename: &str,target_model: usize) 
   -> Result< Structure, CluEError>
 {
@@ -38,19 +40,21 @@ pub fn parse_pdb(filename: &str,target_model: usize)
 //------------------------------------------------------------------------------
 /// This function reads model `target_model` (0 for the first) of the PDB 
 /// file `filename` into a `RawStructure`: the atoms (ATOM and HETATM), the
-/// bonds (CONECT), the unit cell and space group (CRYST1), and the symmetry 
-/// operators (REMARK 290 SMTRY, see `parse_symmetry_operators()`).
+/// bonds (CONECT), the unit cell and space group (CRYST1), and the symmetry
+/// operators: those of the REMARK 290 SMTRY records (see
+/// `parse_symmetry_operators()`), or, without SMTRY records, those of the
+/// CRYST1 space group (see `choose_operators()`).
 /// `RawStructure::into_structure()` builds the `Structure`; it expands the
 /// structure to space group P 1 if an operator is not the identity, and
-/// otherwise builds the `Structure` from the atoms, bonds, and cell as 
+/// otherwise builds the `Structure` from the atoms, bonds, and cell as
 /// they are.
 /// If it cannot it will err.
-pub fn read_pdb(filename: &str,target_model: usize) 
+pub fn read_pdb(filename: &str,target_model: usize)
   -> Result<RawStructure, CluEError>
 {
 
    let (n_atoms, _n_models) = count_pdb_atoms(filename)?;
-   
+
    let particle_map = parse_atoms(filename, n_atoms, target_model)?;
    let ParticleMap{ particles: bath_particles, map : serial_to_index,
      hydrogen_symbol_counts} = particle_map;
@@ -61,7 +65,14 @@ pub fn read_pdb(filename: &str,target_model: usize)
 
    let (cell_offsets, space_group) = parse_cell(filename)?;
 
-   let operators = parse_symmetry_operators(filename, &cell_offsets)?;
+   let smtry_operators = parse_symmetry_operators(filename, &cell_offsets)?;
+   // Without SMTRY records, any operators come from the CRYST1 symbol.
+   let has_smtry = !smtry_operators.is_empty();
+   let (operators, message) = choose_operators(filename, smtry_operators,
+       space_group.as_deref(), &cell_offsets)?;
+   if let Some(message) = message{
+     clue_println!("{}", message);
+   }
    let identity = SymmetryCode{
      operator: operators.iter().position(|op| op.is_identity()).unwrap_or(0),
      translation: [0;3],
@@ -74,8 +85,84 @@ pub fn read_pdb(filename: &str,target_model: usize)
      bonds: raw_bonds_from_adjacency(&connections, identity),
      cell_edges: cell_offsets,
      space_group,
+     operators_from_symbol: !has_smtry && !operators.is_empty(),
      operators,
    })
+}
+//------------------------------------------------------------------------------
+// This function returns the symmetry operators to expand the PDB file
+// `filename` with, and a message about where they came from, given the
+// operators of its REMARK 290 SMTRY records `smtry_operators`, its CRYST1
+// space group `space_group`, and its unit cell `cell_edges` (empty for the
+// 1 angstrom placeholder cell):
+// - SMTRY records are used if there are any. If the CRYST1 space group is
+//   not P 1, its operators are compared with them, and a message says if
+//   they differ or cannot be compared; the SMTRY operators are still used.
+// - Without SMTRY records and with a space group other than P 1, the
+//   operators of the space group (`space_group::operators_from_symbol()`)
+//   are used if there is a unit cell; a symbol that is unknown, does not
+//   fix the origin, or does not fit the cell is an error. Without a unit
+//   cell, no operators are used and a message says so; the space group is
+//   kept, so that replicating the cell is still an error
+//   (`SpaceGroupNotP1`).
+// - Otherwise there are no operators.
+fn choose_operators(filename: &str, smtry_operators: Vec::<SymmetryOperation>,
+    space_group: Option<&str>, cell_edges: &[Vector3D])
+  -> Result<(Vec::<SymmetryOperation>,Option<String>),CluEError>
+{
+  let symbol = space_group.map(|s| s.trim()).filter(|s| !s.is_empty()
+      && s.split_whitespace().collect::<String>().to_uppercase() != "P1");
+  let Some(symbol) = symbol else{
+    return Ok((smtry_operators, None));
+  };
+
+  if !smtry_operators.is_empty(){
+    let message = match operators_from_symbol(symbol, cell_edges, filename){
+      Ok(found) if same_operators(&smtry_operators, &found.operators) => None,
+      Ok(found) => Some(format!("The REMARK 290 SMTRY operators of \"{}\" \
+differ from those of its CRYST1 space group \"{}\" ({}); the SMTRY operators \
+are used. The operators of one space group also differ if the origin of the \
+cell is placed differently.", filename, symbol, describe_match(&found))),
+      Err(err) => Some(format!("The REMARK 290 SMTRY operators of \"{}\" \
+are used; they could not be compared with its CRYST1 space group \"{}\": {}.",
+            filename, symbol, err)),
+    };
+    return Ok((smtry_operators, message));
+  }
+
+  if cell_edges.is_empty(){
+    return Ok((smtry_operators, Some(format!("\"{}\" has the CRYST1 space \
+group \"{}\" but no unit cell, so the structure was not expanded with the \
+operators of the space group.", filename, symbol))));
+  }
+
+  let found = operators_from_symbol(symbol, cell_edges, filename)?;
+  let message = format!("\"{}\" has no REMARK 290 SMTRY records; its CRYST1 \
+space group \"{}\" ({}) gave {} symmetry operators.", filename, symbol,
+      describe_match(&found), found.operators.len());
+  Ok((found.operators, Some(message)))
+}
+//------------------------------------------------------------------------------
+// This function returns `true` if the operators `a` and `b` are the same
+// sets, up to lattice translations.
+fn same_operators(a: &[SymmetryOperation], b: &[SymmetryOperation]) -> bool{
+  a.len() == b.len()
+    && a.iter().all(|op| b.iter().any(|other| op.equals_up_to_lattice(other)))
+    && b.iter().all(|op| a.iter().any(|other| op.equals_up_to_lattice(other)))
+}
+//------------------------------------------------------------------------------
+// This function describes the space group setting `found` for messages,
+// such as "No. 19, P 21 21 21, Hall symbol \"P 2ac 2ab\"".
+fn describe_match(found: &SpaceGroupMatch) -> String{
+  let mut parts = Vec::<String>::new();
+  if let Some(number) = found.number{
+    parts.push(format!("No. {}", number));
+  }
+  if let Some(hermann_mauguin) = &found.hermann_mauguin{
+    parts.push(hermann_mauguin.clone());
+  }
+  parts.push(format!("Hall symbol \"{}\"", found.hall));
+  parts.join(", ")
 }
 //------------------------------------------------------------------------------
 // This function returns the bonds of `connections` as `RawBond`s between
@@ -782,6 +869,7 @@ fn parse_atom_line(line: &str, context: &AtomNameContext)
       residue_sequence_number,
       chain_id,
       alt_loc,
+      symmetry_image: None,
       //state: Vec::<Complex64>::new(),
       })
 }
@@ -2105,6 +2193,168 @@ mod tests {
     }
     assert_eq!(structure.cell_offsets, expected.cell_offsets);
     assert_eq!(structure.space_group, expected.space_group);
+    assert!(!structure.symmetry_expanded && !expected.symmetry_expanded);
+  }
+  //----------------------------------------------------------------------------
+  // This function checks that `structure` and `expected` have the same
+  // particles (coordinates within 1e-9 angstroms), bonds, cell, and space
+  // group.
+  fn assert_same_structure(structure: &Structure, expected: &Structure){
+    assert_eq!(structure.bath_particles.len(), expected.bath_particles.len());
+    for (p, q) in structure.bath_particles.iter()
+      .zip(expected.bath_particles.iter())
+    {
+      assert!((&p.coordinates - &q.coordinates).norm() < 1e-9*ANGSTROM,
+          "{:?} {:?}", p.coordinates, q.coordinates);
+      assert_eq!((&p.name, p.serial, p.element, &p.residue, &p.chain_id),
+          (&q.name, q.serial, q.element, &q.residue, &q.chain_id));
+    }
+    for idx in 0..expected.bath_particles.len(){
+      assert_eq!(structure.connections.get_neighbors(idx),
+          expected.connections.get_neighbors(idx));
+    }
+    assert_eq!(structure.cell_offsets, expected.cell_offsets);
+    assert_eq!(structure.space_group, expected.space_group);
+    assert_eq!(structure.symmetry_expanded, expected.symmetry_expanded);
+  }
+  //----------------------------------------------------------------------------
+  // Test 5 of plan_pdb_symmetry.md: without REMARK 290 SMTRY records, the
+  // CRYST1 space group gives the structure that its SMTRY records give.
+  #[test]
+  fn test_pdb_cryst1_space_group_expansion(){
+    let atoms = [carbon_line(1, " C1 ", [2.0, 3.0, 4.0]),
+      carbon_line(2, " C2 ", [3.5, 3.0, 4.0]),
+      "CONECT    1    2".to_string(),
+      "CONECT    2    1".to_string()];
+    let cryst1 = |symbol: &str| cryst1_line([10.0,12.0,14.0],
+        [90.0,95.0,90.0], symbol);
+
+    let mut with_smtry = vec![cryst1("P 1 21 1")];
+    with_smtry.extend(smtry_lines(1, IDENTITY, [0.0;3]));
+    with_smtry.extend(smtry_lines(2, TWOFOLD_Y, [0.0, 6.0, 0.0]));
+    with_smtry.extend(atoms.iter().cloned());
+    let expected = parse_pdb_lines(&with_smtry, "cryst1_smtry", 0).unwrap();
+    assert_eq!(expected.bath_particles.len(), 4);
+    assert!(expected.symmetry_expanded);
+
+    for symbol in ["P 1 21 1", "P 21", "P21"]{
+      let mut lines = vec![cryst1(symbol)];
+      lines.extend(atoms.iter().cloned());
+      let structure = parse_pdb_lines(&lines, "cryst1_symbol", 0).unwrap();
+      assert_same_structure(&structure, &expected);
+    }
+
+    // A file that already holds the whole unit cell, with the CRYST1 space
+    // group kept (audit 2, A2-2): expanding it again is an error.
+    let mut whole_cell = vec![cryst1("P 1 21 1")];
+    whole_cell.extend(expected.bath_particles.iter().enumerate()
+        .map(|(idx, p)| carbon_line(idx + 1, &format!(" C{} ", idx + 1),
+            [p.coordinates.x(), p.coordinates.y(), p.coordinates.z()]
+            .map(|x| x/ANGSTROM))));
+    assert!(matches!(parse_pdb_lines(&whole_cell, "cryst1_whole_cell", 0),
+        Err(CluEError::SymmetryImagesOverlap(_, 4, 4, _))));
+  }
+  //----------------------------------------------------------------------------
+  // Test 6 of plan_pdb_symmetry.md: SMTRY records win over a CRYST1 space
+  // group that differs from them; a space group without a unit cell is
+  // kept but not used; a space group that cannot be used is an error.
+  #[test]
+  fn test_pdb_smtry_and_cryst1_space_group(){
+    let atom = carbon_line(1, " C1 ", [2.0, 3.0, 4.0]);
+    // The SMTRY records of P 1 2 1 with CRYST1 "P 1 2 1" and "P 1 21 1".
+    let lines = |symbol: &str|{
+      let mut lines = vec![cryst1_line([10.0,12.0,14.0], [90.0,95.0,90.0],
+          symbol)];
+      lines.extend(smtry_lines(1, IDENTITY, [0.0;3]));
+      lines.extend(smtry_lines(2, TWOFOLD_Y, [0.0;3]));
+      lines.push(atom.clone());
+      lines
+    };
+    let expected = parse_pdb_lines(&lines("P 1 2 1"), "smtry_p2", 0).unwrap();
+    let structure = parse_pdb_lines(&lines("P 1 21 1"), "smtry_p2_cryst1_p21",
+        0).unwrap();
+    assert_same_structure(&structure, &expected);
+
+    // Placeholder cell: the space group is kept, nothing is expanded.
+    let lines = vec![cryst1_line([1.0,1.0,1.0], [90.0,90.0,90.0],
+        "P 21 21 21"), atom.clone()];
+    let structure = parse_pdb_lines(&lines, "placeholder_p212121", 0).unwrap();
+    assert_eq!(structure.bath_particles.len(), 1);
+    assert_eq!(structure.space_group, Some("P 21 21 21".to_string()));
+    assert!(!structure.symmetry_expanded);
+    assert!(structure.cell_offsets.is_empty());
+
+    // Space groups that cannot be used.
+    let error = |edges: [f64;3], symbol: &str|{
+      let lines = vec![cryst1_line(edges, [90.0,90.0,90.0], symbol),
+        atom.clone()];
+      parse_pdb_lines(&lines, "cryst1_error", 0).unwrap_err()
+    };
+    assert!(matches!(error([10.0,10.0,10.0], "F d -3 m"),
+        CluEError::AmbiguousSpaceGroupSymbol(_, ref symbol, _)
+        if symbol == "F d -3 m"));
+    assert!(matches!(error([10.0,11.0,12.0], "P 4"),
+        CluEError::SpaceGroupIncompatibleCell(_, ref symbol, _)
+        if symbol == "P 4"));
+    assert!(matches!(error([10.0,11.0,12.0], "P 7"),
+        CluEError::UnknownSpaceGroupSymbol(_, ref symbol) if symbol == "P 7"));
+  }
+  //----------------------------------------------------------------------------
+  // The operators and messages of `choose_operators()` (table 4.1 of
+  // plan_pdb_symmetry.md).
+  #[test]
+  fn test_choose_operators(){
+    use crate::structure::cell::cell_edges_from_parameters;
+    let edges = cell_edges_from_parameters(10.0, 12.0, 14.0, 90.0, 95.0,
+        90.0);
+    let ops = |texts: &[&str]| texts.iter()
+      .map(|t| SymmetryOperation::parse(t).unwrap())
+      .collect::<Vec::<SymmetryOperation>>();
+    let p21 = ops(&["x,y,z", "-x,y+1/2,-z"]);
+    let p2 = ops(&["x,y,z", "-x,y,-z"]);
+
+    // No space group, or P 1: the SMTRY operators, if any, and no message.
+    for symbol in [None, Some(""), Some("P 1"), Some(" p1 ")]{
+      assert_eq!(choose_operators("a.pdb", p2.clone(), symbol, &edges)
+          .unwrap(), (p2.clone(), None));
+      assert_eq!(choose_operators("a.pdb", vec![], symbol, &edges)
+          .unwrap(), (vec![], None));
+    }
+    // SMTRY records that agree with the space group, up to the order and
+    // lattice translations.
+    let p21_shuffled = ops(&["-x+2,y-1/2,-z", "x,y,z"]);
+    assert_eq!(choose_operators("a.pdb", p21_shuffled.clone(),
+          Some("P 1 21 1"), &edges).unwrap(), (p21_shuffled, None));
+    // SMTRY records that differ: they are used, with a message.
+    assert_eq!(choose_operators("a.pdb", p2.clone(), Some("P 1 21 1"),
+          &edges).unwrap(), (p2.clone(), Some("The REMARK 290 SMTRY operators \
+of \"a.pdb\" differ from those of its CRYST1 space group \"P 1 21 1\" (No. 4, \
+P 1 21 1, Hall symbol \"P 2yb\"); the SMTRY operators are used. The \
+operators of one space group also differ if the origin of the cell is placed \
+differently.".to_string())));
+    // A space group that cannot be compared does not stop the reading.
+    let (operators, message) = choose_operators("a.pdb", p2.clone(),
+        Some("P 7"), &edges).unwrap();
+    assert_eq!(operators, p2);
+    assert!(message.unwrap().starts_with("The REMARK 290 SMTRY operators \
+of \"a.pdb\" are used; they could not be compared with its CRYST1 space \
+group \"P 7\": the space group \"P 7\""));
+
+    // Without SMTRY records: the operators of the space group.
+    let (operators, message) = choose_operators("a.pdb", vec![],
+        Some("P 21"), &edges).unwrap();
+    assert!(same_operators(&operators, &p21));
+    assert!(operators[0].is_identity());
+    assert_eq!(message, Some("\"a.pdb\" has no REMARK 290 SMTRY records; \
+its CRYST1 space group \"P 21\" (No. 4, P 1 21 1, Hall symbol \"P 2yb\") \
+gave 2 symmetry operators.".to_string()));
+    // Without a unit cell, nothing is used.
+    assert_eq!(choose_operators("a.pdb", vec![], Some("P 21"), &[]).unwrap(),
+        (vec![], Some("\"a.pdb\" has the CRYST1 space group \"P 21\" but no \
+unit cell, so the structure was not expanded with the operators of the space \
+group.".to_string())));
+    assert!(matches!(choose_operators("a.pdb", vec![], Some("P 4"), &edges),
+        Err(CluEError::SpaceGroupIncompatibleCell(..))));
   }
   //----------------------------------------------------------------------------
   #[test]

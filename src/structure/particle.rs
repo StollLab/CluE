@@ -15,6 +15,12 @@ use crate::isotopes::Isotope;
 /// `_atom_site.label_alt_id`, or a positive core CIF
 /// `_atom_site_disorder_group`); atoms of different alternate locations
 /// get no inferred bonds (`Structure::infer_bonds()`).
+/// `symmetry_image` is `None` for a particle of a structure that was not
+/// expanded to space group P 1, and otherwise the symmetry image the
+/// particle is: `Some(0)` for an atom of the file (the identity image,
+/// which includes atoms on special positions), and `Some(k)` for its image
+/// under the k-th other operator (`RawStructure::into_structure()`).
+/// Periodic copies keep it.
 #[derive(Debug,Clone)]
 pub struct Particle{
   pub element: Element,
@@ -28,6 +34,7 @@ pub struct Particle{
   pub residue_sequence_number: Option<u32>,
   pub chain_id: Option<String>,
   pub alt_loc: Option<String>,
+  pub symmetry_image: Option<u32>,
 
   //pub state: Vec::<Complex64>,
 
@@ -51,6 +58,7 @@ impl Particle{
       residue_sequence_number: None,
       chain_id: None,
       alt_loc: None,
+      symmetry_image: None,
       //state: Vec::<Complex64>::new(),
     }
   }

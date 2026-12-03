@@ -773,8 +773,10 @@ impl Structure{
 /// any case) or if its first line that is not blank or a comment starts 
 /// with "data_", and a PDB file (`pdb::read_pdb()`) otherwise.
 /// If the file lists symmetry operators that are not the identity (CIF
-/// symmetry operators, PDB REMARK 290 SMTRY records), the structure is
-/// expanded to space group P 1 (`RawStructure::into_structure()`).
+/// symmetry operators, PDB REMARK 290 SMTRY records), or, for a PDB file
+/// with a unit cell and no SMTRY records, if its CRYST1 space group is not
+/// P 1, the structure is expanded to space group P 1
+/// (`RawStructure::into_structure()`).
 /// Symmetry images of one atom closer than `site_tolerance` (meters) are one
 /// site (`raw_structure::site_tolerance()`).
 /// Compressed files (".gz") are not read.

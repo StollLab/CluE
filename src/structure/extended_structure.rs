@@ -811,7 +811,10 @@ Periodic boudary conditions will not be applied.");
     // Only lattice translations are applied, so other symmetry operations
     // of the space group would be missing.
     if let Some(space_group) = &self.space_group{
-      if space_group.split_whitespace().collect::<String>() != "P1"{
+      // Case-insensitive, as `pdb::choose_operators()`.
+      if space_group.split_whitespace().collect::<String>().to_uppercase()
+        != "P1"
+      {
         return Err(CluEError::SpaceGroupNotP1(space_group.to_string()));
       }
     }
@@ -1986,6 +1989,7 @@ mod tests{
       ("false", Some("P 21 21 21"), Ok(())),
       ("true", Some("P 1"), Ok(())),
       ("true", Some("P1"), Ok(())),
+      ("true", Some("p 1"), Ok(())),
       ("true", None, Ok(())),
     ]{
       let config = Config::from_toml_string(&format!(r##"
@@ -2531,6 +2535,36 @@ mod tests{
       let offset = offset_to(&r_n, distance);
       assert_eq!(structure.copy_can_be_active(idx_n,&offset,radius,delta),
           expected);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // Test 10 of plan_pdb_symmetry.md: periodic copies keep the
+  // `symmetry_image` of their particle in the primary cell.
+  #[test]
+  fn test_copies_keep_symmetry_image(){
+    let config = Config::from_toml_string(r##"
+        structure.file = "assets/TEMPO.pdb"
+        structure.radius = 20
+        detected_spin.position = [28,29]
+        structure.replicate_unit_cell = true
+        "##).unwrap();
+    let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
+    structure.cell_offsets = [Vector3D::from([12.0, 0.0, 0.0]),
+      Vector3D::from([0.0, 13.0, 0.0]), Vector3D::from([0.0, 0.0, 14.0])]
+      .iter().map(|r| r.scale(ANGSTROM)).collect::<Vec::<Vector3D>>();
+    let mut rng = ChaCha20Rng::seed_from_u64(0);
+    structure.build_primary_structure(&mut rng,&config).unwrap();
+    let n0 = structure.bath_particles.len();
+    for (idx, particle) in structure.bath_particles.iter_mut().enumerate(){
+      particle.symmetry_image = Some((idx % 3) as u32);
+    }
+    structure.build_extended_structure(&mut rng,&config).unwrap();
+
+    assert!(structure.bath_particles.len() > n0);
+    for idx in 0..structure.bath_particles.len(){
+      let idx0 = structure.primary_cell_indices[idx];
+      assert_eq!(structure.bath_particles[idx].symmetry_image,
+          Some((idx0 % 3) as u32));
     }
   }
   //----------------------------------------------------------------------------

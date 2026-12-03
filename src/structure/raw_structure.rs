@@ -19,7 +19,18 @@ pub const DEFAULT_SITE_TOLERANCE: f64 = 0.01*ANGSTROM;
 
 // Images of one atom that are kept as separate atoms but are closer than
 // this are reported as possible disorder about a symmetry element.
+// Images of distinct atoms under different operators that are closer than
+// this overlap (`overlapping_atoms()`); bonded atoms are at least about
+// 0.7 angstroms apart.
 const NEAR_IMAGE_DISTANCE: f64 = 0.5*ANGSTROM;
+// If the operators come from a space group symbol
+// (`RawStructure::operators_from_symbol`) and at least this fraction of the
+// atoms of the file have images that overlap images of other atoms, the
+// expansion is an error: the file likely holds more than the asymmetric
+// unit (for example the whole unit cell) or uses another origin choice.
+// Otherwise overlapping atoms are reported; they are often partly occupied
+// disorder across a symmetry element.
+const OVERLAP_ERROR_FRACTION: f64 = 0.1;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This function returns the distance within which two symmetry images of
@@ -79,6 +90,11 @@ pub struct RawBond{
 /// `operators` are the symmetry operators of the file, in file order, so
 /// that the operator of a `SymmetryCode` with `operator = n` is
 /// `operators[n]`; it is empty if the file lists none.
+/// `operators_from_symbol` is `true` if `operators` were generated from the
+/// space group symbol (PDB CRYST1) rather than listed in the file; then
+/// overlapping images of different atoms are an error
+/// (`OVERLAP_ERROR_FRACTION`), since the file may hold more than the
+/// asymmetric unit or use another origin choice.
 #[derive(Debug,Clone)]
 pub struct RawStructure{
   pub filename: String,
@@ -88,6 +104,7 @@ pub struct RawStructure{
   pub cell_edges: Vec::<Vector3D>,
   pub space_group: Option<String>,
   pub operators: Vec::<SymmetryOperation>,
+  pub operators_from_symbol: bool,
 }
 //------------------------------------------------------------------------------
 impl RawStructure{
@@ -116,6 +133,9 @@ impl RawStructure{
   /// The images of the identity keep the order and serials of `particles`;
   /// the other images follow, by operator and then by particle, with serials
   /// after the largest serial.
+  /// `Particle::symmetry_image` is `Some(0)` for the images of the identity
+  /// and `Some(k)` for the images of the k-th other operator, in file
+  /// order; it stays `None` without expansion.
   /// The number of images of each particle is checked against
   /// `site_symmetry`.
   /// Each bond is added for every operator between the images of its atoms;
@@ -261,6 +281,9 @@ impl RawStructure{
     let mut images = vec![Vec::<(usize,[f64;3])>::new(); n0];
     let mut particles = Vec::<Particle>::with_capacity(n0*n_ops);
     let mut has_near_images = vec![false; n0];
+    // The atom, operator, and fractional coordinates of each particle.
+    let mut image_records = Vec::<(usize,usize,[f64;3])>::with_capacity(
+        n0*n_ops);
 
     let mut next_serial = self.particles.iter().filter_map(|p| p.serial).max()
       .map(|s| s as u64 + 1);
@@ -271,7 +294,7 @@ impl RawStructure{
 
     let mut op_order = vec![identity];
     op_order.extend((0..n_ops).filter(|&k| k != identity));
-    for &k in op_order.iter(){
+    for (image, &k) in op_order.iter().enumerate(){
       for (i, f_i) in fractional.iter().enumerate(){
         // The atoms of the file keep their coordinates, so that positions
         // given in the frame of the file still refer to them; the other
@@ -298,6 +321,7 @@ impl RawStructure{
 
         let mut particle = self.particles[i].clone();
         particle.coordinates = cartesian(&f);
+        particle.symmetry_image = Some(image as u32);
         if k != identity{
           particle.serial = match next_serial{
             Some(s) if s <= u32::MAX as u64 => {
@@ -312,6 +336,7 @@ impl RawStructure{
         }
         image_of[i][k] = particles.len();
         images[i].push((particles.len(), f));
+        image_records.push((i, k, f));
         particles.push(particle);
       }
     }
@@ -319,6 +344,20 @@ impl RawStructure{
     let image_counts = images.iter().map(|v| v.len())
       .collect::<Vec::<usize>>();
     self.check_site_symmetry(&image_counts, n_ops, true)?;
+
+    // Images of distinct atoms on top of each other.
+    let overlapping = overlapping_atoms(&image_records, n0, &self.cell_edges,
+        &reciprocal, NEAR_IMAGE_DISTANCE);
+    let n_overlapping = overlapping.iter().filter(|&&o| o).count();
+    if self.operators_from_symbol && n_overlapping > 0
+      && n_overlapping as f64 >= OVERLAP_ERROR_FRACTION*n0 as f64
+    {
+      return Err(CluEError::SymmetryImagesOverlap(self.filename.clone(),
+            n_overlapping, n0, NEAR_IMAGE_DISTANCE/ANGSTROM));
+    }
+    report.overlapping_labels = (0..n0).filter(|&i| overlapping[i])
+      .map(|i| particle_label(&self.particles[i], i))
+      .collect::<Vec::<String>>();
 
     // Bonds: operator k takes the image of atom i under operator s to its
     // image under the operator k∘s, up to a lattice translation.
@@ -460,6 +499,75 @@ fn wrap(f: [f64;3]) -> [f64;3]{
   })
 }
 //------------------------------------------------------------------------------
+// This function returns, for each of the `n_atoms` atoms of a file, `true`
+// if one of its images is closer than `cutoff` (meters) to an image of a
+// different atom under a different operator.
+// `images` lists the atom, the operator, and the fractional coordinates of
+// each image; `cell_edges` are the cell edges and `reciprocal` their
+// reciprocal vectors. Distances are minimum-image distances, so images
+// across the cell boundary are compared too.
+// Images of two atoms under the same operator are as far apart as the
+// atoms in the file, so they are not compared.
+// The images are sorted into periodic bins of the fractional coordinates,
+// at least `cutoff` wide, so that each image is compared with the images
+// of its own and the 26 neighbouring bins only.
+fn overlapping_atoms(images: &[(usize,usize,[f64;3])], n_atoms: usize,
+    cell_edges: &[Vector3D], reciprocal: &[Vector3D;3], cutoff: f64)
+  -> Vec::<bool>
+{
+  let mut overlapping = vec![false; n_atoms];
+  // Bins per edge: the width of the cell normal to the other two edges
+  // is 1/|g_k|.
+  let n_bins = [0,1,2].map(|d| 
+      ((1.0/(reciprocal[d].norm()*cutoff)).floor() as i64).max(1));
+  let bin_of = |f: &[f64;3]| [0,1,2].map(|d| {
+    let w = wrap(*f)[d];
+    ((w*n_bins[d] as f64).floor() as i64).min(n_bins[d] - 1)
+  });
+  let mut bins = std::collections::HashMap::<[i64;3],Vec::<usize>>::new();
+  for (idx, (_, _, f)) in images.iter().enumerate(){
+    bins.entry(bin_of(f)).or_default().push(idx);
+  }
+
+  for (idx, (atom, op, f)) in images.iter().enumerate(){
+    let bin = bin_of(f);
+    // The neighbouring bins, each once (there are fewer than 27 if an edge
+    // has fewer than 3 bins).
+    let mut neighbors = Vec::<[i64;3]>::with_capacity(27);
+    for dx in -1..=1{
+      for dy in -1..=1{
+        for dz in -1..=1{
+          let shifted = [dx, dy, dz];
+          let b = [0,1,2].map(|d| (bin[d] + shifted[d]).rem_euclid(n_bins[d]));
+          if !neighbors.contains(&b){
+            neighbors.push(b);
+          }
+        }
+      }
+    }
+    for b in neighbors.iter(){
+      let Some(members) = bins.get(b) else{ continue; };
+      for &other in members.iter().filter(|&&other| other > idx){
+        let (other_atom, other_op, f_other) = &images[other];
+        if other_atom == atom || other_op == op{
+          continue;
+        }
+        let d = [0,1,2].map(|ii| {
+          let x = f[ii] - f_other[ii];
+          x - x.round()
+        });
+        let r = &(&cell_edges[0].scale(d[0]) + &cell_edges[1].scale(d[1]))
+          + &cell_edges[2].scale(d[2]);
+        if r.norm() < cutoff{
+          overlapping[*atom] = true;
+          overlapping[*other_atom] = true;
+        }
+      }
+    }
+  }
+  overlapping
+}
+//------------------------------------------------------------------------------
 // This function returns a label for `particle`, which has index `idx`,
 // for messages: its name in quotes, or its number from 1.
 fn particle_label(particle: &Particle, idx: usize) -> String{
@@ -474,6 +582,8 @@ fn particle_label(particle: &Particle, idx: usize) -> String{
 // to P 1, and `n_particles` the number of particles after it.
 // `near_image_labels` labels the particles with images that are kept as
 // separate particles but are closer than `NEAR_IMAGE_DISTANCE`.
+// `overlapping_labels` labels the particles with images closer than
+// `NEAR_IMAGE_DISTANCE` to images of other particles (`overlapping_atoms()`).
 // `n_self_image` counts bonds between an atom and one of its own symmetry
 // images or periodic copies, which is the same particle of the unit cell.
 // `n_unknown_operator` counts bonds with operators that the file does not
@@ -486,6 +596,7 @@ struct SymmetryReport{
   expansion: Option<(usize,usize)>,
   n_particles: usize,
   near_image_labels: Vec::<String>,
+  overlapping_labels: Vec::<String>,
   n_self_image: usize,
   n_unknown_operator: usize,
   n_without_cell: usize,
@@ -507,6 +618,14 @@ operators to {} atoms in the unit cell (space group P 1).", n0, filename,
 disorder about a symmetry element: {}.", self.near_image_labels.len(),
           filename, site_tolerance/ANGSTROM, NEAR_IMAGE_DISTANCE/ANGSTROM,
           self.near_image_labels.join(", "));
+    }
+    if !self.overlapping_labels.is_empty(){
+      clue_println!("{} atoms of \"{}\" have symmetry images closer than {} \
+\u{212B} to symmetry images of other atoms, so the unit cell has overlapping \
+atoms; this is often partly occupied disorder across a symmetry element, \
+whose atoms are all kept as full atoms: {}.", self.overlapping_labels.len(),
+          filename, NEAR_IMAGE_DISTANCE/ANGSTROM, 
+          self.overlapping_labels.join(", "));
     }
     if self.n_without_serial > 0{
       clue_println!("{} symmetry images of \"{}\" have no serial, because the \
@@ -577,6 +696,7 @@ mod tests{
       cell_edges: vo_cell(),
       space_group: Some("P 4".to_string()),
       operators,
+      operators_from_symbol: false,
     }
   }
   //----------------------------------------------------------------------------
@@ -1092,6 +1212,137 @@ operators) or as the site multiplicity", v, v));
     let structure = raw(particles, p4()).into_structure(site_tolerance(None))
       .unwrap();
     assert_eq!(structure.bath_particles.len(), 5);
+  }
+  //----------------------------------------------------------------------------
+  // `overlapping_atoms()` against all pairs of images and all lattice
+  // translations up to 2 cells, in a triclinic cell, with fractional
+  // coordinates inside and outside [0,1).
+  #[test]
+  fn test_overlapping_atoms(){
+    use rand::Rng;
+    use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
+    let cell = cell_edges_from_parameters(10.0, 11.0, 12.0, 80.0, 95.0,
+        105.0);
+    let reciprocal = reciprocal_vectors(&cell).unwrap();
+    let cutoff = 0.8*ANGSTROM;
+    let n_atoms = 40;
+    let mut rng = ChaCha20Rng::seed_from_u64(0);
+    let images = (0..200).map(|_| (rng.gen_range(0..n_atoms),
+          rng.gen_range(0..4), [0,1,2].map(|_| rng.gen_range(-0.5..1.5))))
+      .collect::<Vec::<(usize,usize,[f64;3])>>();
+
+    let mut expected = vec![false; n_atoms];
+    for (idx, (atom, op, f)) in images.iter().enumerate(){
+      for (other_atom, other_op, g) in images[idx+1..].iter(){
+        if other_atom == atom || other_op == op{
+          continue;
+        }
+        let mut closest = f64::INFINITY;
+        for n in 0..125{
+          let shift = [n/25 - 2, (n/5)%5 - 2, n%5 - 2];
+          let d = [0,1,2].map(|ii| f[ii] - g[ii] + shift[ii] as f64);
+          let r = &(&cell[0].scale(d[0]) + &cell[1].scale(d[1]))
+            + &cell[2].scale(d[2]);
+          closest = closest.min(r.norm());
+        }
+        if closest < cutoff{
+          expected[*atom] = true;
+          expected[*other_atom] = true;
+        }
+      }
+    }
+    let n_expected = expected.iter().filter(|&&o| o).count();
+    assert!(n_expected > 5 && n_expected < n_atoms - 5, "{}", n_expected);
+    assert_eq!(overlapping_atoms(&images, n_atoms, &cell, &reciprocal, 
+          cutoff), expected);
+  }
+  //----------------------------------------------------------------------------
+  // Test 7 of plan_pdb_symmetry.md: images of different atoms on top of
+  // each other are an error if the operators come from a space group
+  // symbol, and are reported otherwise.
+  #[test]
+  fn test_expand_overlapping_atoms(){
+    let cell = vo_cell();
+    let c5 = [0.3544, 0.3544, 0.2530];
+    let v1 = [0.5, 0.5, 0.23265];
+    let asymmetric = vec![atom("C5", Element::Carbon, c5, 1, &cell),
+      atom("V1", Element::Vanadium, v1, 2, &cell)];
+    // The asymmetric unit: nothing overlaps.
+    let (_, report) = raw(asymmetric.clone(), p4()).build_structure(1e-12)
+      .unwrap();
+    assert!(report.overlapping_labels.is_empty());
+
+    // The whole unit cell with the operators of P 4: the images of the four
+    // carbons are on top of each other; V1 is on the 4-fold axis, so its
+    // images are V1 itself.
+    let (whole_cell, _) = raw(asymmetric, p4()).build_structure(1e-12)
+      .unwrap();
+    let whole_cell = whole_cell.bath_particles;
+    assert_eq!(whole_cell.len(), 5);
+    let (_, report) = raw(whole_cell.clone(), p4()).build_structure(1e-12)
+      .unwrap();
+    assert_eq!(report.overlapping_labels, ["\"C5\"", "\"C5\"", "\"C5\"",
+        "\"C5\""]);
+    let mut from_symbol = raw(whole_cell, p4());
+    from_symbol.operators_from_symbol = true;
+    assert_eq!(from_symbol.build_structure(1e-12).unwrap_err(),
+        CluEError::SymmetryImagesOverlap("test.cif".to_string(), 4, 5, 0.5));
+
+    // Disorder: C5B is 0.17 angstroms from the image of C5 under "-y,x,z".
+    let c5b = [-0.3544 + 0.01, 0.3544, 0.2530];
+    let disordered = vec![atom("C5", Element::Carbon, c5, 1, &cell),
+      atom("C5B", Element::Carbon, c5b, 2, &cell),
+      atom("V1", Element::Vanadium, v1, 3, &cell)];
+    let (structure, report) = raw(disordered.clone(), p4())
+      .build_structure(1e-12).unwrap();
+    assert_eq!(structure.bath_particles.len(), 9);
+    assert_eq!(report.overlapping_labels, ["\"C5\"", "\"C5B\""]);
+    // Direct call of the message (AGENTS.md load/call check).
+    report.print("test.cif", 1e-12);
+    let mut from_symbol = raw(disordered, p4());
+    from_symbol.operators_from_symbol = true;
+    assert!(matches!(from_symbol.build_structure(1e-12),
+        Err(CluEError::SymmetryImagesOverlap(_, 2, 3, _))));
+  }
+  //----------------------------------------------------------------------------
+  // Test 10 of plan_pdb_symmetry.md: `Particle::symmetry_image`.
+  #[test]
+  fn test_symmetry_image(){
+    let cell = vo_cell();
+    let particles = vec![
+      atom("C5", Element::Carbon, [0.3544, 0.3544, 0.2530], 1, &cell),
+      atom("V1", Element::Vanadium, [0.5, 0.5, 0.23265], 2, &cell),
+    ];
+    // The identity is the third operator of the file, so the images of the
+    // other operators are numbered in file order without it.
+    let operators = ["-x, -y, z", "-y, x, z", "x, y, z", "y, -x, z"].iter()
+      .map(|s| SymmetryOperation::parse(s).unwrap())
+      .collect::<Vec::<SymmetryOperation>>();
+    let (structure, _) = raw(particles.clone(), operators).build_structure(
+        1e-12).unwrap();
+    let images = structure.bath_particles.iter()
+      .map(|p| (p.name.clone().unwrap(), p.symmetry_image))
+      .collect::<Vec::<(String,Option<u32>)>>();
+    // V1 is on the 4-fold axis: its only image is the identity image.
+    let expected = [("C5", 0), ("V1", 0), ("C5", 1), ("C5", 2), ("C5", 3)]
+      .map(|(name, k)| (name.to_string(), Some(k)));
+    assert_eq!(images, expected);
+    // The identity image of C5 is the atom of the file, the image 1 is
+    // under "-x, -y, z" (moved into the cell), the image 3 under
+    // "y, -x, z".
+    let f = |idx: usize| fractional(&structure.bath_particles[idx].coordinates,
+        &cell);
+    let close = |a: [f64;3], b: [f64;3]| (0..3).all(|d| (a[d]-b[d]).abs()
+        < 1e-12);
+    assert!(close(f(0), [0.3544, 0.3544, 0.2530]));
+    assert!(close(f(2), [1.0-0.3544, 1.0-0.3544, 0.2530]));
+    assert!(close(f(4), [0.3544, 1.0-0.3544, 0.2530]));
+
+    // Without expansion (only the identity): `None`.
+    let (structure, _) = raw(particles, vec![SymmetryOperation::parse(
+          "x,y,z").unwrap()]).build_structure(1e-12).unwrap();
+    assert!(structure.bath_particles.iter().all(|p| p.symmetry_image
+          .is_none()));
   }
   //----------------------------------------------------------------------------
 }

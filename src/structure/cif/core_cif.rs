@@ -140,6 +140,7 @@ pub fn read_core_cif(block: &DataBlock, filename: &str, model_idx: usize)
     cell_edges,
     space_group,
     operators,
+    operators_from_symbol: false,
   };
 
   let (n_without_bonds, n_hydrogen) = hydrogens_without_bonds(&raw_structure);

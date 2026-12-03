@@ -72,13 +72,16 @@ use crate::structure::symmetry::SymmetryOperation;
 const T_DEN: i32 = 12;
 // The largest number of operators of a space group (F m -3 m).
 const MAX_GROUP_ORDER: usize = 192;
-// The largest relative deviation |R^T G R - G|/|G| (Frobenius norms) for
-// which an operator R counts as an isometry of the lattice with metric
-// tensor G. It accepts the rounding of PDB CRYST1 records (three decimals
-// for lengths, two for angles): a difference of 0.001 angstroms between
-// two 3 angstrom edges gives 5.4e-4, and of 0.01 degrees in an angle
-// 2.9e-4. It rejects a cell of the wrong crystal system, such as a 0.5
-// degree or 0.1 angstrom mismatch in a 10 angstrom cell (1.2e-2, 1.4e-2).
+// The largest relative deviation max_ij |(R^T G R - G)_ij|/sqrt(G_ii G_jj)
+// for which an operator R counts as an isometry of the lattice with metric
+// tensor G. Each element is compared with its own scale, so that a long
+// third edge does not hide a mismatch of two short ones.
+// It accepts the rounding of PDB CRYST1 records (three decimals for
+// lengths, two for angles): a difference of 0.001 angstroms between two
+// 3 angstrom edges gives 6.7e-4, and of 0.01 degrees in an angle 3.5e-4.
+// It rejects a cell of the wrong crystal system, such as a 0.1 angstrom or
+// 0.5 degree mismatch in a 10 angstrom cell (2.0e-2, 1.7e-2), whatever the
+// length of the other edges.
 const METRIC_TOLERANCE: f64 = 1e-3;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -169,7 +172,10 @@ pub fn operators_from_number(number: u32, cell_edges: &[Vector3D],
 /// This function returns the symmetry operators of the Hall symbol `hall`
 /// (as given in the structure file `filename`), checked against the unit
 /// cell `cell_edges`, with the number and Hermann-Mauguin symbol of the
-/// setting if the table of settings lists the Hall symbol.
+/// setting if the table of settings lists the Hall symbol (written with
+/// the same matrix symbols; spaces may differ). Three Hall symbols name two
+/// settings with the same operators (" C 2 2 -1ac": "C c c a :1" and
+/// "C c c b :1"; " A 2 2 -1ab"; " B 2 2 -1ab"); the first is returned.
 /// The change-of-basis part of a Hall symbol may only be an origin shift
 /// in twelfths of the cell edges, such as "(0 0 4)".
 /// It errs if the Hall symbol cannot be read, if the cell has no volume, or
@@ -271,7 +277,8 @@ fn setting_match(setting: &Setting, symbol: &str, cell_edges: &[Vector3D],
 // G_ij = a_i·a_j of the cell edges a_i, the rotation R of an operator on
 // fractional coordinates keeps all distances if R^T G R = G.
 // An operator of another crystal system than the cell would put the
-// symmetry images at wrong distances.
+// symmetry images at wrong distances. Each element (i, j) of R^T G R - G
+// is compared with |a_i||a_j| (`METRIC_TOLERANCE`).
 // `symbol` names the space group in messages.
 fn check_cell(operators: &[Seitz], cell_edges: &[Vector3D], symbol: &str,
     filename: &str) -> Result<(),CluEError>
@@ -285,11 +292,10 @@ fn check_cell(operators: &[Seitz], cell_edges: &[Vector3D], symbol: &str,
       g[ii][jj] = a_i.dot(a_j);
     }
   }
-  let norm_g = g.iter().flatten().map(|x| x*x).sum::<f64>().sqrt();
 
   for op in operators.iter(){
     let r = &op.rotation;
-    let mut deviation = 0.0;
+    let mut relative = 0.0_f64;
     for ii in 0..3{
       for jj in 0..3{
         let mut rgr = 0.0;
@@ -298,16 +304,16 @@ fn check_cell(operators: &[Seitz], cell_edges: &[Vector3D], symbol: &str,
             rgr += (r[kk][ii]*r[ll][jj]) as f64*g[kk][ll];
           }
         }
-        deviation += (rgr - g[ii][jj]).powi(2);
+        let scale = (g[ii][ii]*g[jj][jj]).sqrt();
+        relative = relative.max((rgr - g[ii][jj]).abs()/scale);
       }
     }
-    let relative = deviation.sqrt()/norm_g;
     if relative > METRIC_TOLERANCE{
       return Err(CluEError::SpaceGroupIncompatibleCell(filename.to_string(),
             symbol.to_string(), format!("the operator {} does not map the \
-lattice of the cell ({}) onto itself (|R^T G R - G|/|G| = {:.1e}, above \
-{:.0e})", op.text(), cell_parameters_text(cell_edges), relative,
-            METRIC_TOLERANCE)));
+lattice of the cell ({}) onto itself (max_ij |(R^T G R - G)_ij|/(|a_i||a_j|) \
+= {:.1e}, above {:.0e})", op.text(), cell_parameters_text(cell_edges),
+            relative, METRIC_TOLERANCE)));
     }
   }
   Ok(())
@@ -1606,6 +1612,54 @@ mod tests{
   }
   //----------------------------------------------------------------------------
   // Test 2 of plan_pdb_symmetry.md: operator lists of some settings.
+  // Every setting is compared with the operators that spglib lists for its
+  // Hall symbol (assets/spglib_space_group_operators.txt), which spglib
+  // computes independently of the Hall symbol parser here; the space group
+  // number and the setting (origin choice, hexagonal or rhombohedral axes)
+  // must agree too. This checks translations and origins, which
+  // `test_every_setting_is_a_space_group` cannot.
+  #[test]
+  fn test_every_setting_against_spglib(){
+    let text = std::fs::read_to_string(
+        "assets/spglib_space_group_operators.txt").unwrap();
+    let normalized = |hall: &str|
+      hall.split_whitespace().collect::<Vec::<&str>>().join(" ");
+    let mut n_compared = 0;
+    let mut found_settings = vec![false; SETTINGS.len()];
+    for line in text.lines().filter(|l| !l.starts_with('#')){
+      let fields = line.split('|').collect::<Vec::<&str>>();
+      let [_, number, choice, hall, operators] = fields[..] else{
+        panic!("cannot read \"{}\"", line);
+      };
+      // Three Hall symbols name two settings each, which have the same
+      // operators: " C 2 2 -1ac" (C c c a :1, C c c b :1), " A 2 2 -1ab",
+      // and " B 2 2 -1ab"; spglib lists them twice too.
+      let Some(idx) = (0..SETTINGS.len()).find(|&ii| !found_settings[ii]
+          && normalized(SETTINGS[ii].hall) == normalized(hall))
+      else{
+        panic!("spglib Hall symbol \"{}\" is not in SETTINGS", hall);
+      };
+      let setting = &SETTINGS[idx];
+      found_settings[idx] = true;
+
+      assert_eq!(setting.number.to_string(), number, "{}", hall);
+      // spglib writes the origin choice or axes first, followed by the
+      // cell choice ("1cab"); cell choices alone ("b1", "cab") have no
+      // setting here.
+      let extension = choice.chars().next()
+        .filter(|c| "12HR".contains(*c)).unwrap_or(' ');
+      assert_eq!(setting.extension, extension, "{}", hall);
+
+      let found = operators_of_hall(setting.hall).unwrap().iter()
+        .map(|op| op.to_operation()).collect::<Vec::<SymmetryOperation>>();
+      assert_same_operators(&found, &operators.split(';')
+          .collect::<Vec::<&str>>(), hall);
+      n_compared += 1;
+    }
+    assert_eq!(n_compared, 530);
+    assert!(found_settings.iter().all(|&found| found));
+  }
+  //----------------------------------------------------------------------------
   // "P 4" is compared with the operators of assets/VO(TCPP-Zn2-bpy).cif;
   // the others with the operators that spglib lists for the same Hall
   // symbol (spglib src/spg_database.c, `symmetry_operations`, Hall numbers
@@ -1756,16 +1810,33 @@ mod tests{
     incompatible("R 3", cell(10.0, 11.0, 12.0, 90.0, 90.0, 90.0));
     incompatible("R 3 :R", hexagonal());
     incompatible("P 21 21 21", monoclinic_b());
+    // A long third edge does not hide a mismatch of the other two
+    // (report_audit.md, F1).
+    incompatible("P 4", cell(10.0, 10.3, 150.0, 90.0, 90.0, 90.0));
+    incompatible("P 4", cell(10.0, 10.0, 150.0, 90.0, 90.0, 91.0));
+    incompatible("P 4", cell(30.0, 30.1, 400.0, 90.0, 90.0, 90.0));
 
+    // (10.1^2 - 10^2)/10^2 = 2.0e-2 and 2 cos(90.5°) = -1.7e-2, checked
+    // by hand.
     let result = operators_from_symbol("P 4",
         &cell(10.0, 10.0, 12.0, 90.0, 90.0, 90.5), "a.pdb");
     assert_eq!(result, Err(CluEError::SpaceGroupIncompatibleCell(s("a.pdb"),
           s("P 4"), s("the operator -y,x,z does not map the lattice of the \
 cell (a = 10.000 Å, b = 10.000 Å, c = 12.000 Å, alpha = 90.00°, beta = 90.00°, \
-gamma = 90.50°) onto itself (|R^T G R - G|/|G| = 1.2e-2, above 1e-3)"))));
+gamma = 90.50°) onto itself (max_ij |(R^T G R - G)_ij|/(|a_i||a_j|) = 1.7e-2, \
+above 1e-3)"))));
+    let result = operators_from_symbol("P 4",
+        &cell(10.0, 10.1, 12.0, 90.0, 90.0, 90.0), "a.pdb");
+    assert!(matches!(result, Err(CluEError::SpaceGroupIncompatibleCell(_, _,
+              ref reason)) if reason.ends_with("= 2.0e-2, above 1e-3)")),
+        "{:?}", result);
 
+    // CRYST1 rounding: one unit of the last digit of a 3 angstrom edge or of
+    // an angle.
     for cell in [cell(10.0, 10.001, 12.0, 90.0, 90.0, 90.0),
-        cell(10.0, 10.0, 12.0, 90.0, 90.0, 90.005),
+        cell(3.0, 3.001, 3.0, 90.0, 90.0, 90.0),
+        cell(10.0, 10.0, 12.0, 90.0, 90.0, 90.01),
+        cell(10.0, 10.0, 300.0, 90.0, 90.0, 90.01),
         cell(81.234, 81.234, 120.987, 90.0, 90.0, 90.0)]
     {
       operators_from_symbol("P 4", &cell, "a.pdb").unwrap();

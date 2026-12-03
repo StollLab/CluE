@@ -108,6 +108,7 @@ pub fn read_mmcif(block: &DataBlock, filename: &str, model_idx: usize)
     cell_edges,
     space_group,
     operators,
+    operators_from_symbol: false,
   })
 }
 //------------------------------------------------------------------------------

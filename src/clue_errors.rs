@@ -220,6 +220,7 @@ pub enum CluEError{
   StructureWeightsFileWithWeight(String),
   SymmetryCodeUnknownOperator(String,String,usize),
   SymmetryImageCountMismatch(String,String,usize,String),
+  SymmetryImagesOverlap(String,usize,usize,f64),
   SymmetryOperatorsNotAGroup(String,usize,usize),
   SymmetryOperatorsRepeated(String,usize,usize),
   SymmetryOperatorsWithoutIdentity(String),
@@ -1052,6 +1053,16 @@ does not fit {}; check the symmetry operators and the coordinates of the \
 atom, or set structure.clash_distance_pbc, the distance within which images \
 of an atom are merged", atom, file, n_images, site),
 
+      CluEError::SymmetryImagesOverlap(file,n_overlapping,n_atoms,distance)
+        => write!(f,
+          "{} of the {} atoms of \"{}\" have symmetry images closer than {} \
+\u{212B} to symmetry images of other atoms; the file likely holds more than \
+the asymmetric unit (for example the whole unit cell), or its symmetry \
+operators or space group (origin choice) do not fit its coordinates. Give a \
+file of the asymmetric unit with fitting operators, or a file of the whole \
+unit cell in space group P 1 without symmetry operators", n_overlapping,
+          n_atoms, file, distance),
+
       CluEError::SymmetryOperatorsNotAGroup(file,op0,op1) => write!(f,
           "the symmetry operators of \"{}\" are not those of a space group: \
 operator {} applied after operator {} is not in the list", file, op0, op1),
@@ -1510,6 +1521,13 @@ numbered 1 to 230"),
 of the 230 space groups (International Tables for Crystallography Vol. B, \
 Table A1.4.2.7); write it as in that table, such as \"P 1 21/c 1\" or \
 \"F d -3 m :2\", or list the symmetry operators in the file"),
+      (CluEError::SymmetryImagesOverlap(s("a.pdb"),4,4,0.5),
+       "4 of the 4 atoms of \"a.pdb\" have symmetry images closer than 0.5 \
+\u{212B} to symmetry images of other atoms; the file likely holds more than \
+the asymmetric unit (for example the whole unit cell), or its symmetry \
+operators or space group (origin choice) do not fit its coordinates. Give a \
+file of the asymmetric unit with fitting operators, or a file of the whole \
+unit cell in space group P 1 without symmetry operators"),
       (CluEError::InvalidSymmetryCode(s("0_555")),
        "cannot read the symmetry code \"0_555\"; symmetry codes are \"n\" or \
 \"n_klm\", where n >= 1 numbers the symmetry operators and the digits k, l, \
