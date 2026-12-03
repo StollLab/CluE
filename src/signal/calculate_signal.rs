@@ -817,6 +817,8 @@ mod tests{
   use crate::output_manifest::{instance_dir_name,structure_output_dirs};
 
   const ASSET: &str = "assets/1omp_K26R1_0.003228966616048703.toml";
+  const ASSET_GCCE: &str 
+    = "assets/1omp_K26R1_0.003228966616048703_gcce.toml";
   //----------------------------------------------------------------------------
   // This function runs the 1omp test input with a radius of 8 Å, 11 time
   // points, single-spin clusters up to pairs, and sans-spin signals, with the
@@ -940,6 +942,49 @@ mod tests{
 
     for dir in [out_full, out_drop]{
       let _ = std::fs::remove_dir_all(dir);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // At max_cluster_size = 0, gCCE has only the empty cluster: the detected
+  // spin without a bath. For a spin-1/2 with a static Hamiltonian H_S and
+  // π pulses on the transition between the eigenstates of H_S, the Hahn
+  // echo refocuses exactly, so the normalized signal is 1 at every τ.
+  // The asset has an anisotropic g and a field orientation off the
+  // molecular axes, so the eigenstates of H_S depend on the orientation:
+  // the signal is 1 only if the state, the detection operator and the
+  // pulses are built from H_S of the rotated tensors
+  // (calculate_signal_at_orientation; report_issues.md L1-obs, AR1).
+  #[test]
+  fn test_bare_gcce_hahn_echo_is_one(){
+    let dir = std::env::temp_dir().join(format!(
+          "clue_oxide_test_bare_gcce_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir = dir.to_str().unwrap().to_string();
+
+    let mut toml = std::fs::read_to_string(ASSET_GCCE).unwrap();
+    for (old, new) in [
+      ("radius = 300", "radius = 8"),
+      ("max_cluster_size = 2", "max_cluster_size = 0"),
+      ("[output]", &format!("[output]\n  directory = '{}'", dir)),
+    ]{
+      assert!(toml.contains(old), "{}", old);
+      toml = toml.replace(old, new);
+    }
+    // The test needs an anisotropic g and a tilted orientation.
+    for setting in ["g_matrix.values = [2.00841, 2.00604, 2.00223]",
+      "vector = [0.67436015, 0.67436015, 0.3007936 ]",
+      "sequence = \"hahn\"", "method = \"gcce\""]{
+      assert!(toml.contains(setting), "{}", setting);
+    }
+    let config = Config::from_toml_string(&toml).unwrap();
+    assert_eq!(config.number_timepoints, vec![301]);
+
+    let (_, signal) = crate::run(config).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(signal.len(), 301);
+    for v in signal.iter(){
+      assert!((v - ONE).norm() < 1e-12, "{}", v);
     }
   }
 }
