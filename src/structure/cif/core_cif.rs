@@ -7,6 +7,7 @@ use crate::structure::cif::{SPACE_GROUP, TaggedColumn, column_number,
   identity_code, optional_column, read_code, read_operators, required_column,
   single_number, single_value};
 use crate::structure::cif::syntax::{DataBlock, Value};
+use crate::structure::infer_bonds::{count_with_noun, singular_or_plural};
 use crate::structure::particle::Particle;
 use crate::structure::pdb::{capitalize_element_symbol, report_hydrogen_symbols};
 use crate::structure::raw_structure::{RawBond, RawStructure, SiteSymmetry};
@@ -39,6 +40,14 @@ const FRACT: [[&str;2];3] = [
 const TYPE_SYMBOL: [&str;2] = ["_atom_site_type_symbol",
   "_atom_site.type_symbol"];
 const CALC_FLAG: [&str;2] = ["_atom_site_calc_flag", "_atom_site.calc_flag"];
+// Disorder groups, from the definition of _atom_site.disorder_group in
+// the core dictionary (https://github.com/COMCIFS/cif_core, cif_core.dic):
+// "Sites belonging to the same group are simultaneously occupied, but 
+// those belonging to different groups are not. A minus prefix (e.g. "-1")
+// is used to indicate sites disordered about a special position."
+// Group 0 is SHELXL's PART 0, atoms without disorder.
+const DISORDER_GROUP: [&str;2] = ["_atom_site_disorder_group",
+  "_atom_site.disorder_group"];
 // Site symmetry (decision D4 of plan_cif.md):
 // https://www.iucr.org/cif/cifdic_html/1/cif_core.dic/Iatom_site_site_symmetry_order.html
 // https://www.iucr.org/cif/cifdic_html/1/cif_core.dic/Iatom_site_site_symmetry_multiplicity.html
@@ -137,9 +146,10 @@ pub fn read_core_cif(block: &DataBlock, filename: &str, model_idx: usize)
   if n_without_bonds > 0{
     clue_println!("{} of the {} hydrogen atoms of \"{}\" have no bonds in \
 _geom_bond (SHELXL leaves out bonds to riding hydrogen atoms by default). \
-CluE uses only the bonds in the file, so these atoms are molecules of their \
-own: methyl groups with them are not found, and bonded_to filters do not \
-select them.", n_without_bonds, n_hydrogen, filename);
+Their bonds are inferred from distances (structure.infer_bonds); with \
+structure.infer_bonds = false, these atoms are molecules of their own: \
+methyl groups with them are not found, and bonded_to filters do not select \
+them.", n_without_bonds, n_hydrogen, filename);
   }
 
   Ok(raw_structure)
@@ -166,6 +176,7 @@ fn read_atoms(block: &DataBlock, filename: &str, cell_edges: &[Vector3D])
   }
   let type_symbols = optional_column(block, &TYPE_SYMBOL, filename)?;
   let calc_flags = optional_column(block, &CALC_FLAG, filename)?;
+  let disorder_groups = optional_column(block, &DISORDER_GROUP, filename)?;
   let site_columns = [
     (optional_column(block, &SITE_SYMMETRY_ORDER, filename)?,
      SiteSymmetry::Order as fn(usize) -> SiteSymmetry),
@@ -176,7 +187,7 @@ fn read_atoms(block: &DataBlock, filename: &str, cell_edges: &[Vector3D])
   // All items of _atom_site must be in one loop.
   let n_rows = labels.column.len();
   let columns = fract.iter().chain(type_symbols.iter())
-    .chain(calc_flags.iter())
+    .chain(calc_flags.iter()).chain(disorder_groups.iter())
     .chain(site_columns.iter().filter_map(|(column,_)| column.as_ref()));
   for column in columns{
     if column.column.len() != n_rows{
@@ -194,6 +205,7 @@ but {} has {}; the _atom_site items must be in one loop", column.tag,
   let mut elements_from_labels = BTreeMap::<String,usize>::new();
   let mut hydrogen_symbol_counts = [0,0];
   let mut n_dummy = 0;
+  let mut n_negative_disorder = 0;
 
   for row in 0..n_rows{
     let line = labels.column.line(row).unwrap_or(0);
@@ -258,6 +270,21 @@ but {} has {}; the _atom_site items must be in one loop", column.tag,
     particle.name = Some(label.clone());
     particle.serial = Some(row as u32 + 1);
 
+    // A disorder group is the alternate location of the atom
+    // (`Particle::alt_loc`), except for group 0, "." and "?" (no disorder),
+    // and groups with a minus prefix, which are not used.
+    let disorder_group = disorder_groups.as_ref()
+      .and_then(|groups| groups.column.get(row))
+      .filter(|value| !value.is_null())
+      .and_then(|value| value.as_str())
+      .map(|group| group.trim())
+      .filter(|group| !group.is_empty() && *group != "0");
+    match disorder_group{
+      Some(group) if group.starts_with('-') => n_negative_disorder += 1,
+      Some(group) => particle.alt_loc = Some(group.to_string()),
+      None => (),
+    }
+
     // Site symmetry: the first item of the file in the order of
     // `site_columns`.
     let mut site = None;
@@ -285,6 +312,13 @@ but {} has {}; the _atom_site items must be in one loop", column.tag,
   for (symbol, n) in unknown_elements.iter(){
     clue_println!("Could not parse {} instances of element \"{}\".", n,
         symbol);
+  }
+  if n_negative_disorder > 0{
+    clue_println!("{} of \"{}\" {} a negative \
+_atom_site_disorder_group (disordered about a special position); CluE does \
+not use these groups, so inferred bonds can join such an atom to its \
+symmetry images.", count_with_noun(n_negative_disorder, "atom", "atoms"),
+      filename, singular_or_plural(n_negative_disorder, "has", "have"));
   }
   if n_dummy > 0{
     clue_println!("{} dummy atoms (_atom_site_calc_flag dum) of \"{}\" were \
@@ -611,6 +645,21 @@ Ca2 ? 0.7 0.7 0.7\nD1 D 0.8 0.8 0.8\nQ1 Q 0.9 0.9 0.9\n");
     assert_eq!(element_symbol_from_label("1C"), None);
     assert_eq!(element_symbol_from_label("Cl"), Some("Cl".to_string()));
     assert_eq!(element_symbol_from_label("Cx3"), Some("C".to_string()));
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_disorder_groups_are_alternate_locations(){
+    // Groups 1 and 2 (and a word) are alternate locations; 0, ".", "?",
+    // and negative groups are not.
+    let text = cubic("loop_\n_atom_site_label\n_atom_site_fract_x\n\
+_atom_site_fract_y\n_atom_site_fract_z\n_atom_site_disorder_group\n\
+C1 0.1 0.1 0.1 1\nC2 0.2 0.2 0.2 2\nC3 0.3 0.3 0.3 0\nC4 0.4 0.4 0.4 .\n\
+C5 0.5 0.6 0.6 ?\nC6 0.6 0.7 0.7 -1\nC7 0.7 0.8 0.8 a\n");
+    let raw_structure = read_text(&text, 0).unwrap();
+    let alt_locs = raw_structure.particles.iter().map(|p| p.alt_loc.clone())
+      .collect::<Vec::<Option<String>>>();
+    assert_eq!(alt_locs, [Some("1".to_string()), Some("2".to_string()), None,
+      None, None, None, Some("a".to_string())]);
   }
   //----------------------------------------------------------------------------
   #[test]

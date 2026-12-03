@@ -151,6 +151,7 @@ impl Element{
        "F" => Ok(Element::Fluorine),
       "Ne" => Ok(Element::Neon),
       "Na" => Ok(Element::Sodium),
+      "Mg" => Ok(Element::Magnesium),
       "Al" => Ok(Element::Aluminium),
       "Si" => Ok(Element::Silicon),
        "P" => Ok(Element::Phosphorus),
@@ -375,7 +376,7 @@ impl std::fmt::Display for Element {
       Element::Dubnium => "Db".to_string(),
       Element::Seaborgium => "Sg".to_string(),
       Element::Bohrium => "Bh".to_string(),
-      Element::Hassium => "Ha".to_string(),
+      Element::Hassium => "Hs".to_string(),
       Element::Meitnerium => "Mt".to_string(),
       Element::Darmstadtium => "Ds".to_string(),
       Element::Roentgenium => "Rg".to_string(),
@@ -392,3 +393,44 @@ impl std::fmt::Display for Element {
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
+
+#[cfg(test)]
+mod tests{
+  use super::*;
+  //----------------------------------------------------------------------------
+  // Every chemical symbol (and "e") parses to an element that displays as the
+  // same symbol.
+  #[test]
+  fn test_symbols_round_trip(){
+    let symbols = ["e",
+      "H", "He",
+      "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+      "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
+      "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+      "Ga", "Ge", "As", "Se", "Br", "Kr",
+      "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
+      "In", "Sn", "Sb", "Te", "I", "Xe",
+      "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy",
+      "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt",
+      "Au", "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn",
+      "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf",
+      "Es", "Fm", "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+      "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og"];
+    assert_eq!(symbols.len(), 119);
+    for symbol in symbols{
+      assert_eq!(Element::from(symbol).map(|e| e.to_string()),
+          Ok(symbol.to_string()), "{}", symbol);
+    }
+    // Different symbols are different elements.
+    let elements = symbols.iter().map(|s| Element::from(s).unwrap())
+      .collect::<Vec::<Element>>();
+    for (ii, element) in elements.iter().enumerate(){
+      assert!(!elements[ii+1..].contains(element), "{}", element);
+    }
+    for symbol in ["D", "T"]{
+      assert_eq!(Element::from(symbol), Ok(Element::Hydrogen));
+    }
+    assert!(Element::from("Ha").is_err());
+  }
+  //----------------------------------------------------------------------------
+}

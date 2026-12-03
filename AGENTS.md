@@ -84,6 +84,8 @@ src/
     validate.rs      per-table key check (`check_toml_keys`: unknown or misplaced
                      keys are errors) and `Config::check_completeness`
     particle_config.rs  per-group / per-isotope particle settings
+    infer_bonds.rs   `InferBondsSetting`, `InferBonds` (structure.infer_bonds) and
+                     their defaults
     command_line_input.rs  CLI flags (-c, -h, -l, -V, -W, -O)
   structure.rs       `Structure`; `read_structure_file` picks the reader (CIF by
                      extension `.cif`/`.mmcif` or a first line `data_`, PDB otherwise)
@@ -99,6 +101,11 @@ src/
                      `SymmetryCode` ("4_565"); format-independent
     raw_structure.rs `RawStructure` (atoms, bonds with symmetry codes, cell,
                      operators) -> `Structure`, with expansion to P 1
+    infer_bonds.rs   `Structure::infer_bonds`: bonds from distances, run in
+                     `build_structure_from_file` before `build_primary_structure`
+    atomic_radii.rs  van der Waals (Mantina 2009, Alvarez 2013) and covalent
+                     (Cordero 2008) radii, free cations
+    bins.rs          cubic binning of particles (neighbor search)
   cluster/           adjacency lists, cluster finding, partitioning
                      (partition.rs, methyl_clusters.rs), cluster TOML I/O
   quantum/           spin Hamiltonian construction and coupling tensors
@@ -136,6 +143,11 @@ cargo test                # unit tests (in-module #[cfg(test)]) + tests/test_1om
   section.
 - When no `output_directory` is set, a run writes to `CluE-<hash>/`; these
   directories are gitignored.
+
+## Tests
+- Unit tests should be placed at the end of the files containing the code they test.
+- Tests should be relevant, human-readable, and minimize fluff.
+- The quality of the test matters more than it passing: if the test reveals behavior that is not expected, this should be brought to the user for discussion.  Do not just put an eception in the test. 
 
 ### Python bindings
 

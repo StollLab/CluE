@@ -3,7 +3,7 @@
 //! (`Config::check_completeness`).
 use crate::clue_errors::CluEError;
 use crate::config::{
-  ClusterMethod, ClusterSource, Config,
+  ClusterMethod, ClusterSource, Config, InferBondsSetting,
   DetectedPopulation, DetectionOp, PartitionTableConfig,
 };
 use crate::cluster::partition::PartitioningMethod;
@@ -41,13 +41,24 @@ const UNITS_KEYS: [&str; 4] = [
   "time",
 ];
 
-const STRUCTURE_KEYS: [&str; 6] = [
+const STRUCTURE_KEYS: [&str; 7] = [
   "file",
   "pdb_model_index",
   "radius",
   "replicate_unit_cell",
   "clash_distance",
   "clash_distance_pbc",
+  KEY_INFER_BONDS,
+];
+
+// The table of structure.infer_bonds.
+const INFER_BONDS_KEYS: [&str; 6] = [
+  KEY_INFER_WHERE,
+  KEY_INFER_RADII,
+  KEY_INFER_FUDGE_FACTOR,
+  KEY_INFER_TOLERANCE,
+  KEY_INFER_MIN_DISTANCE,
+  KEY_INFER_METAL_RADII,
 ];
 
 // An entry of a structure.file array given as a table.
@@ -341,6 +352,7 @@ enum Schema{
   Units,
   Structure,
   StructureFile,
+  InferBonds,
   DetectedSpin,
   Group,
   Require,
@@ -360,11 +372,12 @@ enum Schema{
   Output,
 }
 
-const ALL_SCHEMAS: [Schema; 21] = [
+const ALL_SCHEMAS: [Schema; 22] = [
   Schema::TopLevel,
   Schema::Units,
   Schema::Structure,
   Schema::StructureFile,
+  Schema::InferBonds,
   Schema::DetectedSpin,
   Schema::Group,
   Schema::Require,
@@ -393,6 +406,7 @@ impl Schema{
       Schema::Units => &UNITS_KEYS,
       Schema::Structure => &STRUCTURE_KEYS,
       Schema::StructureFile => &STRUCTURE_FILE_KEYS,
+      Schema::InferBonds => &INFER_BONDS_KEYS,
       Schema::DetectedSpin => &DETECTED_SPIN_KEYS,
       Schema::Group => &GROUP_KEYS,
       Schema::Require => &REQUIRE_KEYS,
@@ -471,6 +485,8 @@ impl Schema{
       // structure.file is a string or an array of strings and tables.
       Schema::Structure => match key{
         "file" => Some((Schema::StructureFile,true)),
+        // structure.infer_bonds is a boolean or a table.
+        KEY_INFER_BONDS => Some((Schema::InferBonds,false)),
         _ => None,
       },
       Schema::ClusterExpansion => match key{
@@ -481,7 +497,8 @@ impl Schema{
         "pair_cutoffs" => Some((Schema::PairCutoffs,false)),
         _ => None,
       },
-      Schema::Units | Schema::StructureFile | Schema::BondedTo | Schema::Axis
+      Schema::Units | Schema::StructureFile | Schema::InferBonds
+        | Schema::BondedTo | Schema::Axis
         | Schema::Conditions | Schema::Orientations | Schema::PulseSequence
         | Schema::PairCutoffs | Schema::Run | Schema::Output => None,
     }
@@ -495,6 +512,7 @@ impl Schema{
       Schema::Structure => "[structure]",
       Schema::StructureFile => "a table of the structure.file array \
 (file, weight)",
+      Schema::InferBonds => "[structure.infer_bonds]",
       Schema::DetectedSpin => "[detected_spin]",
       Schema::Group => "[[groups]]",
       Schema::Require => "the require table of [[groups]]",
@@ -774,6 +792,12 @@ impl Config{
       if !is_set{
         problems.push(format!("{} is not set", key));
       }
+    }
+
+    // structure.infer_bonds: values out of range, and metal_radii with van
+    // der Waals radii. Its type and strings are checked by the parser.
+    if let Some(settings) = InferBondsSetting::resolve(&self.infer_bonds){
+      problems.append(&mut settings.problems());
     }
 
     // Settings required by other settings.

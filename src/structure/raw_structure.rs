@@ -353,6 +353,7 @@ impl RawStructure{
     let mut structure = Structure::new(particles, connections,
         self.cell_edges);
     structure.space_group = Some("P 1".to_string());
+    structure.symmetry_expanded = true;
     Ok((structure, report))
   }
   //----------------------------------------------------------------------------

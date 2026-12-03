@@ -349,6 +349,9 @@ a number, so the atoms are numbered from 1 in file order.", filename);
     particle.residue_sequence_number = text(&sequence_numbers, row)
       .and_then(|s| s.trim().parse::<u32>().ok());
     particle.chain_id = text(&chains, row);
+    if !alternate.is_empty(){
+      particle.alt_loc = Some(alternate.clone());
+    }
 
     let idx = particles.len();
     let atom_key = (key, label_name.clone(), alternate.clone());
@@ -792,6 +795,12 @@ _struct_conn.pdbx_ptnr2_label_alt_id\n\
 c1 covale A 1 CB {} A 2 N ?\n", alt);
     let raw_structure = read_text(&mmcif(&atoms, &conn("?")), 0).unwrap();
     assert_eq!(bond_serials(&raw_structure), [(3,4), (4,7)]);
+    // The alternate locations are those of the particles.
+    let alt_loc = |serial: u32| raw_structure.particles.iter()
+      .find(|p| p.serial == Some(serial)).unwrap().alt_loc.clone();
+    assert_eq!(alt_loc(3), Some("A".to_string()));
+    assert_eq!(alt_loc(7), Some("B".to_string()));
+    assert_eq!(alt_loc(4), None);
     let raw_structure = read_text(&mmcif(&atoms, &conn("B")), 0).unwrap();
     assert_eq!(bond_serials(&raw_structure), [(4,7)]);
     assert!(matches!(read_text(&mmcif(&atoms, &conn("C")), 0),

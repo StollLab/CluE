@@ -37,6 +37,22 @@ pub const KEY_PARTITION_PARTICLE: &str = "singles";
 pub const KEY_PARTITION_KMEANS: &str = "kmeans";
 pub const KEY_PARTITION_RESTRICTED_KMEANS: &str = "restricted_kmeans";
 
+// structure.infer_bonds and the keys and values of its table.
+pub const KEY_INFER_BONDS: &str = "infer_bonds";
+pub const KEY_INFER_WHERE: &str = "where";
+pub const KEY_INFER_RADII: &str = "radii";
+pub const KEY_INFER_FUDGE_FACTOR: &str = "fudge_factor";
+pub const KEY_INFER_TOLERANCE: &str = "tolerance";
+pub const KEY_INFER_MIN_DISTANCE: &str = "min_distance";
+pub const KEY_INFER_METAL_RADII: &str = "metal_radii";
+pub const KEY_INFER_WHERE_MISSING: &str = "missing";
+pub const KEY_INFER_WHERE_ADD: &str = "add";
+pub const KEY_INFER_WHERE_REPLACE: &str = "replace";
+pub const KEY_INFER_RADII_VDW: &str = "van-der-waals";
+pub const KEY_INFER_RADII_COVALENT: &str = "covalent";
+pub const KEY_INFER_METAL_LOW_SPIN: &str = "low-spin";
+pub const KEY_INFER_METAL_HIGH_SPIN: &str = "high-spin";
+
 pub const KEY_ORI_LEBEDEV: &str = "lebedev";
 pub const KEY_ORI_RANDOM: &str = "random";
 pub const KEY_ORI_FILE: &str = "file";

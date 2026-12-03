@@ -52,8 +52,11 @@ pub mod toml_keys;
 pub mod pulse_sequence;
 pub mod structure_files;
 pub mod validate;
+pub mod infer_bonds;
 
 pub use structure_files::{StructureFileSpec,StructureSource};
+pub use infer_bonds::{BondSelection,InferBonds,InferBondsSetting,MetalRadii,
+  RadiusTable};
 
 
 // Define the directory and file names used to save outputs.
@@ -112,6 +115,10 @@ pub struct Config{
   /// not positive, that distance is 0.01 angstroms
   /// (`raw_structure::site_tolerance()`).
   pub clash_distance_pbc: Option<f64>,
+  /// `structure.infer_bonds`: `None` until `set_defaults()`, which sets an
+  /// unset key to the default table; `InferBondsSetting::resolve()` gives
+  /// the settings with their defaults.
+  pub infer_bonds: Option<InferBondsSetting>,
   pub extracell_particles: Vec::<ParticleConfig>,
   /// The entries of structure.file (`expand_structure_files()`).
   pub structure_files: Option<Vec::<StructureFileSpec>>,
@@ -294,6 +301,11 @@ impl Config{
     }
     if self.clash_distance.is_none(){
       self.clash_distance = Some(1e-12);
+    }
+    if let InferBondsSetting::On(settings) = self.infer_bonds
+      .get_or_insert_with(|| InferBondsSetting::On(InferBonds::default()))
+    {
+      settings.set_defaults();
     }
     /*
     // Slow for large systems.   
@@ -1504,6 +1516,11 @@ impl Config{
 
     if let Some(clash_distance_pbc) = structure.clash_distance_pbc{
       self.clash_distance_pbc = Some(clash_distance_pbc*unit_of_distance);
+    }
+
+    if let Some(infer_bonds) = structure.infer_bonds{
+      self.infer_bonds = Some(InferBondsSetting::from_toml_value(infer_bonds,
+            unit_of_distance)?);
     }
 
     Ok(())

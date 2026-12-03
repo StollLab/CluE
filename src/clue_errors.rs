@@ -53,6 +53,7 @@ pub enum CluEError{
   CannotWriteFile(String,String),
   CompressedStructureFile(String),
   CentroidGroupHasDistanceSelection(String),
+  CellTooSmallForBondInference(String,f64,f64),
   CentroidOfNoParticles,
   CifCellConventionMismatch(String),
   CifInvalidCell(String,String),
@@ -487,6 +488,14 @@ size 1 to clusters of size n", file),
 
       CluEError::CannotWriteFile(file,reason) => write!(f,
           "cannot write to \"{}\": {}", file,reason),
+
+      CluEError::CellTooSmallForBondInference(file,width,cutoff) 
+        => write!(f,
+          "the unit cell of \"{}\" is {:.3} angstroms wide, less than twice \
+the largest bond cutoff of structure.infer_bonds ({:.3} angstroms), so an \
+atom could be bonded to two images of another atom; use a smaller \
+structure.infer_bonds.fudge_factor or tolerance, or \
+structure.infer_bonds = false", file, width, cutoff),
 
       CluEError::CentroidOfNoParticles => write!(f,
           "cannot find the centroid of an empty set of particles"),

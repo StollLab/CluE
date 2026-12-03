@@ -14,6 +14,43 @@ NOTE:
   renamed"); entries written before that name them include and exclude.
 
 ADDED:
+  structure.infer_bonds (plan_inferbonds.md): bonds inferred from 
+  interatomic distances, added to the bonds of the structure file before
+  molecules, methyl groups, [[groups]] selections and cosubstitution are
+  built from the bonds. Atoms i and j are bonded if 
+  min_distance <= d < fudge_factor*(r_i + r_j) + tolerance, with the
+  minimum-image distance if the file was expanded to P 1 with its
+  symmetry operators (Structure::symmetry_expanded) and fits its unit
+  cell, and the plain distance otherwise (no bonds across the cell
+  boundary of boxes packed without a margin); not between two
+  hydrogens, atoms of different alternate locations, electrons, free 
+  cations (Li, Na, K, Rb, Cs, Mg, Ca, Sr, Ba) or atoms whose element has
+  no radius (a message names them); a hydrogen with several inferred
+  bonds keeps the shortest. A warning names carbon and nitrogen atoms
+  with more than four bonds, at least one of them inferred, since such
+  an atom is not the centre of a methyl or NH3+ rotor. The value is false, true or a table with the keys where 
+  ("missing", the default: only bonds to atoms without a bond in the 
+  file; "add"; "replace"), radii ("covalent", the default: Cordero et
+  al. 2008; "van-der-waals": Mantina et al. 2009, and Alvarez 2013,
+  Table 1, for the elements Mantina lacks), fudge_factor and tolerance
+  (1.0 and 0.45 Å with covalent radii, 0.55 and 0 with van der Waals
+  radii), min_distance (0.4 Å) and metal_radii ("low-spin" or "high-spin"
+  Cordero radii of Mn, Fe, Co; covalent radii only). Covalent radii are
+  the default because 0.55 times the van der Waals radii misses S-S bonds
+  longer than 1.98 Å, such as that of the spin label R1. For a
+  symmetry-expanded file, a unit cell narrower than twice the largest
+  cutoff is an error (new error CellTooSmallForBondInference).
+  One message per structure gives the number of inferred bonds. New
+  modules structure::atomic_radii, structure::infer_bonds, 
+  structure::bins (the binning of extended_structure.rs, moved), and
+  config::infer_bonds.
+
+  Particle::alt_loc: the alternate location, read from PDB column 17
+  (altLoc), mmCIF _atom_site.label_alt_id, and core CIF 
+  _atom_site_disorder_group (group 0, ".", "?" and negative groups are no
+  alternate location; atoms with negative groups are reported). Atoms of
+  different alternate locations get no inferred bonds.
+
   output.primary_cell (plan_output.md, default true):
   primary_cell.pdb, written once per structure in structure_<n>/. It 
   holds the detected
@@ -288,6 +325,19 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  Bonds are inferred by default (structure.infer_bonds, where = 
+  "missing"): atoms without a bond in the structure file (standard 
+  residues of wwPDB files, riding hydrogens of SHELXL files, files without
+  CONECT records) get bonds from distances, so their molecules, methyl
+  groups and bonded_to selections change. Files in which every atom has a
+  bond are unchanged; the reference tests (test_1omp, test_gcce, 
+  test_1omp_mmcif) give the same signals. structure.infer_bonds = false
+  restores the old behavior. The new setting enters the physics 
+  fingerprint, so output directories of earlier builds are not resumed 
+  (OutputConfigMismatch), and the default output directory name changes.
+  The message about hydrogens without _geom_bond bonds in core CIF files
+  says that their bonds are inferred.
+
   structure_pdb.pdb is renamed bath_spins.pdb, and the key
   output.structure_pdb is renamed output.bath_spins; it is now off by
   default. The contents are unchanged: the detected spin and the active
@@ -1222,6 +1272,13 @@ REMOVED:
   ParticleFilter::from_toml_table() and set_from_toml_table() are replaced
   by from_toml_tables() and set_from_toml_tables(), which read the
   include and exclude tables of a group.
+
+FIXED:
+  Element symbols: "Mg" did not parse, so structure readers left out
+  magnesium atoms as unknown elements ("Could not parse ... element");
+  magnesium is now read, and its spin-5/2 isotope 25Mg can enter the
+  bath. Element::Hassium was written as "Ha"; it is now "Hs", the symbol
+  it is read from. A test checks that every symbol reads back as itself.
 --------------------------------------------------------------------------------
 CluE Oxide: 0.2.3-alpha.5
 

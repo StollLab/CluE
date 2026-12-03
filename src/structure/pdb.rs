@@ -751,6 +751,8 @@ fn parse_atom_line(line: &str, context: &AtomNameContext)
   let name = name_columns.map(|s| s.trim().to_string());
   let residue = columns(18,20)?.map(|s| s.trim().to_string());
   let chain_id = columns(22,22)?.map(|s| s.to_string());
+  let alt_loc = columns(17,17)?.map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
   let residue_sequence_number = columns(23,26)?
     .and_then(|s| s.trim().parse::<u32>().ok());
 
@@ -779,6 +781,7 @@ fn parse_atom_line(line: &str, context: &AtomNameContext)
       residue,
       residue_sequence_number,
       chain_id,
+      alt_loc,
       //state: Vec::<Complex64>::new(),
       })
 }
@@ -1340,6 +1343,14 @@ mod tests {
     assert_eq!(particle.residue_sequence_number, Some(12));
     assert_eq!(particle.coordinates, 
         Vector3D::from([1.0, -2.5, 30.25]).scale(ANGSTROM));
+    // Column 17 (altLoc) is blank: no alternate location.
+    assert_eq!(&line[16..17], " ");
+    assert_eq!(particle.alt_loc, None);
+    let mut with_alt_loc = line.clone();
+    with_alt_loc.replace_range(16..17, "B");
+    let particle = parse_atom_line(&with_alt_loc, &layout_context()).unwrap();
+    assert_eq!(particle.alt_loc, Some("B".to_string()));
+    assert_eq!(particle.residue, Some("SOL".to_string()));
 
     // The element is in column 77 and trailing spaces are removed.
     let line = atom_line(" CA ", "C ");
@@ -2200,11 +2211,15 @@ mod tests {
     use crate::io::FromTOMLString;
     use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
 
-    for replicate in ["false","true"]{
+    // With the bonds of the file, and with inferred bonds only.
+    for (replicate, infer_bonds) in [("false", "true"), ("true", "true"),
+      ("false", "{where = \"replace\"}"), ("true", "{where = \"replace\"}")]
+    {
       let mut config = Config::from_toml_string(&format!(r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 80
         structure.replicate_unit_cell = {}
+        structure.infer_bonds = {}
         detected_spin.position = [28,29]
         pulse_sequence.number_timepoints = [101]
         pulse_sequence.tau_increments = [1e-1]
@@ -2215,7 +2230,7 @@ mod tests {
         [[groups]]
         name = "tempo_h"
         require.elements = ["H"]
-        "##, replicate)).unwrap();
+        "##, replicate, infer_bonds)).unwrap();
       config.set_defaults().unwrap();
 
       let mut rng = ChaCha20Rng::seed_from_u64(0);

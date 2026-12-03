@@ -6,10 +6,9 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `7473cd7e026fc91dee836734202f7df350264109` (`7473cd7`, "removed outdated
-> manual", branch `dev`, crate version `1.0.0-dev`), with the uncommitted
-> changes of `plan_output.md` (the `[output]` switches, and the removal of
-> `output.info`) included. Keys,
+> `d3de3a7a729e5c3e2e5c70f7885a0f0429201f30` (`d3de3a7`, "clippy", branch
+> `dev`, crate version `1.0.0-dev`), with the uncommitted changes of
+> `plan_inferbonds.md` (`structure.infer_bonds`) included. Keys,
 > defaults, or behavior added or changed after that are not covered.
 
 The sources of truth are:
@@ -23,6 +22,7 @@ The sources of truth are:
 | `[[groups]]` | `src/config/particle_config.rs`, `src/structure/particle_filter.rs` |
 | `pulse_sequence.sequence` | `src/config/pulse_sequence.rs` |
 | `structure.file` | `src/config/structure_files.rs` |
+| `structure.infer_bonds` | `src/config/infer_bonds.rs`, `src/structure/infer_bonds.rs`, `src/structure/atomic_radii.rs` |
 
 ## Contents
 
@@ -145,6 +145,7 @@ time unit is also used for the time column of the output signal files.
 | `pdb_model_index` | non-negative integer | `0` | Model to read: the n-th `MODEL`/`ENDMDL` block of a PDB file, or the n-th distinct `_atom_site.pdbx_PDB_model_num` (in order of first appearance) of a PDBx/mmCIF file. A core CIF file has one model. |
 | `replicate_unit_cell` | `true`, `false`, or `[n1, n2, n3]` | `true` | Periodic replication of the unit cell. `true`: as many cells as needed to fill `radius`. `false`: no replication. `[n1, n2, n3]`: that many extra cells on each side along each cell edge (integers 0 ≤ n ≤ 2147483647); a message is printed if fewer than needed to fill `radius`. Without cell information, nothing is replicated. Replicating a structure whose space group is not P 1 is an error. |
 | `clash_distance` | number (distance) | `0.01` Å (1e-12 m) | If two active particles of the primary cell are closer than this, the run stops with an error naming them. A non-positive value disables the check. |
+| `infer_bonds` | `true`, `false`, or a table | `true` (the table with its defaults) | Bonds inferred from interatomic distances, added to the bonds of the structure file; see below. `false`: bonds of the file only. |
 | `clash_distance_pbc` | number (distance) | unset | Two uses. (1) With replication, an active particle in another unit cell that is closer than this to an active particle of a lower-numbered cell is made inactive; unset, 0, or non-finite disables this. (2) When a file is expanded with its symmetry operators (CIF symmetry, PDB `REMARK 290 SMTRY`), symmetry images closer than this are one site; if unset, not finite, or not positive, 0.01 Å is used. |
 
 ### `structure.file`
@@ -182,6 +183,92 @@ file = [{file = "a.pdb", weight = 2.0},    # entries with weights
 - With more than one structure file, `cluster_expansion.clustering.file` and
   a csv `cluster_expansion.clustering.partition_table` are not allowed
   (they refer to the atoms of one structure).
+
+### `structure.infer_bonds`
+
+CluE builds molecules, makes them whole across the cell boundary, finds
+methyl and NH3+ rotors, and evaluates `bonded_to` selections, `same_molecule`
+cosubstitution, and `*_bonded_to` / `*_same_molecule_as` tensor axes from
+the bonds. The bonds of the file are PDB `CONECT` records, mmCIF
+`_chem_comp_bond` and covalent `_struct_conn` rows, and core CIF `_geom_bond`
+rows. `infer_bonds` adds bonds from distances, before any of these are
+built. Its table (`[structure.infer_bonds]`, an inline table, or dotted keys
+such as `infer_bonds.where = "add"` in `[structure]`) has these keys, all
+optional:
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `where` | `"missing"`, `"add"`, `"replace"` | `"missing"` | `"missing"`: a bond is inferred only if at least one of the two atoms has no bond in the file; a file in which every atom has a bond is unchanged. `"add"`: every inferred bond, together with the bonds of the file. `"replace"`: inferred bonds only; the bonds of the file are not used. |
+| `radii` | `"covalent"`, `"van-der-waals"` | `"covalent"` | Atomic radii. Covalent: Cordero et al. 2008 (DOI 10.1039/b801115j, Table 2; C sp3), Z = 1–96. Van der Waals: Mantina et al. 2009 (DOI 10.1021/jp8111556, Table 12; 44 main-group elements), Alvarez 2013 (DOI 10.1039/c3dt50599e, Table 1) for the other elements (for Ac, Pa, Cm, Bk, Cf, Es rough estimates); none for Pm and Z ≥ 100. |
+| `fudge_factor` | number > 0 | `1.0` with covalent radii, `0.55` with van der Waals radii | Factor on the sum of the radii. |
+| `tolerance` | number ≥ 0 (distance) | `0.45` Å with covalent radii, `0` with van der Waals radii | Added to the scaled sum of the radii. |
+| `min_distance` | number ≥ 0 (distance) | `0.4` Å | Atoms closer than this are not bonded. |
+| `metal_radii` | `"low-spin"`, `"high-spin"` | `"low-spin"` (with covalent radii) | Cordero radius of Mn, Fe, Co. Only with covalent radii: with `radii = "van-der-waals"` it is an error. The low-spin radius is wrong for high-spin centres such as Mn(II) and Fe(III). |
+
+Rule: atoms i and j are bonded if
+`min_distance <= d < fudge_factor*(r_i + r_j) + tolerance`, where d is the
+minimum-image distance if the file was expanded to P 1 with its symmetry
+operators (CIF symmetry operators, PDB `REMARK 290 SMTRY`; the expansion
+moves images into the unit cell and so splits molecules across the cell
+boundary) and the structure fits its cell (it spans at most two cells along
+each edge), and the plain distance otherwise. Atoms of a file without
+symmetry expansion are taken as placed, so no bonds are inferred across the
+cell boundary: boxes packed without a margin at the cell faces have atoms
+that overlap periodic images of other atoms, which minimum-image distances
+would bond. A molecule that such a file splits across the boundary gets
+no inferred bonds across it; give those bonds in the file, or write the
+molecule whole. The user's `fudge_factor` and `tolerance` are used as given
+with either radius table. Not bonded: two hydrogens (including D and T); atoms whose
+alternate locations differ (both set: PDB altLoc, mmCIF
+`_atom_site.label_alt_id`, core CIF `_atom_site_disorder_group` other than
+0, `.`, `?`, or a negative group); electrons; free cations (Li, Na, K, Rb,
+Cs, Mg, Ca, Sr, Ba), which keep their file bonds except with `"replace"`
+(Li, Rb, Cs, and Ba have covalent cutoffs to carbon of up to 3.65 Å, so a
+counterion would otherwise be bonded to a nearby methyl carbon; bonds of
+organolithium compounds are therefore not inferred); and atoms whose
+element has no radius in the table (a message names the element and, if
+the other table has a radius, suggests it). Then a hydrogen with more than
+one inferred bond keeps only the shortest (bonds of the file are not
+removed). Coordinates, isotopes, and couplings are not changed.
+
+The default, covalent radii with `1.0`, `0.45` Å, and `0.4` Å, is the
+connect-the-dots rule of RDKit and Open Babel. Van der Waals radii with
+`0.55` have the rule and factor of the bond guessing of MDAnalysis
+(`guess_bonds`; its radius table differs from Mantina's for some elements,
+e.g. Br 1.85 Å against 1.83 Å); with them, an S–S bond longer than 1.98 Å
+(0.55·(1.80 + 1.80) Å), such as the 1.999 Å S–S bond of the spin label R1
+in `assets/1omp_K26R1_0.003228966616048703.pdb`, is not inferred, and a
+Zn–Zn bond longer than 2.63 Å is not either.
+
+One message per structure gives the number of inferred bonds and of file
+bonds, the radii used, the hydrogens that kept their shortest bond, the
+hydrogens without any bond, and the free cations; with `"missing"` and every
+atom bonded in the file, one short line says that no bonds were inferred.
+A warning follows if a carbon or nitrogen atom has more than four bonds,
+at least one of them inferred, and names the elements of the inferred
+partners: such an atom is not the centre of a methyl or NH3+ rotor
+(exchange group). Bonds are not removed.
+
+For a symmetry-expanded file, a unit cell narrower (perpendicular width)
+than twice the largest cutoff
+`fudge_factor*2*r_max + tolerance` (r_max: the largest radius of the
+elements present) is an error, since an atom could be bonded to two images
+of another atom. `infer_bonds` enters the physics fingerprint, so an output
+directory is resumed only with the same setting.
+
+```toml
+[structure]
+file = "md_snapshot.pdb"
+infer_bonds = false                 # bonds of the file only
+```
+
+```toml
+[structure]
+file = "1abc.pdb"
+infer_bonds.where = "add"
+infer_bonds.radii = "covalent"      # fudge_factor 1.0, tolerance 0.45 Å
+infer_bonds.metal_radii = "high-spin"
+```
 
 ## 5. `[detected_spin]`
 
@@ -599,6 +686,10 @@ a run); all problems are reported together.
   not be set, `max_cluster_size` ≤ 2, `partitioning` must be `"singles"`;
   only `sequence = "hahn"` (or `"cp-1"`) is supported (checked at run time).
 - `mean_fields = true` with `ensemble = true` is an error.
+- `structure.infer_bonds`: `fudge_factor` must be a positive number,
+  `tolerance` and `min_distance` must be finite and ≥ 0, and `metal_radii`
+  requires `radii = "covalent"`. Its type and strings (`where`, `radii`,
+  `metal_radii`) are checked when the input is parsed.
 - `cluster_expansion.clustering.file` and a csv `partition_table` must
   exist, and are not allowed with more than one structure file.
 

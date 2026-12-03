@@ -11,6 +11,10 @@ use crate::isotopes::Isotope;
 /// 'serial' is the PDB serial ID.
 /// 'residue' is the PDB residue.
 /// 'residue_sequence_number' is the PDB residue sequence number.
+/// `alt_loc` is the alternate location (PDB altLoc, mmCIF
+/// `_atom_site.label_alt_id`, or a positive core CIF
+/// `_atom_site_disorder_group`); atoms of different alternate locations
+/// get no inferred bonds (`Structure::infer_bonds()`).
 #[derive(Debug,Clone)]
 pub struct Particle{
   pub element: Element,
@@ -23,6 +27,7 @@ pub struct Particle{
   pub residue: Option<String>,
   pub residue_sequence_number: Option<u32>,
   pub chain_id: Option<String>,
+  pub alt_loc: Option<String>,
 
   //pub state: Vec::<Complex64>,
 
@@ -45,6 +50,7 @@ impl Particle{
       residue: None,
       residue_sequence_number: None,
       chain_id: None,
+      alt_loc: None,
       //state: Vec::<Complex64>::new(),
     }
   }

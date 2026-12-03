@@ -1,8 +1,11 @@
+pub mod atomic_radii;
+pub mod bins;
 pub mod cell;
 pub mod cif;
 pub mod raw_structure;
 pub mod symmetry;
 pub mod gro;
+pub mod infer_bonds;
 pub mod pdb;
 pub mod extended_structure;
 pub mod primary_structure;
@@ -121,6 +124,9 @@ impl DetectedSpin{
 /// `extracell_cosubstitution_groups`.
 /// `pdb_origin` is the origin of the pdb frame.
 /// `space_group` is the space group of the unit cell, if one is specified.
+/// `symmetry_expanded` is `true` if the structure file was expanded to 
+/// P 1 with its symmetry operators (`RawStructure::into_structure()`), so 
+/// that molecules can be split across the cell boundary.
 /// `primary_cell_indices` lists indices indicating the particle that each 
 /// particle is a periodic boundary condition copy of  
 /// `nth_active_to_reference_index` lists indices for display and output files.
@@ -145,6 +151,7 @@ pub struct Structure{
   extracell_group_indices: Vec::<usize>,
   pub pdb_origin: Vector3D,
   pub space_group: Option<String>,
+  pub symmetry_expanded: bool,
   primary_cell_indices: Vec::<usize>,
   pub nth_active_to_reference_index: Vec::<usize>,
   pub active_indices: Vec::<usize>,
@@ -186,6 +193,7 @@ impl Structure{
       particle_config_ids: Vec::<Option<usize>>::new(),
       pdb_origin: Vector3D::zeros(),
       space_group: None,
+      symmetry_expanded: false,
       primary_cell_indices: (0..n_particles).collect::<Vec::<usize>>(),
       nth_active_to_reference_index: Vec::<usize>::new(),
       active_indices: Vec::<usize>::new(),
@@ -223,6 +231,10 @@ impl Structure{
         config.clash_distance_pbc);
     let mut structure = read_structure_file(filename, model_idx,
         site_tolerance)?;
+
+    // Bonds from distances, before molecules, exchange groups, and groups
+    // are built from the bonds.
+    structure.infer_bonds(config, filename)?;
 
     structure.build_primary_structure(rng,config)?;
 

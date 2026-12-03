@@ -415,7 +415,7 @@ molecules whole across the cell boundary.", n_long, MAX_BOND/ANGSTROM);
  // This function searches through the structure and finds all methyl groups
  // and primary amonium groups, and returns the info as a 
  // `Vec::<ExchangeGroup>`.
- fn find_exchange_groups(&self) -> Vec::<ExchangeGroup> {
+ pub(crate) fn find_exchange_groups(&self) -> Vec::<ExchangeGroup> {
  
    // Five atoms are required to form a methyl group.
    let n_max: usize = self.number()/5;
@@ -780,6 +780,49 @@ mod tests{
       let idx_c = structure.connections.get_neighbors(h0).unwrap()[0];
       let r_c = &structure.bath_particles[idx_c].coordinates;
       assert!((exchange_group.centroid() - r_c).norm() < 1.1*ANGSTROM);
+    }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_inferred_bonds_split_tempo(){
+    // Bonds inferred across the cell boundary of TEMPO without its bonds
+    // (where = "replace", van der Waals and covalent radii) are the bonds
+    // of the file; the molecule is made whole, and its four methyl rotors
+    // are found.
+    use crate::config::{BondSelection,InferBonds,RadiusTable};
+    let file_bonds = |structure: &Structure| (0..structure.number())
+      .flat_map(|ii| structure.connections.get_neighbors(ii).unwrap().iter()
+          .filter(move |&&jj| jj > ii).map(move |&jj| (ii,jj)))
+      .collect::<Vec::<(usize,usize)>>();
+    for radii in [RadiusTable::VanDerWaals, RadiusTable::Covalent]{
+      let (mut structure, r_original) = split_tempo(None);
+      // Bonds across the cell boundary are inferred only in structures 
+      // expanded with symmetry operators, which split molecules this way.
+      structure.symmetry_expanded = true;
+      let expected = file_bonds(&structure);
+      structure.connections = AdjacencyList::with_capacity(structure.number());
+      let settings = InferBonds{selection: Some(BondSelection::Replace),
+        radii: Some(radii), ..InferBonds::default()};
+      structure.infer_bonds_with(&settings, "TEMPO.pdb").unwrap();
+      assert_eq!(file_bonds(&structure), expected, "{:?}", radii);
+
+      let mut whole = structure.clone();
+      (whole.molecules, whole.molecule_ids)
+        = separate_into_connected_subgraphs(&whole.connections);
+      whole.reconnect_bonds(&Config::new()).unwrap();
+      assert_coordinates(&whole,&r_original);
+
+      // build_primary_structure() also moves the origin to the detected
+      // spin.
+      let mut rng = ChaCha20Rng::seed_from_u64(0);
+      let mut config = Config::new();
+      config.detected_spin_position = Some(
+          DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+      config.set_defaults().unwrap();
+      structure.build_primary_structure(&mut rng, &config).unwrap();
+      assert_eq!(structure.count_long_bonds(3.0*ANGSTROM),0);
+      assert_eq!(structure.exchange_groups.as_ref().unwrap()
+          .exchange_groups.len(), 4);
     }
   }
 

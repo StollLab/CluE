@@ -83,6 +83,9 @@ pub struct StructureTOML{
   /// Also the distance within which symmetry images of one atom are one
   /// site (see `Config::clash_distance_pbc`).
   pub clash_distance_pbc: Option<f64>,
+  /// `false`, `true`, or a table; converted by
+  /// `InferBondsSetting::from_toml_value()`.
+  pub infer_bonds: Option<toml::Value>,
 }
 //------------------------------------------------------------------------------
 /// `ConditionsTOML` holds the [conditions] table: the sample conditions.
