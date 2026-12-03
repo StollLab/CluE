@@ -4,9 +4,10 @@ use crate::elements::Element;
 use crate::physical_constants::ANGSTROM;
 use crate::space_3d::Vector3D;
 use crate::structure::cell::cell_edges_from_parameters;
-use crate::structure::cif::{SPACE_GROUP, TaggedColumn, check_same_loop,
-  column_number, identity_code, optional_column, read_code, read_operators,
-  required_column, single_value};
+use crate::structure::cif::{SpaceGroupOperators, TaggedColumn,
+  check_same_loop, column_number, identity_code, optional_column, read_code,
+  read_operators, remove_bonds_to_other_operators, required_column,
+  single_value, space_group_operators};
 use crate::structure::cif::syntax::DataBlock;
 use crate::structure::particle::Particle;
 use crate::structure::pdb::{capitalize_element_symbol,
@@ -73,19 +74,21 @@ pub fn is_mmcif(block: &DataBlock) -> bool{
 ///
 /// The cell (`_cell`) has the convention of PDB files; if the file gives
 /// `_atom_sites.fract_transf_matrix`, it must match.
+/// Without an operator loop, the symmetry operators come from the space
+/// group symbol (`cif::space_group_operators()`), and bonds with codes of
+/// other operators than the first are left out.
 pub fn read_mmcif(block: &DataBlock, filename: &str, model_idx: usize)
   -> Result<RawStructure,CluEError>
 {
   let cell_edges = read_cell(block, filename)?;
 
-  let (operators, operator_ids) = read_operators(block, filename)?;
-  let space_group = match block.find_tag(&SPACE_GROUP){
-      Some(tag) => single_value(block, tag, filename)?,
-      None => None,
-    }
-    .and_then(|value| value.as_str())
-    .map(|name| name.trim().to_string())
-    .filter(|name| !name.is_empty());
+  // Symmetry operators, with their IDs, or from the space group symbol.
+  let (listed_operators, operator_ids) = read_operators(block, filename)?;
+  let SpaceGroupOperators{space_group, operators, from_symbol, message}
+    = space_group_operators(block, filename, listed_operators, &cell_edges)?;
+  if let Some(message) = message{
+    clue_println!("{}", message);
+  }
 
   let atoms = read_atoms(block, filename, model_idx)?;
 
@@ -97,6 +100,9 @@ pub fn read_mmcif(block: &DataBlock, filename: &str, model_idx: usize)
   }
   bonds.extend(struct_conn_bonds(block, filename, &atoms, &operators,
         &operator_ids)?);
+  if from_symbol{
+    bonds = remove_bonds_to_other_operators(bonds, filename);
+  }
 
   report_residues_without_bonds(&atoms, &bonds, filename);
 
@@ -108,7 +114,8 @@ pub fn read_mmcif(block: &DataBlock, filename: &str, model_idx: usize)
     cell_edges,
     space_group,
     operators,
-    operators_from_symbol: false,
+    operators_from_symbol: from_symbol,
+    cell_frame_error: None,
   })
 }
 //------------------------------------------------------------------------------

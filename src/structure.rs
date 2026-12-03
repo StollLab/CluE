@@ -128,6 +128,10 @@ impl DetectedSpin{
 /// `symmetry_expanded` is `true` if the structure file was expanded to 
 /// P 1 with its symmetry operators (`RawStructure::into_structure()`), so 
 /// that molecules can be split across the cell boundary.
+/// `cell_frame_error` is the error to stop with if the unit cell is used
+/// (molecules made whole across the cell boundary, or the cell replicated),
+/// when the structure file says that its coordinates may be in another frame
+/// than the one of the cell (`RawStructure::cell_frame_error`).
 /// `primary_cell_indices` lists indices indicating the particle that each 
 /// particle is a periodic boundary condition copy of  
 /// `nth_active_to_reference_index` lists indices for display and output files.
@@ -153,6 +157,7 @@ pub struct Structure{
   pub pdb_origin: Vector3D,
   pub space_group: Option<String>,
   pub symmetry_expanded: bool,
+  pub cell_frame_error: Option<CluEError>,
   primary_cell_indices: Vec::<usize>,
   pub nth_active_to_reference_index: Vec::<usize>,
   pub active_indices: Vec::<usize>,
@@ -195,6 +200,7 @@ impl Structure{
       pdb_origin: Vector3D::zeros(),
       space_group: None,
       symmetry_expanded: false,
+      cell_frame_error: None,
       primary_cell_indices: (0..n_particles).collect::<Vec::<usize>>(),
       nth_active_to_reference_index: Vec::<usize>::new(),
       active_indices: Vec::<usize>::new(),

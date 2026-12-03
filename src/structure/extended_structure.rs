@@ -808,6 +808,11 @@ Periodic boudary conditions will not be applied.");
       return Err(CluEError::WrongNumberOfCellEdges(cell_edges.len()));
     }
 
+    // The lattice translations must be in the frame of the coordinates.
+    if let Some(err) = &self.cell_frame_error{
+      return Err(err.clone());
+    }
+
     // Only lattice translations are applied, so other symmetry operations
     // of the space group would be missing.
     if let Some(space_group) = &self.space_group{
@@ -2005,6 +2010,39 @@ mod tests{
       structure.build_primary_structure(&mut rng,&config).unwrap();
       let result = structure.build_extended_structure(&mut rng,&config);
       assert_eq!(result,expected);
+    }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_cell_frame_error(){
+    // A unit cell that may be in another frame than the coordinates (PDB
+    // SCALE records that do not fit CRYST1) stops a run that uses it:
+    // making molecules whole (reconnect_bonds) and replicating the cell
+    // (set_cell_shifts). Without replication the run goes on without the
+    // cell.
+    let error = CluEError::PdbScaleMismatch("TEMPO.pdb".to_string(),
+        "SCALE3 is missing".to_string());
+    for replicate in ["true", "false"]{
+      let config = Config::from_toml_string(&format!(r##"
+          structure.file = "assets/TEMPO.pdb"
+          structure.radius = 20
+          detected_spin.position = [28,29]
+          structure.replicate_unit_cell = {}
+          "##,replicate)).unwrap();
+      let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
+      assert_eq!(structure.cell_frame_error, None);
+      structure.cell_frame_error = Some(error.clone());
+      let mut rng = ChaCha20Rng::seed_from_u64(0);
+      let result = structure.build_primary_structure(&mut rng,&config);
+      if replicate == "true"{
+        assert_eq!(result, Err(error.clone()));
+        // set_cell_shifts() checks it too.
+        assert_eq!(structure.set_cell_shifts(&config), Err(error.clone()));
+        continue;
+      }
+      result.unwrap();
+      structure.build_extended_structure(&mut rng,&config).unwrap();
+      assert_eq!(structure.cell_offsets, vec![Vector3D::zeros()]);
     }
   }
   //----------------------------------------------------------------------------

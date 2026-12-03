@@ -91,10 +91,16 @@ pub struct RawBond{
 /// that the operator of a `SymmetryCode` with `operator = n` is
 /// `operators[n]`; it is empty if the file lists none.
 /// `operators_from_symbol` is `true` if `operators` were generated from the
-/// space group symbol (PDB CRYST1) rather than listed in the file; then
+/// space group symbol (PDB CRYST1; CIF Hall or Hermann-Mauguin symbol
+/// without an operator loop) rather than listed in the file; then
 /// overlapping images of different atoms are an error
 /// (`OVERLAP_ERROR_FRACTION`), since the file may hold more than the
 /// asymmetric unit or use another origin choice.
+/// `cell_frame_error` is the error to stop with if the cell is used, when
+/// the file says that its coordinates may be in another frame than the one
+/// of `cell_edges` (PDB SCALE records that do not fit the CRYST1 cell): the
+/// expansion to P 1 is then this error, and otherwise the `Structure`
+/// keeps it (`Structure::cell_frame_error`).
 #[derive(Debug,Clone)]
 pub struct RawStructure{
   pub filename: String,
@@ -105,6 +111,7 @@ pub struct RawStructure{
   pub space_group: Option<String>,
   pub operators: Vec::<SymmetryOperation>,
   pub operators_from_symbol: bool,
+  pub cell_frame_error: Option<CluEError>,
 }
 //------------------------------------------------------------------------------
 impl RawStructure{
@@ -238,15 +245,21 @@ impl RawStructure{
     let mut structure = Structure::new(self.particles, connections,
         self.cell_edges);
     structure.space_group = self.space_group;
+    structure.cell_frame_error = self.cell_frame_error;
     (structure, report)
   }
   //----------------------------------------------------------------------------
   // This function expands the structure to space group P 1 with `operators`,
   // where `operators[identity]` is the identity, as described in
   // `into_structure()`.
+  // It errs with `cell_frame_error` if that is set, since the operators act
+  // in the frame of the cell.
   fn expand_to_p1(self, operators: &[SymmetryOperation], identity: usize,
       site_tolerance: f64) -> Result<(Structure,SymmetryReport),CluEError>
   {
+    if let Some(err) = self.cell_frame_error{
+      return Err(err);
+    }
     let Some(reciprocal) = reciprocal_vectors(&self.cell_edges) else{
       return Err(CluEError::SymmetryWithoutCell(self.filename.clone()));
     };
@@ -697,6 +710,7 @@ mod tests{
       space_group: Some("P 4".to_string()),
       operators,
       operators_from_symbol: false,
+      cell_frame_error: None,
     }
   }
   //----------------------------------------------------------------------------

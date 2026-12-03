@@ -3,9 +3,10 @@ use crate::clue_errors::CluEError;
 use crate::elements::Element;
 use crate::space_3d::Vector3D;
 use crate::structure::cell::cell_edges_from_parameters;
-use crate::structure::cif::{SPACE_GROUP, TaggedColumn, column_number,
-  identity_code, optional_column, read_code, read_operators, required_column,
-  single_number, single_value};
+use crate::structure::cif::{SpaceGroupOperators, TaggedColumn,
+  column_number, identity_code, optional_column, read_code, read_operators,
+  remove_bonds_to_other_operators, required_column, single_number,
+  space_group_operators};
 use crate::structure::cif::syntax::{DataBlock, Value};
 use crate::structure::infer_bonds::{count_with_noun, singular_or_plural};
 use crate::structure::particle::Particle;
@@ -91,7 +92,9 @@ pub fn is_core_cif(block: &DataBlock) -> bool{
 /// `cell_edges_from_parameters()`.
 /// The symmetry operators, space group, site symmetry (decision D4 of
 /// plan_cif.md), and `_geom_bond` bonds with their symmetry codes are read
-/// for `RawStructure::into_structure()`.
+/// for `RawStructure::into_structure()`. Without an operator loop, the
+/// operators come from the space group symbol (`cif::space_group_operators()`),
+/// and bonds with codes of other operators than the first are left out.
 /// Only bonds written in the file are used, so hydrogen atoms without
 /// `_geom_bond` entries are reported (SHELXL leaves out bonds to riding
 /// hydrogen atoms by default).
@@ -117,20 +120,21 @@ pub fn read_core_cif(block: &DataBlock, filename: &str, model_idx: usize)
           block.name().to_string()));
   }
 
-  // Symmetry operators, with their IDs.
-  let (operators, operator_ids) = read_operators(block, filename)?;
-  let space_group = match block.find_tag(&SPACE_GROUP){
-      Some(tag) => single_value(block, tag, filename)?,
-      None => None,
-    }
-    .and_then(|value| value.as_str())
-    .map(|name| name.trim().to_string())
-    .filter(|name| !name.is_empty());
+  // Symmetry operators, with their IDs, or from the space group symbol.
+  let (listed_operators, operator_ids) = read_operators(block, filename)?;
+  let SpaceGroupOperators{space_group, operators, from_symbol, message}
+    = space_group_operators(block, filename, listed_operators, &cell_edges)?;
+  if let Some(message) = message{
+    clue_println!("{}", message);
+  }
 
   let atoms = read_atoms(block, filename, &cell_edges)?;
 
-  let bonds = read_bonds(block, filename, &atoms, &operators,
+  let mut bonds = read_bonds(block, filename, &atoms, &operators,
       &operator_ids)?;
+  if from_symbol{
+    bonds = remove_bonds_to_other_operators(bonds, filename);
+  }
 
   let raw_structure = RawStructure{
     filename: filename.to_string(),
@@ -140,7 +144,8 @@ pub fn read_core_cif(block: &DataBlock, filename: &str, model_idx: usize)
     cell_edges,
     space_group,
     operators,
-    operators_from_symbol: false,
+    operators_from_symbol: from_symbol,
+    cell_frame_error: None,
   };
 
   let (n_without_bonds, n_hydrogen) = hydrogens_without_bonds(&raw_structure);
@@ -620,6 +625,87 @@ _cell_angle_gamma 90\n{}\n", body)
     assert_eq!(read_core_cif(atom_block(&document, cif_2).unwrap(), cif_2, 0)
         .unwrap_err(), CluEError::CifUnexpectedValueType(cif_2.to_string(),
           "_cell.length_a".to_string(), 82));
+  }
+  //----------------------------------------------------------------------------
+  // Test 9 of plan_pdb_symmetry.md: the VO file without its operator loop,
+  // with only its Hermann-Mauguin symbol "P4" or only the Hall symbol 
+  // "P 4", gives the structure of the file with the loop. The loop is put
+  // in the order of the operators of "P 4" in the table of settings, which
+  // numbers the images. Without the loop, the 36 _geom_bond rows with codes
+  // of operators 2 to 4 are left out (`remove_bonds_to_other_operators()`),
+  // so the file with the loop is compared without them.
+  #[test]
+  fn test_symbol_only_vo_file(){
+    use crate::structure::space_group::operators_from_symbol;
+    // The file has CRLF line ends; CIF reads LF the same.
+    let text = std::fs::read_to_string(VO_FILE).unwrap().replace("\r\n", "\n");
+    let loop_lines = [" 'x, y, z' ", " '-x, -y, z' ", " '-y, x, z' ",
+      " 'y, -x, z' "];
+    let loop_text = format!("loop_ \n _symmetry_equiv_pos_as_xyz \n{}\n",
+        loop_lines.join("\n"));
+    assert_eq!(text.matches(&loop_text).count(), 1);
+    let hermann_mauguin = "_symmetry_space_group_name_H-M    P4 \n";
+    assert_eq!(text.matches(hermann_mauguin).count(), 1);
+
+    let cell = cell_edges_from_parameters(16.644, 16.644, 13.854, 90.0, 90.0,
+        90.0);
+    let table = operators_from_symbol("P 4", &cell, VO_FILE).unwrap()
+      .operators;
+    let mut ordered = loop_lines.to_vec();
+    ordered.sort_by_key(|line| {
+      let op = SymmetryOperation::parse(line.trim().trim_matches('\'')).unwrap();
+      table.iter().position(|other| *other == op).unwrap()
+    });
+    assert_ne!(ordered, loop_lines, "the test needs another order");
+    let ordered_loop = format!("loop_ \n _symmetry_equiv_pos_as_xyz \n{}\n",
+        ordered.join("\n"));
+
+    let read = |text: &str| -> (Structure, bool){
+      let document = Document::parse(text, VO_FILE).unwrap();
+      let raw = read_core_cif(atom_block(&document, VO_FILE).unwrap(),
+          VO_FILE, 0).unwrap();
+      let from_symbol = raw.operators_from_symbol;
+      (raw.into_structure(site_tolerance(None)).unwrap(), from_symbol)
+    };
+    // _geom_bond rows: label, label, distance, code, flag.
+    let is_other_operator_bond = |line: &str| {
+      let tokens = line.split_whitespace().collect::<Vec::<&str>>();
+      tokens.len() == 5 && tokens[4] == "?" && tokens[3] != "."
+        && SymmetryCode::parse(tokens[3]).unwrap().operator != 0
+    };
+    assert_eq!(text.lines().filter(|line| is_other_operator_bond(line))
+        .count(), 36);
+    let strip = |text: &str| text.lines()
+      .filter(|line| !is_other_operator_bond(line))
+      .collect::<Vec::<&str>>().join("\n");
+
+    let (expected, from_symbol) = read(&strip(&text.replace(&loop_text,
+          &ordered_loop)));
+    assert!(!from_symbol);
+    assert_eq!(expected.bath_particles.len(), 126);
+
+    let without_loop = text.replace(&loop_text, "");
+    let hall = without_loop.replace(hermann_mauguin,
+        "_symmetry_space_group_name_Hall ' P 4'\n");
+    for variant in [without_loop.clone(), strip(&without_loop), hall]{
+      let (structure, from_symbol) = read(&variant);
+      assert!(from_symbol);
+      assert_eq!(structure.bath_particles.len(), 126);
+      for (p, q) in structure.bath_particles.iter()
+        .zip(expected.bath_particles.iter())
+      {
+        assert_eq!(p.coordinates.elements, q.coordinates.elements);
+        assert_eq!((&p.name, p.serial, p.element, p.symmetry_image),
+            (&q.name, q.serial, q.element, q.symmetry_image));
+      }
+      for idx in 0..126{
+        assert_eq!(structure.connections.get_neighbors(idx),
+            expected.connections.get_neighbors(idx));
+      }
+      assert_eq!(structure.cell_offsets, expected.cell_offsets);
+      assert_eq!(structure.space_group, Some("P 1".to_string()));
+      assert!(structure.symmetry_expanded);
+    }
   }
   //----------------------------------------------------------------------------
   #[test]

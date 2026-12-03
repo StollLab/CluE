@@ -278,8 +278,9 @@ so require.{} cannot select {}.",
   // particle it is bonded to, and the search continues from that particle.
   // Particles are only moved by lattice vectors, so the periodic system is
   // unchanged, and molecules that are already whole are not moved.
-  // A unit cell much smaller than the structure is an error, unless 
-  // replicate_unit_cell = false, where the particles are left in place.
+  // A unit cell much smaller than the structure, or one whose frame may
+  // differ from that of the coordinates (`cell_frame_error`), is an error,
+  // unless replicate_unit_cell = false, where the particles are left in place.
   fn reconnect_bonds(&mut self, config: &Config) -> Result<(),CluEError>
   {
 
@@ -302,6 +303,17 @@ Molecules will not be made whole across the cell boundary.");
     let a = self.cell_offsets[0].clone();
     let b = self.cell_offsets[1].clone();
     let c = self.cell_offsets[2].clone();
+
+    // The lattice vectors of a cell in another frame than the coordinates
+    // would also scramble the structure.
+    if let Some(err) = &self.cell_frame_error{
+      if config.replicate_unit_cell == Some(ReplicateUnitCell::No){
+        clue_println!("Warning: {}. Since structure.replicate_unit_cell = \
+false, molecules will not be made whole across the cell boundary.", err);
+        return Ok(());
+      }
+      return Err(err.clone());
+    }
 
     // Moving particles by the lattice vectors of a unit cell that does not 
     // describe the structure would scramble it. Without replication the

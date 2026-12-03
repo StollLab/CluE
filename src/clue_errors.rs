@@ -204,6 +204,8 @@ pub enum CluEError{
   NoUnitOfMagneticField,
   NoUnitOfTime,
   ParticlesClash(String,String,String,String,f64,f64),
+  PdbNcsCopiesMissing(String,u32),
+  PdbScaleMismatch(String,String),
   Python(String),
   ParticleIsNotActive(usize),
   PropagatorAndDensityNotSameDimension(usize,usize),
@@ -213,6 +215,7 @@ pub enum CluEError{
   SignalTauAxesLength(String,usize,usize,usize),
   SpaceGroupIncompatibleCell(String,String,String),
   SpaceGroupNotP1(String),
+  SpaceGroupNumberMismatch(String,String,u32,String,u16),
   SpinGridWeightsDoNotSumToOne(f64,f64),
   SpinAlreadyPartitioned(usize,i32),
   StructureGlobNoMatch(String),
@@ -1079,6 +1082,22 @@ lattice translation; list each operator once", op0, op1, file),
           "\"{}\" lists symmetry operators, but has no unit cell to apply \
 them in", file),
 
+      CluEError::PdbNcsCopiesMissing(file,serial) => write!(f,
+          "the MTRIX records of \"{}\" give the noncrystallographic \
+symmetry operator {} without its copies (column 60, iGiven, is not 1), so \
+the file holds only part of the asymmetric unit; CluE does not apply MTRIX \
+operators: write the copies that the operator generates into the file",
+          file, serial),
+
+      CluEError::PdbScaleMismatch(file,reason) => write!(f,
+          "the SCALE records of \"{}\" do not fit its CRYST1 unit cell: {}; \
+the coordinates may be in another frame than the one CluE builds from the \
+cell (a along x, b in the xy plane), in which the structure is expanded with \
+its symmetry operators, molecules are made whole, and the cell is \
+replicated. Write the coordinates in that frame with fitting SCALE records, \
+or, for a structure without symmetry operators, set \
+structure.replicate_unit_cell = false", file, reason),
+
       CluEError::ParticlesClash(idx0,elmt0,idx1,elmt1,r,r_clash) => write!(f,
           "{} ({}) and {} ({}) are {} Å apart, closer than the \
 clash distance of {} Å",idx0,elmt0,idx1,elmt1,r,r_clash),
@@ -1120,6 +1139,11 @@ entries, but the signals have {} time points",
 structure.replicate_unit_cell only applies lattice translations; expand the \
 structure to space group P 1 or set structure.replicate_unit_cell = false",
           space_group),
+
+      CluEError::SpaceGroupNumberMismatch(file,tag,given,symbol,number)
+        => write!(f,
+          "{} of \"{}\" is {}, but its space group \"{}\" is No. {}; \
+correct one of them", tag, file, given, symbol, number),
 
       CluEError::SpinGridWeightsDoNotSumToOne(sum,tolerance) => write!(f,
           "the weights of the detected spin grid sum to {}, which differs \
@@ -1552,6 +1576,23 @@ lattice translation; list each operator once"),
       (CluEError::SymmetryOperatorsWithoutIdentity(s("a.cif")),
        "the symmetry operators of \"a.cif\" do not include the identity \
 \"x,y,z\""),
+      (CluEError::PdbNcsCopiesMissing(s("a.pdb"),2),
+       "the MTRIX records of \"a.pdb\" give the noncrystallographic \
+symmetry operator 2 without its copies (column 60, iGiven, is not 1), so the \
+file holds only part of the asymmetric unit; CluE does not apply MTRIX \
+operators: write the copies that the operator generates into the file"),
+      (CluEError::PdbScaleMismatch(s("a.pdb"),s("SCALE2 is missing")),
+       "the SCALE records of \"a.pdb\" do not fit its CRYST1 unit cell: \
+SCALE2 is missing; the coordinates may be in another frame than the one CluE \
+builds from the cell (a along x, b in the xy plane), in which the structure \
+is expanded with its symmetry operators, molecules are made whole, and the \
+cell is replicated. Write the coordinates in that frame with fitting SCALE \
+records, or, for a structure without symmetry operators, set \
+structure.replicate_unit_cell = false"),
+      (CluEError::SpaceGroupNumberMismatch(s("a.cif"),
+          s("_space_group_IT_number"),14,s("-P 2yc"),13),
+       "_space_group_IT_number of \"a.cif\" is 14, but its space group \
+\"-P 2yc\" is No. 13; correct one of them"),
       (CluEError::SymmetryWithoutCell(s("a.cif")),
        "\"a.cif\" lists symmetry operators, but has no unit cell to apply \
 them in"),

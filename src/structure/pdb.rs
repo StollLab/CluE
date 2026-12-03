@@ -23,13 +23,33 @@ use std::io::prelude::*;
 // residue sequence numbers.
 const PDB_MAX_ATOMS: usize = 99_999;
 const PDB_MAX_RESIDUE_SEQUENCE_NUMBER: usize = 9_999;
+// The tolerance for comparing the SCALE records with the CRYST1 cell, in
+// fractional coordinates: each SCALEn row applied to the cell edges must give
+// the n-th fractional coordinate of the edges (1 for the n-th edge, 0 for the
+// others), and the SCALEn translation must be 0.
+// Rounding the CRYST1 cell to 0.001 angstroms and 0.01 degrees changes the
+// fractional coordinates by about 1e-4 for edges of at least 5 angstroms; a
+// difference of 1e-3 moves atoms by 0.03 angstroms in a 30 angstrom cell.
+const SCALE_TOLERANCE: f64 = 1e-3;
+// SCALE matrix elements have six decimals (Real(10.6), inverse angstroms),
+// so each is rounded by up to 5e-7. Applied to a cell edge, the rounding
+// gives up to 5e-7 times the sum of the absolute components of the edge
+// (angstroms); this (with a factor 2) is allowed on top of `SCALE_TOLERANCE`,
+// which it approaches for edges of about 1000 angstroms.
+const SCALE_ROUNDING: f64 = 1e-6;
+// MTRIX matrix elements (six decimals) and translations (five decimals,
+// angstroms) within this of the identity are the identity operator, which
+// generates no copies; other noncrystallographic operators differ from it by
+// far more.
+const MTRIX_IDENTITY_TOLERANCE: f64 = 1e-4;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This function reads a PDB file and tries to build a `Structure`.
 /// If it cannot it will err.
 /// If the file lists symmetry operators (REMARK 290 SMTRY), or has a unit
 /// cell and a CRYST1 space group other than P 1, the structure is expanded
-/// to space group P 1 (see `read_pdb()`) with the default site tolerance
+/// to space group P 1 (see `read_pdb()`; MTRIX and SCALE records can make
+/// that an error) with the default site tolerance
 /// `DEFAULT_SITE_TOLERANCE`; runs read files with `read_structure_file()`,
 /// which uses `structure.clash_distance_pbc`.
 pub fn parse_pdb(filename: &str,target_model: usize) 
@@ -48,6 +68,12 @@ pub fn parse_pdb(filename: &str,target_model: usize)
 /// structure to space group P 1 if an operator is not the identity, and
 /// otherwise builds the `Structure` from the atoms, bonds, and cell as
 /// they are.
+/// An MTRIX operator whose copies are not in the file is an error
+/// (`check_mtrix_records()`), since atoms of the asymmetric unit are missing.
+/// SCALE records that do not fit the CRYST1 cell (`scale_mismatch()`) set
+/// `RawStructure::cell_frame_error`: the expansion to P 1, an error in
+/// building the symmetry operators, which act in the frame of the cell,
+/// and later uses of the cell are then that error.
 /// If it cannot it will err.
 pub fn read_pdb(filename: &str,target_model: usize)
   -> Result<RawStructure, CluEError>
@@ -65,11 +91,26 @@ pub fn read_pdb(filename: &str,target_model: usize)
 
    let (cell_offsets, space_group) = parse_cell(filename)?;
 
-   let smtry_operators = parse_symmetry_operators(filename, &cell_offsets)?;
+   let matrix_records = parse_matrix_records(filename)?;
+   check_mtrix_records(filename, &matrix_records)?;
+   let cell_frame_error = scale_mismatch(&matrix_records, &cell_offsets)
+     .map(|reason| CluEError::PdbScaleMismatch(filename.to_string(), reason));
+
    // Without SMTRY records, any operators come from the CRYST1 symbol.
-   let has_smtry = !smtry_operators.is_empty();
-   let (operators, message) = choose_operators(filename, smtry_operators,
-       space_group.as_deref(), &cell_offsets)?;
+   let chosen = parse_symmetry_operators(filename, &cell_offsets)
+     .and_then(|smtry_operators| {
+       let has_smtry = !smtry_operators.is_empty();
+       choose_operators(filename, smtry_operators, space_group.as_deref(),
+           &cell_offsets).map(|(operators, message)|
+             (operators, message, has_smtry))
+     });
+   // The operators are built and checked in the frame of the cell, so their
+   // errors may come from a cell in another frame.
+   let (operators, message, has_smtry) = match (chosen, &cell_frame_error){
+     (Ok(chosen), _) => chosen,
+     (Err(_), Some(err)) => return Err(err.clone()),
+     (Err(err), None) => return Err(err),
+   };
    if let Some(message) = message{
      clue_println!("{}", message);
    }
@@ -87,6 +128,7 @@ pub fn read_pdb(filename: &str,target_model: usize)
      space_group,
      operators_from_symbol: !has_smtry && !operators.is_empty(),
      operators,
+     cell_frame_error,
    })
 }
 //------------------------------------------------------------------------------
@@ -145,7 +187,7 @@ space group \"{}\" ({}) gave {} symmetry operators.", filename, symbol,
 //------------------------------------------------------------------------------
 // This function returns `true` if the operators `a` and `b` are the same
 // sets, up to lattice translations.
-fn same_operators(a: &[SymmetryOperation], b: &[SymmetryOperation]) -> bool{
+pub(crate) fn same_operators(a: &[SymmetryOperation], b: &[SymmetryOperation]) -> bool{
   a.len() == b.len()
     && a.iter().all(|op| b.iter().any(|other| op.equals_up_to_lattice(other)))
     && b.iter().all(|op| a.iter().any(|other| op.equals_up_to_lattice(other)))
@@ -153,7 +195,7 @@ fn same_operators(a: &[SymmetryOperation], b: &[SymmetryOperation]) -> bool{
 //------------------------------------------------------------------------------
 // This function describes the space group setting `found` for messages,
 // such as "No. 19, P 21 21 21, Hall symbol \"P 2ac 2ab\"".
-fn describe_match(found: &SpaceGroupMatch) -> String{
+pub(crate) fn describe_match(found: &SpaceGroupMatch) -> String{
   let mut parts = Vec::<String>::new();
   if let Some(number) = found.number{
     parts.push(format!("No. {}", number));
@@ -324,6 +366,206 @@ fn parse_smtry_line(line: &str) -> Result<Option<SmtryRecord>,CluEError>{
   }
   Ok(Some(SmtryRecord{row, number: number.to_string(),
     rotation_row: [values[0], values[1], values[2]], translation: values[3]}))
+}
+//------------------------------------------------------------------------------
+// `MatrixRecordKind` is the record type of a `MatrixRecord`: SCALEn, or
+// MTRIXn with its serial number `serial` and `given`, which is `true` if
+// column 60 (iGiven) is "1", that is, if the copies that the operator
+// generates are in the file.
+#[derive(Debug,Clone,Copy,PartialEq)]
+enum MatrixRecordKind{
+  Scale,
+  Mtrix{serial: u32, given: bool},
+}
+//------------------------------------------------------------------------------
+// `MatrixRecord` is a SCALEn or MTRIXn record: the row index `row` (0, 1, or
+// 2, for n = 1, 2, or 3), the row `matrix_row` of its matrix, and the element
+// `translation` of its translation.
+#[derive(Debug,Clone,PartialEq)]
+struct MatrixRecord{
+  kind: MatrixRecordKind,
+  row: usize,
+  matrix_row: [f64;3],
+  translation: f64,
+}
+//------------------------------------------------------------------------------
+// This function reads a SCALEn or MTRIXn record, or returns `None` if
+// `line` is neither.
+// It errs with `CannotParseLine` if the record cannot be read.
+// https://www.wwpdb.org/documentation/file-format-content/format33/sect8.html
+/*
+COLUMNS       DATA  TYPE    FIELD          DEFINITION
+-------------------------------------------------------------
+ 1 -  6       Record name   "SCALEn"       n=1, 2, or 3
+11 - 20       Real(10.6)    s[n][1]        Sn1
+21 - 30       Real(10.6)    s[n][2]        Sn2
+31 - 40       Real(10.6)    s[n][3]        Sn3
+46 - 55       Real(10.5)    u[n]           Un
+
+ 1 -  6       Record name   "MTRIXn"       n=1, 2, or 3
+ 8 - 10       Integer       serial         Serial number.
+11 - 20       Real(10.6)    m[n][1]        Mn1
+21 - 30       Real(10.6)    m[n][2]        Mn2
+31 - 40       Real(10.6)    m[n][3]        Mn3
+46 - 55       Real(10.5)    v[n]           Vn
+60            Integer       iGiven         1 if coordinates for the
+                                           representations which are
+                                           approximately related by the
+                                           transformations of the molecule
+                                           are contained in the entry.
+                                           Otherwise, blank.
+*/
+fn parse_matrix_record(line: &str) -> Result<Option<MatrixRecord>,CluEError>{
+  let is_scale = line.starts_with("SCALE");
+  if !is_scale && !line.starts_with("MTRIX"){
+    return Ok(None);
+  }
+  let error = || CluEError::CannotParseLine(line.to_string());
+  let row = match line.get(5..6){
+    Some("1") => 0,
+    Some("2") => 1,
+    Some("3") => 2,
+    _ => return Err(error()),
+  };
+  if line.len() < 55{
+    return Err(error());
+  }
+  let number = |first: usize, last: usize| -> Result<f64,CluEError>{
+    match pdb_columns(line, first, last)?.map(|s| s.trim().parse::<f64>()){
+      Some(Ok(x)) if x.is_finite() => Ok(x),
+      _ => Err(error()),
+    }
+  };
+  let matrix_row = [number(11,20)?, number(21,30)?, number(31,40)?];
+  let translation = number(46,55)?;
+  let kind = if is_scale{
+    MatrixRecordKind::Scale
+  }else{
+    let Some(Ok(serial)) = pdb_columns(line, 8, 10)?
+      .map(|s| s.trim().parse::<u32>())
+    else{
+      return Err(error());
+    };
+    let given = pdb_columns(line, 60, 60)? == Some("1");
+    MatrixRecordKind::Mtrix{serial, given}
+  };
+  Ok(Some(MatrixRecord{kind, row, matrix_row, translation}))
+}
+//------------------------------------------------------------------------------
+// This function reads the SCALEn and MTRIXn records of the PDB file
+// `filename` (see `parse_matrix_record()`), in file order.
+fn parse_matrix_records(filename: &str)
+  -> Result<Vec::<MatrixRecord>,CluEError>
+{
+  let file = match std::fs::File::open(filename){
+    Ok(file) => file,
+    Err(err) => return Err(CluEError::CannotOpenFile(
+        filename.to_string(), err.to_string())),
+  };
+  let mut records = Vec::<MatrixRecord>::new();
+  for (line_idx, line_result) in std::io::BufReader::new(file).lines()
+    .enumerate()
+  {
+    let line = match line_result{
+      Ok(line) => line,
+      Err(err) => return Err(CluEError::CannotReadFile(
+          filename.to_string(), err.to_string())),
+    };
+    if let Some(record) = parse_matrix_record(&line)
+      .map_err(|err| locate_line_error(err, filename, line_idx + 1))?
+    {
+      records.push(record);
+    }
+  }
+  Ok(records)
+}
+//------------------------------------------------------------------------------
+// This function checks the MTRIXn records of the PDB file `filename` in
+// `records`. MTRIX operators relate noncrystallographic copies in the
+// asymmetric unit; CluE does not apply them, so an operator whose copies are
+// not in the file (iGiven is not 1 in one of its records) is an error
+// (`PdbNcsCopiesMissing`), unless it is the identity (all three rows within
+// `MTRIX_IDENTITY_TOLERANCE`), which generates no copies.
+fn check_mtrix_records(filename: &str, records: &[MatrixRecord])
+  -> Result<(),CluEError>
+{
+  // Each operator: serial, all records given, rows present, all records
+  // identity rows.
+  let mut operators = Vec::<(u32,bool,[bool;3],bool)>::new();
+  for record in records.iter(){
+    let MatrixRecordKind::Mtrix{serial, given} = record.kind else{
+      continue;
+    };
+    let position = match operators.iter().position(|op| op.0 == serial){
+      Some(position) => position,
+      None => {
+        operators.push((serial, true, [false;3], true));
+        operators.len() - 1
+      },
+    };
+    let is_identity_row = record.translation.abs() <= MTRIX_IDENTITY_TOLERANCE
+      && record.matrix_row.iter().enumerate().all(|(jj, m)|
+          (m - if jj == record.row {1.0} else {0.0}).abs()
+          <= MTRIX_IDENTITY_TOLERANCE);
+    let operator = &mut operators[position];
+    operator.1 &= given;
+    operator.2[record.row] = true;
+    operator.3 &= is_identity_row;
+  }
+  for (serial, given, rows, identity) in operators{
+    if !given && !(identity && rows.iter().all(|&row| row)){
+      return Err(CluEError::PdbNcsCopiesMissing(filename.to_string(),
+            serial));
+    }
+  }
+  Ok(())
+}
+//------------------------------------------------------------------------------
+// This function compares the SCALEn records in `records` with the unit cell
+// `cell_edges`, and returns why they do not fit, or `None` if they fit or if
+// there are no SCALE records or no unit cell.
+// SCALEn maps the Cartesian coordinates (angstroms) to the n-th fractional
+// coordinate, so it must be row n of the inverse of the matrix of cell
+// edges, with translation 0, within `SCALE_TOLERANCE` (and `SCALE_ROUNDING`).
+// https://www.wwpdb.org/documentation/file-format-content/format33/sect8.html
+fn scale_mismatch(records: &[MatrixRecord], cell_edges: &[Vector3D])
+  -> Option<String>
+{
+  // Without a unit cell there is nothing to compare with.
+  reciprocal_vectors(cell_edges)?;
+  let mut rows: [Option<([f64;3],f64)>;3] = [None;3];
+  for record in records.iter()
+    .filter(|record| record.kind == MatrixRecordKind::Scale)
+  {
+    if rows[record.row].is_some(){
+      return Some(format!("SCALE{} is given twice", record.row + 1));
+    }
+    rows[record.row] = Some((record.matrix_row, record.translation));
+  }
+  if rows.iter().all(|row| row.is_none()){
+    return None;
+  }
+  for (ii, row) in rows.iter().enumerate(){
+    let Some((scale, translation)) = row else{
+      return Some(format!("SCALE{} is missing", ii + 1));
+    };
+    if translation.abs() > SCALE_TOLERANCE{
+      return Some(format!("SCALE{} has the translation {}, not 0", ii + 1,
+            translation));
+    }
+    for (jj, edge) in cell_edges.iter().enumerate(){
+      let edge = edge.elements.map(|x| x/ANGSTROM);
+      let fractional = (0..3).map(|kk| scale[kk]*edge[kk]).sum::<f64>();
+      let expected = if ii == jj {1.0} else {0.0};
+      let tolerance = SCALE_TOLERANCE
+        + SCALE_ROUNDING*edge.iter().map(|x| x.abs()).sum::<f64>();
+      if (fractional - expected).abs() > tolerance{
+        return Some(format!("SCALE{} applied to the cell edge {} gives {:.6} \
+instead of {}", ii + 1, ["a", "b", "c"][jj], fractional, expected));
+      }
+    }
+  }
+  None
 }
 //------------------------------------------------------------------------------
 /// This function prints how many atoms with the element symbols D and T, 
@@ -2355,6 +2597,229 @@ unit cell, so the structure was not expanded with the operators of the space \
 group.".to_string())));
     assert!(matches!(choose_operators("a.pdb", vec![], Some("P 4"), &edges),
         Err(CluEError::SpaceGroupIncompatibleCell(..))));
+  }
+  //----------------------------------------------------------------------------
+  // This function writes the SCALE1-3 records with the rows of `matrix`
+  // (inverse angstroms) and the translations `translation`.
+  fn scale_lines(matrix: [[f64;3];3], translation: [f64;3]) -> Vec::<String>{
+    (0..3).map(|row| format!("SCALE{}    {:>10.6}{:>10.6}{:>10.6}     \
+{:>10.5}", row + 1, matrix[row][0], matrix[row][1], matrix[row][2],
+          translation[row])).collect()
+  }
+  //----------------------------------------------------------------------------
+  // This function writes the MTRIX1-3 records of the operator `serial` with
+  // the rotation `matrix`, the translation `translation` (angstroms), and the
+  // column 60 (iGiven) `i_given`.
+  fn mtrix_lines(serial: usize, matrix: [[f64;3];3], translation: [f64;3],
+      i_given: &str) -> Vec::<String>
+  {
+    (0..3).map(|row| format!("MTRIX{}{:>4}{:>10.6}{:>10.6}{:>10.6}     \
+{:>10.5}    {}", row + 1, serial, matrix[row][0], matrix[row][1],
+          matrix[row][2], translation[row], i_given)).collect()
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the SCALE matrix of the cell with the edge lengths
+  // `edges` (angstroms) and angles `angles` (degrees): the inverse of the
+  // matrix of cell edges, in inverse angstroms.
+  fn scale_matrix(edges: [f64;3], angles: [f64;3]) -> [[f64;3];3]{
+    let cell_edges = cell_edges_from_parameters(edges[0], edges[1], edges[2],
+        angles[0], angles[1], angles[2]);
+    reciprocal_vectors(&cell_edges).unwrap()
+      .map(|g| g.elements.map(|x| x*ANGSTROM))
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_parse_matrix_record(){
+    let line = "SCALE2      0.000000  0.053619  0.000000        0.00000";
+    assert_eq!(parse_matrix_record(line).unwrap(), Some(MatrixRecord{
+      kind: MatrixRecordKind::Scale, row: 1,
+      matrix_row: [0.0, 0.053619, 0.0], translation: 0.0}));
+    let line = "MTRIX3   2  0.000000  0.000000 -1.000000       12.50000    1";
+    assert_eq!(parse_matrix_record(line).unwrap(), Some(MatrixRecord{
+      kind: MatrixRecordKind::Mtrix{serial: 2, given: true}, row: 2,
+      matrix_row: [0.0, 0.0, -1.0], translation: 12.5}));
+    // A blank or missing iGiven column means that the copies are not given.
+    for line in [
+      "MTRIX1   2  1.000000  0.000000  0.000000        0.00000",
+      "MTRIX1   2  1.000000  0.000000  0.000000        0.00000     ",
+      "MTRIX1   2  1.000000  0.000000  0.000000        0.00000    0"]
+    {
+      assert_eq!(parse_matrix_record(line).unwrap().unwrap().kind,
+          MatrixRecordKind::Mtrix{serial: 2, given: false}, "{}", line);
+    }
+    for other in ["CRYST1   40.960", "ATOM      1", "REMARK 290", "SCAL"]{
+      assert_eq!(parse_matrix_record(other).unwrap(), None, "{}", other);
+    }
+    for bad in [
+      "SCALE4      0.024414  0.000000  0.000328        0.00000",
+      "SCALE       0.024414  0.000000  0.000328        0.00000",
+      "SCALE1      0.024414  0.000000  0.000328",
+      "SCALE1      0.024414       NaN  0.000328        0.00000",
+      "SCALE1      0.024414  0.000000  0.000328        x.00000",
+      "MTRIX1   a  1.000000  0.000000  0.000000        0.00000    1",
+      "MTRIX1      1.000000  0.000000  0.000000        0.00000    1",
+    ]{
+      assert_eq!(parse_matrix_record(bad),
+          Err(CluEError::CannotParseLine(bad.to_string())), "{}", bad);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // Test 8 of plan_pdb_symmetry.md, MTRIX: an MTRIX operator whose copies
+  // are not in the file is an error, unless it is the identity.
+  #[test]
+  fn test_pdb_mtrix(){
+    let rotation = [[0.0,-1.0,0.0],[1.0,0.0,0.0],[0.0,0.0,1.0]];
+    let atoms = [carbon_line(1, " C1 ", [2.0, 3.0, 4.0]),
+      carbon_line(2, " C2 ", [3.5, 3.0, 4.0])];
+    let expected = parse_pdb_lines(&atoms, "mtrix_none", 0).unwrap();
+    let read = |mtrix: Vec::<String>| -> Result<Structure,CluEError>{
+      let mut lines = mtrix;
+      lines.extend(atoms.iter().cloned());
+      parse_pdb_lines(&lines, "mtrix", 0)
+    };
+
+    // Copies given: the records change nothing.
+    let mut given = mtrix_lines(1, IDENTITY, [0.0;3], "1");
+    given.extend(mtrix_lines(2, rotation, [10.0, 0.0, 0.0], "1"));
+    assert_same_structure(&read(given).unwrap(), &expected);
+
+    // The identity generates no copies, whatever its iGiven.
+    let identity = mtrix_lines(1, IDENTITY, [0.0;3], " ");
+    assert_same_structure(&read(identity).unwrap(), &expected);
+
+    // Copies not given.
+    for i_given in [" ", "0", ""]{
+      let mut lines = mtrix_lines(1, IDENTITY, [0.0;3], "1");
+      lines.extend(mtrix_lines(2, rotation, [10.0, 0.0, 0.0], i_given));
+      assert!(matches!(read(lines), 
+            Err(CluEError::PdbNcsCopiesMissing(_, 2))), "{:?}", i_given);
+    }
+    // One row without iGiven is enough, and an identity matrix with a
+    // translation is not the identity.
+    let mut lines = mtrix_lines(3, rotation, [10.0, 0.0, 0.0], "1");
+    lines[1].truncate(55);
+    assert!(matches!(read(lines), Err(CluEError::PdbNcsCopiesMissing(_, 3))));
+    let lines = mtrix_lines(4, IDENTITY, [0.0, 0.0, 5.0], " ");
+    assert!(matches!(read(lines), Err(CluEError::PdbNcsCopiesMissing(_, 4))));
+    // An identity with a missing row cannot be confirmed.
+    let lines = mtrix_lines(5, IDENTITY, [0.0;3], " ")[..2].to_vec();
+    assert!(matches!(read(lines), Err(CluEError::PdbNcsCopiesMissing(_, 5))));
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_scale_mismatch(){
+    let records = |lines: &[String]| lines.iter()
+      .map(|line| parse_matrix_record(line).unwrap().unwrap())
+      .collect::<Vec::<MatrixRecord>>();
+
+    // SCALE records with six decimals, as wwPDB entries write them, fit 
+    // their cells, also for edges of 1000 angstroms.
+    let monoclinic = (cell_edges_from_parameters(40.96, 18.65, 22.52, 90.0,
+          90.77, 90.0), [
+      "SCALE1      0.024414  0.000000  0.000328        0.00000".to_string(),
+      "SCALE2      0.000000  0.053619  0.000000        0.00000".to_string(),
+      "SCALE3      0.000000  0.000000  0.044409        0.00000".to_string()]
+      .to_vec());
+    assert_eq!(scale_mismatch(&records(&monoclinic.1), &monoclinic.0), None);
+    for (edges, angles) in [
+      ([10.0, 12.0, 14.0], [90.0, 95.0, 90.0]),
+      ([8.123, 9.456, 10.789], [75.12, 85.34, 100.56]),
+      ([50.0, 50.0, 120.0], [90.0, 90.0, 120.0]),
+      ([1000.0, 1000.0, 1000.0], [90.0, 90.0, 90.0]),
+    ]{
+      let cell_edges = cell_edges_from_parameters(edges[0], edges[1],
+          edges[2], angles[0], angles[1], angles[2]);
+      let lines = scale_lines(scale_matrix(edges, angles), [0.0;3]);
+      assert_eq!(scale_mismatch(&records(&lines), &cell_edges), None,
+          "{:?}", lines);
+    }
+
+    // No SCALE records, or no cell: nothing to compare.
+    assert_eq!(scale_mismatch(&[], &monoclinic.0), None);
+    assert_eq!(scale_mismatch(&records(&monoclinic.1), &[]), None);
+
+    // SCALE records that do not fit.
+    let mut swapped = monoclinic.1.clone();
+    swapped[0] = swapped[0].replace("0.024414", "0.053619");
+    let mut shifted = monoclinic.1.clone();
+    shifted[2].replace_range(45..55, "   0.50000");
+    let mut b_along_x = scale_lines(scale_matrix([40.96, 18.65, 22.52],
+          [90.0, 90.77, 90.0]), [0.0;3]);
+    b_along_x.swap(0, 1);
+    b_along_x[0].replace_range(5..6, "1");
+    b_along_x[1].replace_range(5..6, "2");
+    for (lines, reason) in [
+      (swapped, "SCALE1 applied to the cell edge a gives 2.196234 instead of 1"),
+      (shifted, "SCALE3 has the translation 0.5, not 0"),
+      (b_along_x, "SCALE1 applied to the cell edge a gives 0.000000 instead \
+of 1"),
+      (monoclinic.1[..2].to_vec(), "SCALE3 is missing"),
+      ([&monoclinic.1[..], &monoclinic.1[1..2]].concat(),
+       "SCALE2 is given twice"),
+    ]{
+      assert_eq!(scale_mismatch(&records(&lines), &monoclinic.0),
+          Some(reason.to_string()), "{:?}", lines);
+    }
+    // MTRIX records are not SCALE records.
+    let lines = mtrix_lines(1, IDENTITY, [0.0;3], "1");
+    assert_eq!(scale_mismatch(&records(&lines), &monoclinic.0), None);
+  }
+  //----------------------------------------------------------------------------
+  // Test 8 of plan_pdb_symmetry.md, SCALE: SCALE records that fit the cell
+  // change nothing; SCALE records that do not fit are an error if the
+  // structure is expanded with symmetry operators, and are kept as
+  // `Structure::cell_frame_error` otherwise.
+  #[test]
+  fn test_pdb_scale(){
+    let edges = [10.0, 12.0, 14.0];
+    let angles = [90.0, 95.0, 90.0];
+    let atoms = [carbon_line(1, " C1 ", [2.0, 3.0, 4.0]),
+      carbon_line(2, " C2 ", [3.5, 3.0, 4.0]),
+      "CONECT    1    2".to_string(),
+      "CONECT    2    1".to_string()];
+    let fitting = scale_lines(scale_matrix(edges, angles), [0.0;3]);
+    let mut misfit = fitting.clone();
+    // Columns 46-55: the translation U3.
+    misfit[2].replace_range(45..55, "   0.25000");
+    let read = |symbol: &str, scale: &[String]| -> Result<Structure,CluEError>{
+      let mut lines = vec![cryst1_line(edges, angles, symbol)];
+      lines.extend(scale.iter().cloned());
+      lines.extend(atoms.iter().cloned());
+      parse_pdb_lines(&lines, "scale", 0)
+    };
+    let mismatch = |result: Result<Structure,CluEError>| match result{
+      Err(CluEError::PdbScaleMismatch(_, reason)) => reason,
+      other => panic!("{:?}", other.map(|s| s.bath_particles.len())),
+    };
+
+    for symbol in ["P 1 21 1", "P 1"]{
+      let expected = read(symbol, &[]).unwrap();
+      let structure = read(symbol, &fitting).unwrap();
+      assert_same_structure(&structure, &expected);
+      assert_eq!(structure.cell_frame_error, None);
+    }
+
+    // Expanded with the symbol, or with SMTRY records.
+    assert_eq!(mismatch(read("P 1 21 1", &misfit)),
+        "SCALE3 has the translation 0.25, not 0");
+    let mut smtry = smtry_lines(1, IDENTITY, [0.0;3]);
+    smtry.extend(smtry_lines(2, TWOFOLD_Y, [0.0, 6.0, 0.0]));
+    assert_eq!(mismatch(read("P 1 21 1", &[smtry, misfit.clone()].concat())),
+        "SCALE3 has the translation 0.25, not 0");
+    // Operators that cannot be built in the cell ("P 4" in a monoclinic
+    // cell) give the SCALE error, which may be their cause.
+    assert!(matches!(read("P 4", &[]),
+          Err(CluEError::SpaceGroupIncompatibleCell(..))));
+    assert_eq!(mismatch(read("P 4", &misfit)),
+        "SCALE3 has the translation 0.25, not 0");
+
+    // Not expanded: the structure is read, and keeps the error.
+    let expected = read("P 1", &[]).unwrap();
+    let structure = read("P 1", &misfit).unwrap();
+    assert_same_structure(&structure, &expected);
+    assert!(matches!(structure.cell_frame_error, 
+          Some(CluEError::PdbScaleMismatch(_, ref reason))
+          if reason == "SCALE3 has the translation 0.25, not 0"));
   }
   //----------------------------------------------------------------------------
   #[test]
