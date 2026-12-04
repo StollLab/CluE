@@ -99,10 +99,6 @@ impl PyStructure{
     Ok(self.structure.write_pdb(&file_name)?)
   }
   //----------------------------------------------------------------------------
-  pub fn write_gro(&self,file_name: String) -> Result<(),PyCluEError>{
-    Ok(self.structure.write_gro(&file_name)?)
-  }
-  //----------------------------------------------------------------------------
   fn db_print(&self) {
     println!("{:?}",self);
   }

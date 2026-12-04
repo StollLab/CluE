@@ -1227,6 +1227,10 @@ CHANGED:
   were removed from it.
 
 REMOVED:
+  The GRO writer: Structure::write_gro (src/structure/gro.rs), the pyCluE
+  method Structure.write_gro, and the error InvalidGroBox. CluE Oxide
+  never wrote GRO files in a run; use Structure.write_pdb instead.
+
   output.info (plan_output.md). It was the gate of bath, detected_spin,
   exchange_groups, structure_pdb and tensors (default true). Each [output]
   switch now has its own default (see CHANGED). An input with output.info

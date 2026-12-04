@@ -90,7 +90,6 @@ pub enum CluEError{
   FailedKMeans,
   FiltersOverlap(String,String),
   GroupHasNoSelection(String),
-  InvalidGroBox(String),
   IncompleteConfig(Vec::<String>),
   IncorrectNumberOfCellOffsets(usize,usize),
   InvalidAxes,
@@ -581,11 +580,6 @@ particles must not reside in more than one group",label0,label1),
           "group \"{}\" has no require or forbid table, so it selects no \
 atoms; require = {{}} selects all atoms (of the cells set by cells)",
           label),
-
-      CluEError::InvalidGroBox(edges) => write!(f,
-          "the unit cell edges {} (nm) cannot be written in GRO format, \
-which needs the first edge along x and the second edge in the xy plane",
-          edges),
 
       CluEError::IncompleteConfig(problems) => write!(f,
           "the input is incomplete:\n  {}", problems.join("\n  ")),

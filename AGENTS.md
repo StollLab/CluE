@@ -6,7 +6,7 @@ Guidance for AI coding agents working in this repository.
 
 CluE Oxide (Cluster Evolution) is a Rust program that simulates central
 (electron) spin decoherence using Yang and Liu's cluster correlation expansion
-(CCE). It reads a molecular structure (PDB, GRO, or other supported formats),
+(CCE). It reads a molecular structure (PDB, PDBx/mmCIF, or core CIF),
 builds a nuclear spin bath around the detected electron spin, partitions the
 bath into clusters, and computes pulse-sequence signals (e.g. Hahn echo).
 
@@ -89,9 +89,9 @@ src/
     command_line_input.rs  CLI flags (-c, -h, -l, -V, -W, -O)
   structure.rs       `Structure`; `read_structure_file` picks the reader (CIF by
                      extension `.cif`/`.mmcif` or a first line `data_`, PDB otherwise)
-  structure/         structure input and output (pdb.rs reads and writes PDB,
-                     gro.rs writes GRO), particle filters, exchange groups,
-                     extended (periodic) structures
+  structure/         structure input and output (pdb.rs reads and writes PDB),
+                     particle filters, exchange groups, extended (periodic)
+                     structures
     cell.rs          `cell_edges_from_parameters` (CRYST1 / `_cell` convention)
     cif.rs           `parse_cif`: picks the data block and the mmCIF or core CIF reader
     cif/syntax.rs    CIF 1.1 and CIF 2.0 tokenizer (`Document`, `DataBlock`, `Value`)
@@ -123,7 +123,6 @@ tests/test_gcce.rs   integration test: gCCE run against the same reference (loos
 tests/test_1omp_mmcif.rs  integration test: the 1omp run read from the mmCIF copy of the PDB file
 assets/              structures, TOML configs, and reference CSVs used by tests
 pyclue/src/          current Python bindings (py_*.rs wrappers around the core crate)
-pyclue/dev_src/, pyclue/old_src/  older/experimental copies; do not edit unless asked
 config.md            AI-generated reference of all config.toml keys (keep up to date)
 ```
 

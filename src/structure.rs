@@ -5,7 +5,6 @@ pub mod cif;
 pub mod raw_structure;
 pub mod symmetry;
 pub mod space_group;
-pub mod gro;
 pub mod infer_bonds;
 pub mod pdb;
 pub mod extended_structure;
@@ -107,7 +106,7 @@ impl DetectedSpin{
 /// `cell_edges` are the edges of the unit cell, as given to `Structure::new`;
 /// it is empty if there is no unit cell. Unlike `cell_offsets`, which
 /// `set_cell_shifts()` replaces with the lattice shifts, they are kept, and
-/// give the CRYST1 record of `write_primary_cell_pdb()` and the GRO box.
+/// give the CRYST1 record of `write_primary_cell_pdb()`.
 /// `cell_ids` lists the unit cell that each particle is in.
 /// `connections` lists chemical bonds.
 /// `molecules` is the set of molecules in the system.
@@ -953,7 +952,6 @@ mod tests{
     let results = [
       ("bath_to_csv", structure.bath_to_csv(full, &config)),
       ("write_pdb", structure.write_pdb(full)),
-      ("write_gro", structure.write_gro(full)),
       ("exchange_groups", exchange_groups.to_csv(full, &structure)),
     ];
     for (name, result) in results{
@@ -970,7 +968,6 @@ mod tests{
     let path = path.to_str().unwrap();
     assert_eq!(structure.bath_to_csv(path, &config), Ok(()));
     assert_eq!(structure.write_pdb(path), Ok(()));
-    assert_eq!(structure.write_gro(path), Ok(()));
     assert_eq!(exchange_groups.to_csv(path, &structure), Ok(()));
     std::fs::remove_file(path).unwrap();
   }
