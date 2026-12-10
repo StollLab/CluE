@@ -456,42 +456,26 @@ impl Config{
     Ok(())
   }
   //----------------------------------------------------------------------------
-  // This function checks that the weights of a central spin probability
-  // grid sum to one within central_spin.weight_tolerance, and normalizes
-  // them.
-  // A message is printed when normalizing changes the weights by more 
-  // than floating point rounding.
-  // `!(... <= tolerance)` is intended: a NaN sum is rejected.
-  #[allow(clippy::neg_cmp_op_on_partial_ord)]
+  // This function checks that the weights of a central spin distribution
+  // (a probability grid or weighted group centroids) sum to one within
+  // central_spin.weight_tolerance, and normalizes them.
   fn check_central_spin_grid(&mut self) -> Result<(),CluEError>{
-    let Some(CentralSpinCoordinates::ProbabilityDistribution(grid)) 
-      = &mut self.central_spin_position else{
-      return Ok(());
-    };
-
     let tolerance = self.central_spin_weight_tolerance
       .unwrap_or(DEFAULT_SPIN_GRID_WEIGHT_TOLERANCE);
-    if !(0.0..1.0).contains(&tolerance){
-      return Err(CluEError::InvalidSpinGridWeightTolerance(tolerance));
+    match &mut self.central_spin_position{
+      Some(CentralSpinCoordinates::ProbabilityDistribution(grid)) =>
+        normalize_central_spin_weights(&mut grid.weights, tolerance),
+      Some(CentralSpinCoordinates::WeightedGroupCentroids(sites)) => {
+        let mut weights = sites.iter().map(|site| site.weight)
+          .collect::<Vec::<f64>>();
+        normalize_central_spin_weights(&mut weights, tolerance)?;
+        for (site, weight) in sites.iter_mut().zip(weights){
+          site.weight = weight;
+        }
+        Ok(())
+      },
+      _ => Ok(()),
     }
-
-    let sum = grid.weights.iter().fold(0.0, |sum, w| sum + w);
-    if !((sum - 1.0).abs() <= tolerance){
-      return Err(CluEError::SpinGridWeightsDoNotSumToOne(sum, tolerance));
-    }
-
-    if sum == 1.0{ return Ok(()); }
-    for weight in grid.weights.iter_mut(){
-      *weight /= sum;
-    }
-
-    // Differences up to this size are floating point rounding.
-    const ROUNDING: f64 = 1e-12;
-    if (sum - 1.0).abs() > ROUNDING{
-      clue_println!("The weights of the central spin grid sum to {}; \
-they were normalized to sum to one.", sum);
-    }
-    Ok(())
   }
   //----------------------------------------------------------------------------
   // This function checks that the weights of an orientation grid sum to one
@@ -894,6 +878,40 @@ pub enum CentralSpinPopulation{
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
 
+// This function checks that the weights of the central spin distribution
+// sum to one within `tolerance` (central_spin.weight_tolerance), and
+// normalizes them.
+// Individual weights may be negative (spin polarization); only the sum is
+// checked.
+// A message is printed when normalizing changes the weights by more 
+// than floating point rounding.
+// `!(... <= tolerance)` is intended: a NaN sum is rejected.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn normalize_central_spin_weights(weights: &mut [f64], tolerance: f64)
+  -> Result<(),CluEError>
+{
+  if !(0.0..1.0).contains(&tolerance){
+    return Err(CluEError::InvalidSpinGridWeightTolerance(tolerance));
+  }
+
+  let sum = weights.iter().fold(0.0, |sum, w| sum + w);
+  if !((sum - 1.0).abs() <= tolerance){
+    return Err(CluEError::SpinGridWeightsDoNotSumToOne(sum, tolerance));
+  }
+
+  if sum == 1.0{ return Ok(()); }
+  for weight in weights.iter_mut(){
+    *weight /= sum;
+  }
+
+  // Differences up to this size are floating point rounding.
+  const ROUNDING: f64 = 1e-12;
+  if (sum - 1.0).abs() > ROUNDING{
+    clue_println!("The weights of central_spin.position sum to {}; \
+they were normalized to sum to one.", sum);
+  }
+  Ok(())
+}
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// `ClusterSource` specifies where to search for clusters
 #[derive(Debug,Clone,PartialEq)]
@@ -906,14 +924,32 @@ pub enum ClusterSource{
 
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+/// `GroupCentroidSite` is one site of a central spin distributed over
+/// group centroids: the centroid of the atoms selected by the groups
+/// `labels` carries spin density `weight`.
+#[derive(Debug,Clone,PartialEq)]
+pub struct GroupCentroidSite{
+  pub labels: Vec::<String>,
+  pub weight: f64,
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// `CentralSpinCoordinates` lists options for indicating the coordinates
-/// of the central spin.
+/// of the central spin (`central_spin.position`):
+/// `CentroidOverGroup` is the centroid of the atoms of the named groups,
+/// `CentroidOverSerials` the centroid of the atoms with these serials,
+/// `XYZ` a point in the frame of the structure file,
+/// `ProbabilityDistribution` a weighted set of points, and
+/// `WeightedGroupCentroids` a weighted set of group centroids (sites).
 #[derive(Debug,Clone,PartialEq)]
 pub enum CentralSpinCoordinates{
   CentroidOverGroup(Vec::<String>),
   CentroidOverSerials(Vec::<u32>),
   XYZ(Vector3D),
   ProbabilityDistribution(IntegrationGrid),
+  WeightedGroupCentroids(Vec::<GroupCentroidSite>),
 }
 impl CentralSpinCoordinates{
   pub fn from_toml_value(value: toml::Value, unit_of_distance: f64) 
@@ -947,6 +983,9 @@ impl CentralSpinCoordinates{
             "an array of mixed types".to_string()));
     }
     match array[0]{
+      // Rows of group names and a weight.
+      Value::Array(ref row) if matches!(row.first(), Some(Value::String(_)))
+        => Self::group_centroid_sites_from_toml_rows(&array),
       Value::Array(_) => {
         let n = array.len();
         let mut points = Vec::<f64>::with_capacity(3*n);
@@ -1025,9 +1064,45 @@ impl CentralSpinCoordinates{
       _ => Err(CluEError::InvalidTOMLValue(
             "central_spin.position".to_string(),
             "an array of floats [x, y, z], of serial numbers, of group names, \
-or of rows [x, y, z, weight]".to_string(),
+of rows [x, y, z, weight], or of rows [\"group\", ..., weight]".to_string(),
             format!("an array of {}", array[0].type_str()))),
     }
+  }
+  //----------------------------------------------------------------------------
+  // This function reads rows ["group", ..., weight] of
+  // central_spin.position: each row is a site at the centroid of the atoms
+  // of its groups with spin density weight (a float).
+  fn group_centroid_sites_from_toml_rows(array: &[toml::Value])
+    -> Result<Self,CluEError>
+  {
+    let mut sites = Vec::<GroupCentroidSite>::with_capacity(array.len());
+    for (ii,value) in array.iter().enumerate(){
+      let invalid = || CluEError::InvalidTOMLValue(
+          format!("central_spin.position[{}]",ii),
+          "a row [\"group\", ..., weight] of group names and a float weight \
+(e.g. 1.0)".to_string(),
+          value.to_string());
+
+      let Some(row) = value.as_array() else{
+        return Err(invalid());
+      };
+      let Some((weight, labels)) = row.split_last() else{
+        return Err(invalid());
+      };
+      let Some(weight) = weight.as_float() else{
+        return Err(invalid());
+      };
+      let labels = labels.iter().map(|v| v.as_str().map(|s| s.to_string()))
+        .collect::<Option<Vec::<String>>>();
+      let Some(labels) = labels else{
+        return Err(invalid());
+      };
+      if labels.is_empty(){
+        return Err(invalid());
+      }
+      sites.push(GroupCentroidSite{labels, weight});
+    }
+    Ok(Self::WeightedGroupCentroids(sites))
   }
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -2580,6 +2655,64 @@ require = {{}}\n[[groups]]\nname = \"g\"\n{}", first, second));
     assert_eq!(config_with_group("isotopes = 1.0").err(),
         Some(CluEError::InvalidTOMLValue(s("group \"g\": isotopes"),
             s("a table of isotope abundances"), s("float"))));
+  }
+  //----------------------------------------------------------------------------
+  // Tests 1 to 3 of plan_epos.md: central_spin.position as rows
+  // ["group", ..., weight] of group centroids with spin densities.
+  #[test]
+  fn test_weighted_group_centroids(){
+    let config_with = |position: &str, tolerance: &str|{
+      Config::from_toml_string(&format!(r##"
+          [central_spin]
+          position = {}
+          {}
+          "##, position, tolerance))
+    };
+    let sites_of = |config: &Config| -> Vec::<GroupCentroidSite>{
+      let Some(CentralSpinCoordinates::WeightedGroupCentroids(sites))
+        = &config.central_spin_position else{ panic!("no sites"); };
+      sites.clone()
+    };
+    let site = |labels: &[&str], weight: f64| GroupCentroidSite{
+      labels: labels.iter().map(|l| l.to_string()).collect(), weight};
+
+    // Rows mix strings and a float.
+    let config = config_with(r#"[["a", "b", 0.25], ["c", 0.75]]"#,"").unwrap();
+    assert_eq!(sites_of(&config),
+        vec![site(&["a","b"], 0.25), site(&["c"], 0.75)]);
+
+    // Malformed rows name the row: no weight, an integer weight, a weight
+    // that is not last, a row of the [x, y, z, w] form, and a row
+    // without a group.
+    for (position, row) in [
+      (r#"[["a"]]"#, 0),
+      (r#"[["a", 1]]"#, 0),
+      (r#"[["a", 0.5, "b"]]"#, 0),
+      (r#"[["a", 0.5], [0.0, 0.0, 0.0, 0.5]]"#, 1),
+      (r#"[["a", 0.5], [0.5]]"#, 1),
+    ]{
+      let result = config_with(position,"");
+      assert!(matches!(result, Err(CluEError::InvalidTOMLValue(ref key,_,_))
+            if *key == format!("central_spin.position[{}]",row)),
+          "{}: {:?}", position, result);
+    }
+    // An outer array of mixed types fails before the rows are read.
+    assert!(matches!(config_with(r#"[["a", 1.0], "b"]"#,""),
+          Err(CluEError::InvalidTOMLValue(ref key,_,_))
+          if key == "central_spin.position"));
+
+    // Weights: a sum within the tolerance is normalized, a sum outside of it
+    // is an error, and negative weights are accepted.
+    let config = config_with(r#"[["a", 0.45], ["b", 0.45]]"#,
+        "weight_tolerance = 0.2").unwrap();
+    for s in sites_of(&config){
+      assert!((s.weight - 0.5).abs() < 1e-15);
+    }
+    assert_eq!(config_with(r#"[["a", 0.45], ["b", 0.45]]"#,"").err(),
+        Some(CluEError::SpinGridWeightsDoNotSumToOne(0.9, 1e-9)));
+    let config = config_with(r#"[["a", 1.2], ["b", -0.2]]"#,"").unwrap();
+    assert_eq!(sites_of(&config),
+        vec![site(&["a"], 1.2), site(&["b"], -0.2)]);
   }
   //----------------------------------------------------------------------------
   #[test]

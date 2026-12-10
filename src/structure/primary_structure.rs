@@ -21,6 +21,10 @@ use rand_chacha::ChaCha20Rng;
 use num_complex::Complex64;
 use ndarray::Array2;
 type CxMat = Array2::<Complex64>;
+// A group that places the central spin: its label, its filter, and the
+// symmetry image of the atoms it selects (`None` without an expansion to
+// P 1).
+type CentralSpinGroup<'a> = (&'a str, &'a ParticleFilter, Option<u32>);
 
 impl Structure{
   /// This method uses an input `Config` to set the structure's
@@ -71,11 +75,62 @@ impl Structure{
       .collect::<Vec::<Vec::<Option<usize>>>>();
   }
   //----------------------------------------------------------------------------
+  // This method returns, for each group `labels` that places the central
+  // spin, its label, its filter, and the symmetry image of its atoms, after
+  // checking that the group exists, has a selection without a distance,
+  // selects particles, and does not span symmetry images.
+  fn central_spin_group_filters<'a>(&self, labels: &'a [String],
+      config: &'a Config) 
+    -> Result<Vec::<CentralSpinGroup<'a>>,CluEError>
+  {
+    let mut groups = Vec::with_capacity(labels.len());
+    for label in labels.iter(){
+
+      let Some((_id, p_cfg)) = config.find_particle_config(label) else{
+        return Err(CluEError::MissingFilter(label.to_string()))
+      };
+
+      let Some(filter) = &p_cfg.filter else{
+        return Err(CluEError::GroupHasNoSelection(label.to_string()));
+      };
+
+      if filter.within_distance.is_some() 
+        || filter.not_within_distance.is_some(){
+        return Err(CluEError::CentroidGroupHasDistanceSelection(
+              label.to_string()));
+      }
+
+      // Each group must contribute to the centroid.
+      let indices = filter.filter(self);
+      if indices.is_empty(){
+        return Err(CluEError::CentralSpinSelectsNoParticles(format!(
+                "group \"{}\", but that group selects no particles",
+                label)));
+      }
+
+      // After an expansion to P 1, the images of a residue, chain, or
+      // atom name all pass the same filter; their centroid is in
+      // general not the spin position (it can lie on a symmetry
+      // element).
+      let images = math::unique(indices.iter()
+          .map(|&idx| self.bath_particles[idx].symmetry_image)
+          .collect::<Vec::<Option<u32>>>());
+      if images.len() > 1{
+        return Err(CluEError::CentralSpinGroupSpansSymmetryImages(
+              label.to_string(), images.len()));
+      }
+
+      groups.push((label.as_str(), filter, images[0]));
+    }
+    Ok(groups)
+  }
+  //----------------------------------------------------------------------------
   // This method finds the central spin position, sets it as the origin by
   // translating the bath particles, and returns the translated
   // central spin coordinates.
-  // Distances are measured from the central spin, so a `CentroidOverGroup`
-  // group that uses a distance selection is an error.
+  // Distances are measured from the central spin, so a group that places
+  // the central spin (`CentroidOverGroup`, `WeightedGroupCentroids`) and
+  // uses a distance selection is an error.
   fn set_central_spin_position(&mut self, config: &Config) 
       -> Result<IntegrationGrid,CluEError>
   {
@@ -87,50 +142,27 @@ impl Structure{
     let mut weighted_coordinates = IntegrationGrid::new(3);
     match central_spin_position{
       CentralSpinCoordinates::CentroidOverGroup(labels) =>{
-        
-        let mut filters = Vec::<&ParticleFilter>::with_capacity(labels.len());
-        
-        for label in labels.iter(){
-
-          let Some((_id, p_cfg)) = config.find_particle_config(label) else{
-            return Err(CluEError::MissingFilter(label.to_string()))
-          };
-
-          let Some(filter) = &p_cfg.filter else{
-            return Err(CluEError::GroupHasNoSelection(label.to_string()));
-          };
-
-          if filter.within_distance.is_some() 
-            || filter.not_within_distance.is_some(){
-            return Err(CluEError::CentroidGroupHasDistanceSelection(
-                  label.to_string()));
-          }
-
-          // Each group must contribute to the centroid.
-          let indices = filter.filter(self);
-          if indices.is_empty(){
-            return Err(CluEError::CentralSpinSelectsNoParticles(format!(
-                    "group \"{}\", but that group selects no particles",
-                    label)));
-          }
-
-          // After an expansion to P 1, the images of a residue, chain, or
-          // atom name all pass the same filter; their centroid is in
-          // general not the spin position (it can lie on a symmetry
-          // element).
-          let images = math::unique(indices.iter()
-              .map(|&idx| self.bath_particles[idx].symmetry_image)
-              .collect::<Vec::<Option<u32>>>());
-          if images.len() > 1{
-            return Err(CluEError::CentralSpinGroupSpansSymmetryImages(
-                  label.to_string(), images.len()));
-          }
-
-          filters.push(filter);
-        }
-        
+        let groups = self.central_spin_group_filters(labels, config)?;
+        check_one_symmetry_image(&groups)?;
+        let filters = groups.iter().map(|(_label, filter, _image)| *filter)
+          .collect::<Vec::<&ParticleFilter>>();
         let r_ave = self.centroid_over_groups(&filters)?;
         weighted_coordinates.push(vec![r_ave.x(),r_ave.y(),r_ave.z()],1.0)?;
+      },
+      CentralSpinCoordinates::WeightedGroupCentroids(sites) =>{
+        // Each site is the centroid of its groups, with its spin density.
+        let mut all_groups = Vec::new();
+        for site in sites.iter(){
+          let groups = self.central_spin_group_filters(&site.labels, config)?;
+          let filters = groups.iter().map(|(_label, filter, _image)| *filter)
+            .collect::<Vec::<&ParticleFilter>>();
+          let r_site = self.centroid_over_groups(&filters)?;
+          weighted_coordinates.push(vec![r_site.x(),r_site.y(),r_site.z()],
+              site.weight)?;
+          all_groups.extend(groups);
+        }
+        // All sites are on one image of the molecule.
+        check_one_symmetry_image(&all_groups)?;
       },
       CentralSpinCoordinates::CentroidOverSerials(serials) => {
         // Each serial must contribute to the centroid.
@@ -659,6 +691,32 @@ fn update_cosubstitution_ids(
 
 
 
+//------------------------------------------------------------------------------
+// This function checks that the groups that place the central spin, given as
+// (label, filter, symmetry image of its atoms), all select atoms of one
+// symmetry image: a central spin is on one image of the molecule.
+// Without an expansion to P 1 all images are `None`.
+fn check_one_symmetry_image(groups: &[CentralSpinGroup])
+  -> Result<(),CluEError>
+{
+  let Some((_, _, first)) = groups.first() else{
+    return Ok(());
+  };
+  if groups.iter().all(|(_, _, image)| image == first){
+    return Ok(());
+  }
+  // A group used in several sites is listed once.
+  let mut images = Vec::<(String,u32)>::with_capacity(groups.len());
+  for (label, _, image) in groups.iter(){
+    if let Some(k) = image{
+      if !images.iter().any(|(l, _)| l == label){
+        images.push((label.to_string(), *k));
+      }
+    }
+  }
+  Err(CluEError::CentralSpinGroupsInDifferentSymmetryImages(images))
+}
+//------------------------------------------------------------------------------
 #[cfg(test)]
 mod tests{
   use super::*;
@@ -1141,6 +1199,132 @@ mod tests{
     structure.build_primary_structure(&mut rng, &config).unwrap();
     assert!((&structure.pdb_origin + &(&r_n + &r_o).scale(0.5)).norm()
         < 1e-9*ANGSTROM);
+  }
+  //----------------------------------------------------------------------------
+  // Tests 4, 5, and 7 of plan_epos.md: central_spin.position as rows
+  // ["group", ..., weight] of group centroids with spin densities.
+  #[test]
+  fn test_weighted_group_centroids(){
+    use crate::io::FromTOMLString;
+    // Groups must not overlap, so each case names its own groups.
+    let group = |name: &str, selection: &str| format!(r#"
+        [[groups]]
+        name = "{}"
+        {}
+        "#, name, selection);
+    let n_and_o = group("N","require.serials = [28]") 
+      + &group("O","require.serials = [29]");
+    let build = |position: &str, groups: &str|{
+      let config = Config::from_toml_string(&format!(r##"
+          structure.file = "assets/TEMPO.pdb"
+          structure.radius = 20
+          central_spin.position = {}
+          structure.replicate_unit_cell = false
+          {}
+          "##, position, groups)).unwrap();
+      let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
+      let mut rng = ChaCha20Rng::seed_from_u64(0);
+      structure.build_primary_structure(&mut rng, &config).map(|_| structure)
+    };
+    let grid_of = |structure: &Structure| structure.central_particle
+      .as_ref().unwrap().weighted_coordinates.clone();
+
+    let r_n = Vector3D::from([36.440, 36.900, 37.100]).scale(ANGSTROM);
+    let r_o = Vector3D::from([35.290, 36.430, 37.810]).scale(ANGSTROM);
+    let r_original = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap()
+      .bath_particles.iter().map(|p| p.coordinates.clone())
+      .collect::<Vec::<Vector3D>>();
+
+    // One row of weight 1 is the centroid over the same groups.
+    let nitroxide = group("nitroxide","require.serials = [28, 29]");
+    let by_groups = build(r#"["nitroxide"]"#, &nitroxide).unwrap();
+    let by_sites = build(r#"[["nitroxide", 1.0]]"#, &nitroxide).unwrap();
+    assert_eq!(by_sites.pdb_origin, by_groups.pdb_origin);
+    assert_eq!(grid_of(&by_sites), grid_of(&by_groups));
+    let by_groups = build(r#"["N", "O"]"#, &n_and_o).unwrap();
+    let by_sites = build(r#"[["N", "O", 1.0]]"#, &n_and_o).unwrap();
+    assert_eq!(by_sites.pdb_origin, by_groups.pdb_origin);
+    assert_eq!(grid_of(&by_sites), grid_of(&by_groups));
+
+    // Two sites: the origin is the weighted mean of the N and O positions,
+    // and the sites are the N and O positions relative to it.
+    let structure = build(r#"[["N", 0.4], ["O", 0.6]]"#, &n_and_o).unwrap();
+    let r_mean = &r_n.scale(0.4) + &r_o.scale(0.6);
+    assert!((&structure.pdb_origin + &r_mean).norm() < 1e-9*ANGSTROM);
+    let grid = grid_of(&structure);
+    assert_eq!(grid.weights, vec![0.4, 0.6]);
+    for (ii, r) in [&r_n, &r_o].into_iter().enumerate(){
+      assert!((&grid.xyz(ii).unwrap() - &(r - &r_mean)).norm() 
+          < 1e-9*ANGSTROM);
+    }
+    // The bath moves with the origin.
+    for (particle, r0) in structure.bath_particles.iter()
+      .zip(r_original.iter()){
+      assert!((&particle.coordinates - &(r0 - &r_mean)).norm() 
+          < 1e-9*ANGSTROM);
+    }
+
+    // The group errors of ["group", ...] apply to every row.
+    let groups = n_and_o.clone() 
+      + &group("near","require.distance = [0.0, 2.0]")
+      + &group("nothing","require.residues = [\"XYZ\"]");
+    assert_eq!(build(r#"[["N", 0.5], ["missing", 0.5]]"#, &groups).err(),
+        Some(CluEError::MissingFilter("missing".to_string())));
+    assert_eq!(build(r#"[["N", 0.5], ["near", 0.5]]"#, &groups).err(),
+        Some(CluEError::CentroidGroupHasDistanceSelection("near".to_string())));
+    assert_eq!(build(r#"[["N", 0.5], ["O", "nothing", 0.5]]"#, &groups).err(),
+        Some(CluEError::CentralSpinSelectsNoParticles(
+            "group \"nothing\", but that group selects no particles"
+            .to_string())));
+  }
+  //----------------------------------------------------------------------------
+  // Test 8 of plan_epos.md and test 7 for symmetry images: after an
+  // expansion to P 1, all groups that place the central spin must select
+  // atoms of one symmetry image, for ["group", ...] and for rows
+  // ["group", ..., weight].
+  #[test]
+  fn test_central_spin_groups_in_one_symmetry_image(){
+    use crate::io::FromTOMLString;
+    // The O of the image of the second operator.
+    let structure = read_tempo_p21();
+    let o_image = structure.bath_particles.iter()
+      .find(|p| p.name.as_deref() == Some("O") && p.symmetry_image == Some(1))
+      .unwrap().serial.unwrap();
+    let build = |position: &str, o_selection: &str|{
+      let config = Config::from_toml_string(&format!(r##"
+          structure.file = "assets/TEMPO.pdb"
+          structure.radius = 20
+          central_spin.position = {}
+          structure.replicate_unit_cell = false
+          [[groups]]
+          name = "N"
+          require.serials = [28]
+          [[groups]]
+          name = "O"
+          {}
+          "##, position, o_selection)).unwrap();
+      let mut structure = read_tempo_p21();
+      let mut rng = ChaCha20Rng::seed_from_u64(0);
+      structure.build_primary_structure(&mut rng, &config).map(|_| structure)
+    };
+    let different_images = Some(
+        CluEError::CentralSpinGroupsInDifferentSymmetryImages(vec![
+          ("N".to_string(), 0), ("O".to_string(), 1)]));
+
+    for position in [r#"["N", "O"]"#, r#"[["N", 0.4], ["O", 0.6]]"#]{
+      // Both groups on the atoms of the file.
+      let result = build(position, "require.serials = [29]");
+      assert!(result.is_ok(), "{}: {:?}", position, result.err());
+      // N of the file and O of the image.
+      assert_eq!(build(position, &format!("require.serials = [{}]",o_image))
+          .err(), different_images, "{}", position);
+    }
+
+    // A group that selects atoms of two images is still an error per group.
+    assert_eq!(build(r#"[["N", 0.4], ["O", 0.6]]"#, 
+          "require.names = [\"O\"]").err(),
+        Some(CluEError::CentralSpinGroupSpansSymmetryImages(
+            "O".to_string(), 2)));
   }
   //----------------------------------------------------------------------------
   #[test]

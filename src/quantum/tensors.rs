@@ -798,6 +798,16 @@ fn construct_hyperfine_tensor(rng: &mut ChaCha20Rng,
     for ii in 0..central_particle.weighted_coordinates.len(){
       let r = central_particle.weighted_coordinates.xyz(ii)?;
       let delta_r = &r - &particle0.coordinates;
+
+      // A nucleus at a point of the central spin position (e.g. the N of a
+      // nitroxide with spin density on its atom) has no point-dipole
+      // coupling to it: 1/r^3 and the direction r/|r| are undefined.
+      if delta_r.norm() == 0.0{
+        return Err(CluEError::BathSpinAtCentralSpinPosition(
+              structure.particle_label(particle_index),
+              particle0.isotope.to_string(), ii, 
+              central_particle.weighted_coordinates.len()));
+      }
     
       let w = central_particle.weighted_coordinates.weight(ii);
     
@@ -1722,6 +1732,124 @@ mod tests{
     spherical_tensors_rotate_passive(&mut s3tens,
         &UnitSpherePoint::new(0.0,2.0*PI)).unwrap();
     assert!(approx_spin3uptensors(&s3tens,&s3tens0,1e-12));
+  }
+  //----------------------------------------------------------------------------
+  // Test 6 of plan_epos.md: spin density over group centroids
+  // [["N", 0.4], ["O", 0.6]] gives the same point-dipole hyperfine tensors
+  // as the distribution [[x_N, y_N, z_N, 0.4], [x_O, y_O, z_O, 0.6]] with
+  // the N and O coordinates of the file.
+  // The 14N at a site would have a singular point-dipole coupling, so it is
+  // given a hyperfine tensor.
+  #[test]
+  fn test_hyperfine_of_weighted_group_centroids(){
+    let generate = |position: &str|{
+      let mut config = Config::from_toml_string(&format!(r##"
+          structure.file = "assets/TEMPO.pdb"
+          structure.radius = 18 
+          pulse_sequence.number_timepoints = [101]
+          pulse_sequence.tau_increments = [1e-1] 
+          cluster_expansion.method = "cce"
+          cluster_expansion.max_cluster_size = 2
+          conditions.magnetic_field = 1.2
+          structure.replicate_unit_cell = false
+          central_spin.position = {}
+
+          [[groups]]
+          name = "N"
+          require.serials = [28]
+          14N.hyperfine.values = [16.086, 16.086, 103.356]
+          14N.hyperfine.axes.x = [-1.15, -0.47,  0.71]
+          14N.hyperfine.axes.y = [-1.09,  2.23, -0.49]
+
+          [[groups]]
+          name = "O"
+          require.serials = [29]
+          "##, position)).unwrap();
+      config.set_defaults().unwrap();
+      let mut rng = ChaCha20Rng::seed_from_u64(0);
+      let structure = Structure::build_structure(&mut rng,&config).unwrap();
+      let tensors = HamiltonianTensors::generate(&mut rng, &structure, 
+          &config).unwrap();
+      (structure, tensors)
+    };
+
+    let (structure0, tensors0) = generate(
+        "[[36.440, 36.900, 37.100, 0.4], [35.290, 36.430, 37.810, 0.6]]");
+    let (structure1, tensors1) = generate(r#"[["N", 0.4], ["O", 0.6]]"#);
+
+    // The same bath, relative to the same origin.
+    assert!((&structure1.pdb_origin - &structure0.pdb_origin).norm() 
+        < 1e-9*ANGSTROM);
+    assert_eq!(structure1.active_indices, structure0.active_indices);
+    assert_eq!(tensors1.spin_multiplicities, tensors0.spin_multiplicities);
+    assert!(tensors0.spin_multiplicities.len() > 1);
+
+    // Hyperfine tensors: relative agreement.
+    for idx in 1..tensors0.spin_multiplicities.len(){
+      let a0 = tensors0.spin2_tensors.get(0,idx).unwrap();
+      let a1 = tensors1.spin2_tensors.get(0,idx).unwrap();
+      let scale = a0.elements.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+      assert!(scale > 0.0);
+      for (x0, x1) in a0.elements.iter().zip(a1.elements.iter()){
+        assert!((x1 - x0).abs() <= 1e-12*scale, "spin {}: {} vs {}", 
+            idx, x0, x1);
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // A bath nucleus at a point of the central spin position has no
+  // point-dipole hyperfine coupling: the run stops with an error that names
+  // the nucleus and the remedies, and each remedy (a hyperfine tensor, or
+  // drop_probability = 1.0) lets the tensors be built.
+  #[test]
+  fn test_bath_spin_at_central_spin_position(){
+    let generate = |position: &str, n_settings: &str|{
+      let mut config = Config::from_toml_string(&format!(r##"
+          structure.file = "assets/TEMPO.pdb"
+          structure.radius = 18 
+          pulse_sequence.number_timepoints = [101]
+          pulse_sequence.tau_increments = [1e-1] 
+          cluster_expansion.method = "cce"
+          cluster_expansion.max_cluster_size = 2
+          conditions.magnetic_field = 1.2
+          structure.replicate_unit_cell = false
+          central_spin.position = {}
+
+          [[groups]]
+          name = "N"
+          require.serials = [28]
+          {}
+
+          [[groups]]
+          name = "O"
+          require.serials = [29]
+          "##, position, n_settings)).unwrap();
+      config.set_defaults().unwrap();
+      let mut rng = ChaCha20Rng::seed_from_u64(0);
+      let structure = Structure::build_structure(&mut rng,&config).unwrap();
+      let n_label = structure.particle_label(structure.bath_particles.iter()
+          .position(|p| p.serial == Some(28)).unwrap());
+      (HamiltonianTensors::generate(&mut rng, &structure, &config), n_label)
+    };
+    let sites = r#"[["N", 0.4], ["O", 0.6]]"#;
+
+    // The 14N (spin 1, active by default) is at site 0.
+    let (result, n_label) = generate(sites, "");
+    assert_eq!(result.err(), Some(CluEError::BathSpinAtCentralSpinPosition(
+            n_label.clone(), "14N".to_string(), 0, 2)));
+    // The same for a single point on the N.
+    let (result, _) = generate("[28]", "");
+    assert_eq!(result.err(), Some(CluEError::BathSpinAtCentralSpinPosition(
+            n_label, "14N".to_string(), 0, 1)));
+
+    // The remedies.
+    let (result, _) = generate(sites, r#"
+          14N.hyperfine.values = [16.086, 16.086, 103.356]
+          14N.hyperfine.axes.x = [-1.15, -0.47,  0.71]
+          14N.hyperfine.axes.y = [-1.09,  2.23, -0.49]"#);
+    assert!(result.is_ok(), "{:?}", result.err());
+    let (result, _) = generate(sites, "drop_probability = 1.0");
+    assert!(result.is_ok(), "{:?}", result.err());
   }
   //----------------------------------------------------------------------------
   fn approx_spin3uptensors(

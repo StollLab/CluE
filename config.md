@@ -6,12 +6,13 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `f5536ada29015abb3a449aeb25688c3dab404af7` (`f5536ad`, "detected_spin ->
-> central_spin", branch `dev`, crate version `1.0.0-dev`), which committed
-> the changes of `plan_toml.md` (`central_spin`, `rotors`, the group key
-> `isotopes`, and unique group names), with the uncommitted changes of
-> `plan_seq_res.md` (the key `structure.residue_numbers`) included. Keys,
-> defaults, or behavior added or changed after that are not covered.
+> `e15bac1` ("new key: structure.residue_numbers", branch `dev`, crate
+> version `1.0.0-dev`), which committed the changes of `plan_seq_res.md`
+> (the key `structure.residue_numbers`), with the uncommitted changes of
+> `plan_epos.md` (`central_spin.position` rows `["group", ..., weight]`,
+> and one symmetry image for all groups that place the central spin)
+> included. Keys, defaults, or behavior added or changed after that are
+> not covered.
 
 The sources of truth are:
 
@@ -424,7 +425,7 @@ infer_bonds.metal_radii = "high-spin"
 
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
-| `position` | see below | **required** | Position of the central spin. The structure is translated so that this point (the weighted mean, for a distribution) is the origin. |
+| `position` | see below | **required** | Position of the central spin. The structure is translated so that this point (the weighted mean, for a distribution or sites) is the origin. |
 | `identity` | isotope string | `"e"` | Particle type of the central spin: `"e"` (electron) or an isotope string such as `"1H"`, `"14N"` (mass number followed by the element symbol). |
 | `multiplicity` | integer ≥ 2 | 2S+1 of `identity` | Spin multiplicity of the central spin. |
 | `g_matrix` | tensor (dimensionless) | isotropic, g = free-electron g | g-matrix of the central spin. See section 15. |
@@ -433,7 +434,7 @@ infer_bonds.metal_radii = "high-spin"
 | `detection_operator` | `[i, j]`, matrix, or spin-operator name | none | Detected observable; **required for `gcce`**. `[i, j]` (integers): \|v_i⟩⟨v_j\| between energy levels i and j (0 = ground). A matrix (m×m, floats or complex, section 15). A name: `"Sx"`, `"Sy"`, `"Sz"`, `"S+"`, `"S-"`, `"S^2"` (or lower-case `s`). Example: `[[0.0, 0.0], [1.0, 0.0]]`. Used only by `gcce`; `cce` returns ⟨S+⟩ of `transition` for every pulse sequence, which gCCE matches for an electron with `"S+"`. |
 | `density_matrix` | matrix, `"thermal"`, or spin-operator name | none | Initial central-spin state ρ_S for `gcce`. `"thermal"` (requires `conditions.temperature`) is exp(−βH_S)/Z. A name is the matrix of that spin operator. Used only by `gcce`; see section 16 for when it is required. |
 | `frame` | `"eigen"` or `"zeeman"` | `"eigen"` | Basis in which the matrices and operator names of `density_matrix` and `detection_operator` are read. `"zeeman"`: index i is \|m_S = S − i⟩. `"eigen"`: eigenbasis of the central-spin Hamiltonian at each orientation, in descending energy (index i is level m−1−i, ground state bottom-right). Level indices (`transition`, `detection_operator = [i, j]`) name energy levels in both frames, and `"thermal"` does not depend on the frame. For an electron whose eigenstates are its Zeeman states, both frames are identical. |
-| `weight_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation from 1 of the sum of the weights of a `position` distribution; weights within tolerance are renormalized (a message is printed if the change exceeds rounding), otherwise it is an error. |
+| `weight_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation from 1 of the sum of the weights of a `position` distribution or of group-centroid sites; weights within tolerance are renormalized (a message is printed if the change exceeds rounding), otherwise it is an error. |
 | `max_spherical_tensor_rank` | non-negative integer | `0` | Highest rank k of the spherical/Stevens tensor terms (section 15) included in the Hamiltonian. Applies to the central spin **and the bath spins**. With the default 0, rank-2/4/6 coefficients are ignored. |
 
 ### `position` forms
@@ -442,13 +443,48 @@ infer_bonds.metal_radii = "high-spin"
 |-------|---------|
 | `[x, y, z]` (three **floats**) | Coordinates in the frame of the structure file, in `units.distance`. |
 | `[s1, s2, ...]` (integers) | Centroid of the atoms with these serial numbers (0 ≤ s ≤ 4294967295). Every serial must exist. Three integers print a hint, since `[1, 2, 3]` is read as serials, not coordinates. |
-| `["group1", ...]` (strings) | Centroid over the atoms selected by these `[[groups]]`. Each group must select at least one atom and must not use `require.distance`. For a structure expanded to P 1 (section 4, "Unit cell and crystal symmetry"), a group that selects atoms of more than one symmetry image is an error, since the centroid of several images is in general not the spin position: set `cells = "asymmetric"` in the group to select only the atoms of the file, or give serials (images have their own serials; serials are also the way for a spin label on a special position, half of which is an image). |
+| `["group1", ...]` (strings) | Centroid over the atoms selected by these `[[groups]]`. Each group must select at least one atom and must not use `require.distance`. For a structure expanded to P 1 (section 4, "Unit cell and crystal symmetry"), a group that selects atoms of more than one symmetry image is an error, since the centroid of several images is in general not the spin position: set `cells = "asymmetric"` in the group to select only the atoms of the file, or give serials (images have their own serials; serials are also the way for a spin label on a special position, half of which is an image). All the groups together must select atoms of one symmetry image, since a central spin is on one image of the molecule; otherwise it is an error. |
 | `[[x, y, z, w], ...]` (rows of four floats) | Delocalized spin: a weighted distribution of positions (`units.distance`). Weights must sum to 1 within `weight_tolerance`. |
+| `[["g1a", ..., w_a], ["g1b", ..., w_b], ...]` (rows of group names and a **float**) | Delocalized spin over group centroids: each row is one site, the centroid of the atoms selected by its `[[groups]]`, with spin density `w` (a float: `1.0`, not `1`). Each group follows the rules of the `["group1", ...]` form, and all groups of all rows must select atoms of one symmetry image. Weights must sum to 1 within `weight_tolerance`; negative weights are allowed (spin polarization). A single row `[["g1", "g2", 1.0]]` is the same as `["g1", "g2"]`. Example: `[["nitroxide_N", 0.4], ["nitroxide_O", 0.6]]`, with groups that select the N and the O atom; the 14N is then at a site and needs a hyperfine tensor or `drop_probability = 1.0` in its group (see below). |
 | `"file.csv"` | The same distribution read from a csv file with columns x, y, z, w (`units.distance`); an optional first row of non-numeric headers is skipped. |
 
-Elements of one array must all have the same type. With a distribution,
-the default point-dipole hyperfine couplings are averaged over the points
-with their weights.
+Elements of one array must all have the same type (the rows of the
+group-centroid form are all arrays; within a row, group names are followed
+by a float). With a distribution or group-centroid sites, the default
+point-dipole hyperfine couplings are averaged over the points (sites) with
+their weights: A = Σ_i w_i T_dd(r_i − r_n). The origin, from which
+`structure.radius` and `require.distance` are measured, is the weighted
+mean Σ_i w_i r_i; with negative weights it can lie outside the points.
+
+A bath nucleus exactly at a point of the position (an atom of a
+single-atom site or of `[s]` with one serial, or at a given coordinate)
+has no point-dipole coupling (1/r³ at r = 0): the run stops with an error
+that names the nucleus, unless its group gives it a `hyperfine` tensor
+(section 14, e.g. `14N.hyperfine`) or removes it with
+`drop_probability = 1.0`. For a nitroxide N (14N, spin 1, active by
+default) this applies whenever a site is on the N atom. The point-dipole
+approximation is also poor for nuclei close to (but not at) a point
+carrying spin density, such as the atoms bonded to a site; give those a
+hyperfine tensor where it matters. For example:
+
+```toml
+[central_spin]
+position = [["nitroxide_N", 0.4], ["nitroxide_O", 0.6]]
+
+[[groups]]
+name = "nitroxide_N"
+require.serials = [28]
+14N.hyperfine.values = [16.086, 16.086, 103.356]   # units.energy (MHz)
+14N.hyperfine.axes.x = [-1.15, -0.47, 0.71]
+14N.hyperfine.axes.y = [-1.09, 2.23, -0.49]
+
+[[groups]]
+name = "nitroxide_O"
+require.serials = [29]
+```
+
+(The weights and the tensor illustrate the syntax; they are not
+literature values for a particular nitroxide.)
 
 ## 6. `[conditions]`
 

@@ -322,6 +322,9 @@ mod tests{
         # centroid over groups (array of string)
         # position = ["group1", "group2", "group3"]
 
+        # spin density over group centroids (rows of group names and a weight)
+        # position = [["group1", "group2", 0.6], ["group3", 0.4]]
+
 
         [output]
         directory = "save_directory"

@@ -81,6 +81,8 @@ pub enum CluEError{
   CentralSpinPositionNotFinite(String),
   CentralSpinSelectsNoParticles(String),
   CentralSpinGroupSpansSymmetryImages(String,usize),
+  CentralSpinGroupsInDifferentSymmetryImages(Vec::<(String,u32)>),
+  BathSpinAtCentralSpinPosition(String,String,usize,usize),
   DuplicateGroupName(String),
   DuplicateSerial(u32),
   ExpectedClusterSetWithNSizes(usize,usize),
@@ -562,6 +564,33 @@ in general not the position of the spin; set cells = \"asymmetric\" in the \
 group to select only the atoms of the file, or give the position as serials",
           label, n_images),
 
+      CluEError::CentralSpinGroupsInDifferentSymmetryImages(images) => {
+        let list = images.iter()
+          .map(|(label,image)| format!("\"{}\" image {}", label, image))
+          .collect::<Vec::<String>>().join(", ");
+        write!(f,
+          "the groups that place the central spin select atoms of different \
+symmetry images of the structure file expanded to P 1 ({}); a central spin is \
+on one image: set cells = \"asymmetric\" in the groups to select only the \
+atoms of the file, or give the position as serials or as rows \
+[x, y, z, weight]", list)
+      },
+
+      CluEError::BathSpinAtCentralSpinPosition(label,isotope,point,n_points)
+        => {
+        let position = if *n_points == 1{
+          "the central spin position".to_string()
+        }else{
+          format!("central_spin.position[{}], a point of the central spin \
+distribution", point)
+        };
+        write!(f,
+          "{} ({}) is at {}, so its point-dipole hyperfine coupling is \
+undefined; give it a hyperfine tensor in its group (e.g. {}.hyperfine), or \
+remove it from the bath (drop_probability = 1.0 in its group)",
+          label, isotope, position, isotope)
+      },
+
       CluEError::ExpectedClusterSetWithNSizes(n_exp,n_act) => write!(f,
           "expected a cluster set with {} sizes, but got {} sizes",
           n_exp, n_act),
@@ -654,7 +683,7 @@ for example isotopes = {{1H = 0.7, 2H = 0.3}}",
           key, index, expected, found),
 
       CluEError::InvalidSpinGridWeights(sum) => write!(f,
-          "the weights of the central spin grid sum to {}, but they must \
+          "the weights of central_spin.position sum to {}, but they must \
 sum to a positive number", sum),
 
       CluEError::InvalidSpinGridWeightTolerance(tolerance) => write!(f,
@@ -1163,7 +1192,7 @@ structure.replicate_unit_cell = false", space_group),
 correct one of them", tag, file, given, symbol, number),
 
       CluEError::SpinGridWeightsDoNotSumToOne(sum,tolerance) => write!(f,
-          "the weights of the central spin grid sum to {}, which differs \
+          "the weights of central_spin.position sum to {}, which differs \
 from 1 by more than central_spin.weight_tolerance = {}", sum, tolerance),
 
       CluEError::SpinAlreadyPartitioned(idx,blk) => write!(f,
@@ -1421,6 +1450,32 @@ file, or with those of its space group symbol (PDB CRYST1, CIF Hall or \
 Hermann-Mauguin symbol), but not from a space group number alone. Give the \
 symbol or the operators in the file, expand the structure to P 1, or set \
 structure.replicate_unit_cell = false"),
+      (CluEError::CentralSpinGroupsInDifferentSymmetryImages(vec![
+          (s("N"),0), (s("O"),1)]),
+       "the groups that place the central spin select atoms of different \
+symmetry images of the structure file expanded to P 1 (\"N\" image 0, \
+\"O\" image 1); a central spin is on one image: set cells = \"asymmetric\" \
+in the groups to select only the atoms of the file, or give the position as \
+serials or as rows [x, y, z, weight]"),
+      (CluEError::BathSpinAtCentralSpinPosition(
+          s("bath particle 27 (serial 28, cell 0)"),s("14N"),0,2),
+       "bath particle 27 (serial 28, cell 0) (14N) is at \
+central_spin.position[0], a point of the central spin distribution, so its \
+point-dipole hyperfine coupling is undefined; give it a hyperfine tensor in \
+its group (e.g. 14N.hyperfine), or remove it from the bath \
+(drop_probability = 1.0 in its group)"),
+      (CluEError::BathSpinAtCentralSpinPosition(
+          s("bath particle 27 (serial 28, cell 0)"),s("14N"),0,1),
+       "bath particle 27 (serial 28, cell 0) (14N) is at the central spin \
+position, so its point-dipole hyperfine coupling is undefined; give it a \
+hyperfine tensor in its group (e.g. 14N.hyperfine), or remove it from the \
+bath (drop_probability = 1.0 in its group)"),
+      (CluEError::InvalidSpinGridWeights(0.0),
+       "the weights of central_spin.position sum to 0, but they must sum to \
+a positive number"),
+      (CluEError::SpinGridWeightsDoNotSumToOne(0.9,1e-9),
+       "the weights of central_spin.position sum to 0.9, which differs from 1 \
+by more than central_spin.weight_tolerance = 0.000000001"),
       (CluEError::CentralSpinGroupSpansSymmetryImages(s("label"),2),
        "group \"label\" places the central spin, but it selects atoms of 2 \
 symmetry images of the structure file expanded to P 1, so their centroid is \
