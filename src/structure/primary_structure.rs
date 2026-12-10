@@ -22,9 +22,8 @@ use num_complex::Complex64;
 use ndarray::Array2;
 type CxMat = Array2::<Complex64>;
 // A group that places the central spin: its label, its filter, and the
-// symmetry image of the atoms it selects (`None` without an expansion to
-// P 1).
-type CentralSpinGroup<'a> = (&'a str, &'a ParticleFilter, Option<u32>);
+// indices of the particles it selects.
+type CentralSpinGroup<'a> = (&'a str, &'a ParticleFilter, Vec::<usize>);
 
 impl Structure{
   /// This method uses an input `Config` to set the structure's
@@ -76,9 +75,9 @@ impl Structure{
   }
   //----------------------------------------------------------------------------
   // This method returns, for each group `labels` that places the central
-  // spin, its label, its filter, and the symmetry image of its atoms, after
+  // spin, its label, its filter, and the particles it selects, after
   // checking that the group exists, has a selection without a distance,
-  // selects particles, and does not span symmetry images.
+  // and selects particles.
   fn central_spin_group_filters<'a>(&self, labels: &'a [String],
       config: &'a Config) 
     -> Result<Vec::<CentralSpinGroup<'a>>,CluEError>
@@ -108,21 +107,50 @@ impl Structure{
                 label)));
       }
 
-      // After an expansion to P 1, the images of a residue, chain, or
-      // atom name all pass the same filter; their centroid is in
-      // general not the spin position (it can lie on a symmetry
-      // element).
-      let images = math::unique(indices.iter()
-          .map(|&idx| self.bath_particles[idx].symmetry_image)
-          .collect::<Vec::<Option<u32>>>());
-      if images.len() > 1{
-        return Err(CluEError::CentralSpinGroupSpansSymmetryImages(
-              label.to_string(), images.len()));
-      }
-
-      groups.push((label.as_str(), filter, images[0]));
+      groups.push((label.as_str(), filter, indices));
     }
     Ok(groups)
+  }
+  //----------------------------------------------------------------------------
+  // This method checks that the particles selected by the groups that place
+  // the central spin are of one symmetry image of a structure expanded to
+  // P 1, or else of one molecule.
+  // After an expansion, the images of a residue, chain, or atom name all
+  // pass the same filter; if they are different molecules, the centroid
+  // or the sites would spread the spin over several molecules. The images
+  // of a molecule on a special position (e.g. on a 2-fold axis) are one
+  // molecule, bonded across the symmetry element, and may be combined.
+  // Without an expansion all images are `None`, so the check passes.
+  fn check_central_spin_in_one_molecule(&self, groups: &[CentralSpinGroup])
+    -> Result<(),CluEError>
+  {
+    let indices = groups.iter().flat_map(|(_, _, indices)| indices.iter());
+    let images = math::unique(indices.clone()
+        .map(|&idx| self.bath_particles[idx].symmetry_image)
+        .collect::<Vec::<Option<u32>>>());
+    if images.len() <= 1{
+      return Ok(());
+    }
+    let molecules = math::unique(indices
+        .map(|&idx| self.molecule_ids[idx])
+        .collect::<Vec::<usize>>());
+    if molecules.len() == 1{
+      return Ok(());
+    }
+
+    // The images of each group; a group used in several sites is listed
+    // once.
+    let mut group_images = Vec::<(String,Vec::<u32>)>::new();
+    for (label, _, indices) in groups.iter(){
+      if group_images.iter().any(|(l, _)| l == label){
+        continue;
+      }
+      let images = math::unique(indices.iter()
+          .filter_map(|&idx| self.bath_particles[idx].symmetry_image)
+          .collect::<Vec::<u32>>());
+      group_images.push((label.to_string(), images));
+    }
+    Err(CluEError::CentralSpinSpansMolecules(group_images))
   }
   //----------------------------------------------------------------------------
   // This method finds the central spin position, sets it as the origin by
@@ -143,7 +171,7 @@ impl Structure{
     match central_spin_position{
       CentralSpinCoordinates::CentroidOverGroup(labels) =>{
         let groups = self.central_spin_group_filters(labels, config)?;
-        check_one_symmetry_image(&groups)?;
+        self.check_central_spin_in_one_molecule(&groups)?;
         let filters = groups.iter().map(|(_label, filter, _image)| *filter)
           .collect::<Vec::<&ParticleFilter>>();
         let r_ave = self.centroid_over_groups(&filters)?;
@@ -161,8 +189,8 @@ impl Structure{
               site.weight)?;
           all_groups.extend(groups);
         }
-        // All sites are on one image of the molecule.
-        check_one_symmetry_image(&all_groups)?;
+        // All sites are on one molecule.
+        self.check_central_spin_in_one_molecule(&all_groups)?;
       },
       CentralSpinCoordinates::CentroidOverSerials(serials) => {
         // Each serial must contribute to the centroid.
@@ -692,31 +720,6 @@ fn update_cosubstitution_ids(
 
 
 //------------------------------------------------------------------------------
-// This function checks that the groups that place the central spin, given as
-// (label, filter, symmetry image of its atoms), all select atoms of one
-// symmetry image: a central spin is on one image of the molecule.
-// Without an expansion to P 1 all images are `None`.
-fn check_one_symmetry_image(groups: &[CentralSpinGroup])
-  -> Result<(),CluEError>
-{
-  let Some((_, _, first)) = groups.first() else{
-    return Ok(());
-  };
-  if groups.iter().all(|(_, _, image)| image == first){
-    return Ok(());
-  }
-  // A group used in several sites is listed once.
-  let mut images = Vec::<(String,u32)>::with_capacity(groups.len());
-  for (label, _, image) in groups.iter(){
-    if let Some(k) = image{
-      if !images.iter().any(|(l, _)| l == label){
-        images.push((label.to_string(), *k));
-      }
-    }
-  }
-  Err(CluEError::CentralSpinGroupsInDifferentSymmetryImages(images))
-}
-//------------------------------------------------------------------------------
 #[cfg(test)]
 mod tests{
   use super::*;
@@ -1138,7 +1141,7 @@ mod tests{
   // Tests 11 and 12 of plan_pdb_symmetry.md: after an expansion to P 1,
   // a group with cells = "asymmetric" selects exactly the atoms of the file,
   // and a group-based central spin position that selects atoms of several
-  // symmetry images is an error.
+  // symmetry images that are different molecules is an error.
   #[test]
   fn test_asymmetric_group_after_expansion(){
     use crate::io::FromTOMLString;
@@ -1162,8 +1165,8 @@ mod tests{
     let mut rng = ChaCha20Rng::seed_from_u64(0);
     let mut structure = read_tempo_p21();
     assert_eq!(structure.build_primary_structure(&mut rng, &config).err(),
-        Some(CluEError::CentralSpinGroupSpansSymmetryImages(
-            "nitroxide".to_string(), 2)));
+        Some(CluEError::CentralSpinSpansMolecules(vec![
+            ("nitroxide".to_string(), vec![0, 1])])));
 
     // With cells = "asymmetric", it selects only the N and O of the file,
     // the atoms with serials 28 and 29.
@@ -1279,8 +1282,9 @@ mod tests{
   }
   //----------------------------------------------------------------------------
   // Test 8 of plan_epos.md and test 7 for symmetry images: after an
-  // expansion to P 1, all groups that place the central spin must select
-  // atoms of one symmetry image, for ["group", ...] and for rows
+  // expansion to P 1, the groups that place the central spin must not
+  // select atoms of several images that are different molecules (here the
+  // two TEMPO molecules of P 2_1), for ["group", ...] and for rows
   // ["group", ..., weight].
   #[test]
   fn test_central_spin_groups_in_one_symmetry_image(){
@@ -1307,9 +1311,8 @@ mod tests{
       let mut rng = ChaCha20Rng::seed_from_u64(0);
       structure.build_primary_structure(&mut rng, &config).map(|_| structure)
     };
-    let different_images = Some(
-        CluEError::CentralSpinGroupsInDifferentSymmetryImages(vec![
-          ("N".to_string(), 0), ("O".to_string(), 1)]));
+    let different_images = Some(CluEError::CentralSpinSpansMolecules(vec![
+          ("N".to_string(), vec![0]), ("O".to_string(), vec![1])]));
 
     for position in [r#"["N", "O"]"#, r#"[["N", 0.4], ["O", 0.6]]"#]{
       // Both groups on the atoms of the file.
@@ -1320,11 +1323,102 @@ mod tests{
           .err(), different_images, "{}", position);
     }
 
-    // A group that selects atoms of two images is still an error per group.
+    // A group that selects atoms of both molecules.
     assert_eq!(build(r#"[["N", 0.4], ["O", 0.6]]"#, 
           "require.names = [\"O\"]").err(),
-        Some(CluEError::CentralSpinGroupSpansSymmetryImages(
-            "O".to_string(), 2)));
+        Some(CluEError::CentralSpinSpansMolecules(vec![
+            ("N".to_string(), vec![0]), ("O".to_string(), vec![0, 1])])));
+  }
+  //----------------------------------------------------------------------------
+  // Finding 2 of report_audit.md: a molecule on a special position.
+  // The file holds half of a C2H2-like molecule, C1-H1, in space group
+  // P 1 2 1 (a = b = c = 20 Å); the 2-fold axis (-x, y, -z) through
+  // (10, y, 10) Å gives the other half, C1'-H1', as image 1. With the C1-C1'
+  // bond across the axis, both halves are one molecule, and the central
+  // spin may combine atoms of both images; its position is on the axis.
+  // Without that bond they are two molecules, which is an error.
+  #[test]
+  fn test_central_spin_on_special_position(){
+    use crate::io::FromTOMLString;
+    let atom = |serial: u32, name: &str, r: [f64;3], element: &str| format!(
+        "ATOM  {:5} {:<4} MOL     1    {:8.3}{:8.3}{:8.3}  1.00  0.00\
+          {:>12}  ", serial, name, r[0], r[1], r[2], element);
+    let build = |position: &str, groups: &str, conect: bool|{
+      let mut lines = vec![
+        format!("CRYST1{:9.3}{:9.3}{:9.3}{:7.2}{:7.2}{:7.2} {:<11}{:>4}",
+            20.0, 20.0, 20.0, 90.0, 90.0, 90.0, "P 1 2 1", 2),
+        atom(1, "C1", [10.75, 5.0, 10.0], "C"),
+        atom(2, "H1", [11.30, 5.9, 10.4], "H"),
+      ];
+      if conect{
+        lines.push("CONECT    1    2".to_string());
+        lines.push("CONECT    2    1".to_string());
+      }
+      lines.push("END".to_string());
+      let filename = std::env::temp_dir().join(format!(
+            "clue_oxide_test_special_position_{}_{}.pdb", std::process::id(),
+            conect));
+      std::fs::write(&filename, lines.join("\n")).unwrap();
+      let mut config = Config::from_toml_string(&format!(r##"
+          structure.file = "{}"
+          structure.radius = 20
+          central_spin.position = {}
+          structure.replicate_unit_cell = false
+          {}
+          "##, filename.to_str().unwrap(), position, groups)).unwrap();
+      config.set_defaults().unwrap();
+      let mut rng = ChaCha20Rng::seed_from_u64(0);
+      let structure = Structure::build_structure(&mut rng, &config);
+      std::fs::remove_file(&filename).unwrap();
+      structure
+    };
+    // The 2-fold axis through (10, 5, 10) Å, at the height of C1.
+    let r_axis = Vector3D::from([10.0, 5.0, 10.0]).scale(ANGSTROM);
+    let on_axis = |structure: &Structure|
+      (&structure.pdb_origin + &r_axis).norm() < 1e-9*ANGSTROM;
+
+    // One group with both carbons: images 0 and 1, one molecule.
+    let both_c = r#"
+        [[groups]]
+        name = "C"
+        require.names = ["C1"]
+        "#;
+    let structure = build(r#"["C"]"#, both_c, false).unwrap();
+    assert!(structure.symmetry_expanded);
+    let carbons = structure.bath_particles.iter().enumerate()
+      .filter(|(_, p)| p.name.as_deref() == Some("C1"))
+      .map(|(idx, p)| (idx, p.symmetry_image, p.serial.unwrap()))
+      .collect::<Vec::<_>>();
+    assert_eq!(carbons.len(), 2);
+    assert_eq!((carbons[0].1, carbons[1].1), (Some(0), Some(1)));
+    assert_eq!(structure.molecule_ids[carbons[0].0], 
+        structure.molecule_ids[carbons[1].0]);
+    assert!(on_axis(&structure));
+
+    // Two sites, one on each carbon.
+    let c_image = carbons[1].2;
+    let one_c_each = format!(r#"
+        [[groups]]
+        name = "Ca"
+        require.serials = [1]
+        [[groups]]
+        name = "Cb"
+        require.serials = [{}]
+        "#, c_image);
+    let structure = build(r#"[["Ca", 0.5], ["Cb", 0.5]]"#, &one_c_each, false)
+      .unwrap();
+    assert!(on_axis(&structure));
+
+    // With CONECT records, every atom has a bond in the file, so the C1-C1'
+    // bond is not inferred (structure.infer_bonds.where = "missing"): two
+    // molecules.
+    assert_eq!(build(r#"["C"]"#, both_c, true).err(),
+        Some(CluEError::CentralSpinSpansMolecules(vec![
+            ("C".to_string(), vec![0, 1])])));
+    assert_eq!(build(r#"[["Ca", 0.5], ["Cb", 0.5]]"#, &one_c_each, true)
+        .err(),
+        Some(CluEError::CentralSpinSpansMolecules(vec![
+            ("Ca".to_string(), vec![0]), ("Cb".to_string(), vec![1])])));
   }
   //----------------------------------------------------------------------------
   #[test]

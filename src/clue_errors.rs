@@ -80,8 +80,7 @@ pub enum CluEError{
   CentralSpinMultiplicityChanged(usize,usize),
   CentralSpinPositionNotFinite(String),
   CentralSpinSelectsNoParticles(String),
-  CentralSpinGroupSpansSymmetryImages(String,usize),
-  CentralSpinGroupsInDifferentSymmetryImages(Vec::<(String,u32)>),
+  CentralSpinSpansMolecules(Vec::<(String,Vec::<u32>)>),
   BathSpinAtCentralSpinPosition(String,String,usize,usize),
   DuplicateGroupName(String),
   DuplicateSerial(u32),
@@ -556,24 +555,21 @@ central_spin.position and the coordinates in the structure file",
       CluEError::CentralSpinSelectsNoParticles(selection) => write!(f,
           "the central spin position is the centroid of {}", selection),
 
-      CluEError::CentralSpinGroupSpansSymmetryImages(label, n_images) 
-        => write!(f,
-          "group \"{}\" places the central spin, but it selects atoms of {} \
-symmetry images of the structure file expanded to P 1, so their centroid is \
-in general not the position of the spin; set cells = \"asymmetric\" in the \
-group to select only the atoms of the file, or give the position as serials",
-          label, n_images),
-
-      CluEError::CentralSpinGroupsInDifferentSymmetryImages(images) => {
-        let list = images.iter()
-          .map(|(label,image)| format!("\"{}\" image {}", label, image))
-          .collect::<Vec::<String>>().join(", ");
+      CluEError::CentralSpinSpansMolecules(groups) => {
+        let list = groups.iter()
+          .map(|(label,images)| format!("\"{}\" {} {}", label, 
+                if images.len() == 1 {"image"} else {"images"},
+                images.iter().map(|k| k.to_string())
+                  .collect::<Vec::<String>>().join(", ")))
+          .collect::<Vec::<String>>().join("; ");
         write!(f,
-          "the groups that place the central spin select atoms of different \
-symmetry images of the structure file expanded to P 1 ({}); a central spin is \
-on one image: set cells = \"asymmetric\" in the groups to select only the \
-atoms of the file, or give the position as serials or as rows \
-[x, y, z, weight]", list)
+          "the groups that place the central spin select atoms of several \
+symmetry images of the structure file expanded to P 1 ({}) that are not one \
+bonded molecule, so the spin would be spread over several molecules; set \
+cells = \"asymmetric\" in the groups to select only the atoms of the file, \
+add the bonds between the images if they form one molecule (e.g. \
+structure.infer_bonds.where = \"add\"), or give the position as serials or \
+as rows [x, y, z, weight]", list)
       },
 
       CluEError::BathSpinAtCentralSpinPosition(label,isotope,point,n_points)
@@ -1450,13 +1446,15 @@ file, or with those of its space group symbol (PDB CRYST1, CIF Hall or \
 Hermann-Mauguin symbol), but not from a space group number alone. Give the \
 symbol or the operators in the file, expand the structure to P 1, or set \
 structure.replicate_unit_cell = false"),
-      (CluEError::CentralSpinGroupsInDifferentSymmetryImages(vec![
-          (s("N"),0), (s("O"),1)]),
-       "the groups that place the central spin select atoms of different \
-symmetry images of the structure file expanded to P 1 (\"N\" image 0, \
-\"O\" image 1); a central spin is on one image: set cells = \"asymmetric\" \
-in the groups to select only the atoms of the file, or give the position as \
-serials or as rows [x, y, z, weight]"),
+      (CluEError::CentralSpinSpansMolecules(vec![
+          (s("N"),vec![0]), (s("O"),vec![0, 1])]),
+       "the groups that place the central spin select atoms of several \
+symmetry images of the structure file expanded to P 1 (\"N\" image 0; \
+\"O\" images 0, 1) that are not one bonded molecule, so the spin would be \
+spread over several molecules; set cells = \"asymmetric\" in the groups to \
+select only the atoms of the file, add the bonds between the images if they \
+form one molecule (e.g. structure.infer_bonds.where = \"add\"), or give the \
+position as serials or as rows [x, y, z, weight]"),
       (CluEError::BathSpinAtCentralSpinPosition(
           s("bath particle 27 (serial 28, cell 0)"),s("14N"),0,2),
        "bath particle 27 (serial 28, cell 0) (14N) is at \
@@ -1476,11 +1474,6 @@ a positive number"),
       (CluEError::SpinGridWeightsDoNotSumToOne(0.9,1e-9),
        "the weights of central_spin.position sum to 0.9, which differs from 1 \
 by more than central_spin.weight_tolerance = 0.000000001"),
-      (CluEError::CentralSpinGroupSpansSymmetryImages(s("label"),2),
-       "group \"label\" places the central spin, but it selects atoms of 2 \
-symmetry images of the structure file expanded to P 1, so their centroid is \
-in general not the position of the spin; set cells = \"asymmetric\" in the \
-group to select only the atoms of the file, or give the position as serials"),
       (CluEError::DensityMatrixTraceVanishes(s("Tr[exp(-βH)]"),1e-15),
        "cannot normalize the thermal density matrix: |Tr[exp(-βH)]| = 1e-15 \
 is below 1e-12; check the temperature and the energy scale of the \

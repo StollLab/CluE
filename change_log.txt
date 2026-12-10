@@ -394,11 +394,17 @@ ADDED:
 
 CHANGED:
   A group-based central_spin.position (["group", ...] or rows
-  ["group", ..., weight]) requires that all its groups together select
-  atoms of one symmetry image of a structure expanded to P 1 (error
-  CentralSpinGroupsInDifferentSymmetryImages, plan_epos.md); before, each
-  group was checked alone, so the groups could place the spin between two
-  images of the molecule. The message and the errors about the weights of
+  ["group", ..., weight]) of a structure expanded to P 1 is checked over
+  all its groups together (plan_epos.md, report_audit.md finding 2): the
+  atoms must be of one symmetry image, or else of one bonded molecule
+  (error CentralSpinSpansMolecules, which replaces
+  CentralSpinGroupSpansSymmetryImages). Before, each group was checked
+  alone and had to be of one image: several groups could spread the spin
+  over two molecules, and a molecule on a special position (half of it an
+  image) could not be given by a group. Its images are one molecule if
+  they are bonded across the symmetry element (by the file or by
+  structure.infer_bonds; for a PDB file with CONECT records for every
+  atom, use structure.infer_bonds.where = "add"). The message and the errors about the weights of
   a central spin distribution name central_spin.position instead of "the
   central spin grid".
 
