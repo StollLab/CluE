@@ -44,7 +44,7 @@ impl PartitioningMethod{
       toml::Value::String(s) => {
         if s == KEY_PARTITION_PARTICLE.to_string({
             Ok(Self::Particles)
-        }else if s == KEY_PARTITION_EX_GROUPS.to_string(){
+        }else if s == KEY_PARTITION_ROTORS.to_string(){
           Ok(Self::ExchangeGroupsAndParticles)
         }else{
           return Err(CluEError::CannotParsePartitioningMethod(0,s.to_string()));     
@@ -318,7 +318,7 @@ fn get_partition_pretable(tensors: &HamiltonianTensors,
     // Block 0 is the detection block.
     if *blk == 0{
       return Err(CluEError::InvalidPartitionTableEntry(*serial,*blk,
-            "block 0 is reserved for the detected spin; bath blocks start \
+            "block 0 is reserved for the central spin; bath blocks start \
 at 1".to_string()));
     }
 
@@ -491,7 +491,7 @@ fn set_element_to_block_kmeans(
     ) -> Result<(),CluEError>
 {
   // Separate the bath spins into connected subgraphs, excluding the
-  // detected spin (vertex 0); only the vertex sets are needed.
+  // central spin (vertex 0); only the vertex sets are needed.
   let components = find_nearly_isolated_components(spin_adjacency_list,
       Some(0));
 
@@ -561,7 +561,7 @@ fn renumber_labels_contiguously(labels: &[usize]) -> (Vec::<usize>,usize)
 //------------------------------------------------------------------------------
 // This function returns the coordinates of the particles with the input
 // active (tensor) indices, where index n >= 1 is the nth active bath
-// particle.  Index 0 is the detected spin, which is not a bath particle, and
+// particle.  Index 0 is the central spin, which is not a bath particle, and
 // is an error.  The active indices are converted to bath indices before
 // `bath_particles` is accessed.
 fn get_positions_of_active_indices(active_indices: &[usize],
@@ -935,11 +935,11 @@ mod tests{
   {
     let config = Config::from_toml_string(r##"
       structure.file = "./assets/TEMPO.pdb"
-      detected_spin.position = [28,29]
+      central_spin.position = [28,29]
       structure.radius = 73.5676
       conditions.magnetic_field = 1.2
       structure.replicate_unit_cell = false
-      cluster_expansion.clustering.partitioning = "exchange_groups"
+      cluster_expansion.clustering.partitioning = "rotors"
       cluster_expansion.clustering.partition_table = [
         3,1,
         4,1,
@@ -996,7 +996,7 @@ mod tests{
       (vec![(3,1),(999999,2)], CluEError::InvalidPartitionTableEntry(999999,2,
           s("no bath particle in the primary cell has this serial number"))),
       (vec![(3,0)], CluEError::InvalidPartitionTableEntry(3,0,
-          s("block 0 is reserved for the detected spin; bath blocks start \
+          s("block 0 is reserved for the central spin; bath blocks start \
 at 1"))),
       // 4294967299 = 2^32 + 3 used to be read as serial 3.
       (vec![(4294967299,1)], CluEError::InvalidPartitionTableEntry(
@@ -1063,7 +1063,7 @@ this serial number");
     assert_eq!(get_positions_of_active_indices(&[n_out], &structure).err(),
         Some(CluEError::CannotFindRefIndexFromNthActive(n_out)));
 
-    // The detected spin (index 0) is not a bath particle.
+    // The central spin (index 0) is not a bath particle.
     assert_eq!(get_positions_of_active_indices(&[0], &structure).err(),
         Some(CluEError::CannotFindRefIndexFromNthActive(0)));
   }

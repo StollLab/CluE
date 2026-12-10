@@ -15,7 +15,7 @@ use crate::quantum::cluster_operators::{
   wigner_dir,
 };
 use crate::space_3d::{SymmetricTensor3D,UnitSpherePoint,Vector3D};
-use crate::structure::{DetectedSpin,Structure};
+use crate::structure::{CentralSpin,Structure};
 use crate::structure::particle::Particle;
 use crate::structure::exchange_groups::ExchangeGroup;
 use crate::symmetric_list_2d::SymList2D;
@@ -45,10 +45,10 @@ pub type SpinSphericalTensors = HashMap::<(usize,usize),Vec::<CxMat>>;
 /// 'spin2_tensors' the specifies the terms that contain two spin operators
 /// either between two different spins or from the same spin.
 /// Higher order terms are not supported.
-/// `detected_gamma_matrix` is the gamma matrix matrix for the detected spin.
+/// `central_spin_gamma_matrix` is the gamma matrix matrix for the central spin.
 /// `bath_gamma_matrices` holds, for each spin index, the unrotated 
 /// (molecular-frame) gamma matrix of a bath spin with a user `g_matrix`;
-/// it is `None` for index 0 (the detected spin) and for isotropic bath spins,
+/// it is `None` for index 0 (the central spin) and for isotropic bath spins,
 /// whose Zeeman vectors do not depend on the orientation.
 /// `magnetic_field` is the applied magnetic field, assumed to be uniform.
 #[derive(Debug,Clone)] 
@@ -58,7 +58,7 @@ pub struct HamiltonianTensors{
   pub spin2_tensors: Spin2Tensors, // O(S^2)
   pub spin_spherical_tensors: SpinSphericalTensors, 
   pub max_spherical_tensor_rank: i32,
-  pub detected_gamma_matrix: SymmetricTensor3D,
+  pub central_spin_gamma_matrix: SymmetricTensor3D,
   pub bath_gamma_matrices: Vec::<Option<SymmetricTensor3D>>,
   pub magnetic_field: Vector3D,
   pub mean_field_couplings: Option<Vec::<Vec::<Vector3D>>>,
@@ -77,7 +77,7 @@ impl HamiltonianTensors{
   }
   //----------------------------------------------------------------------------
   /// This function performs a passive rotation with respect to the system.
-  /// The Zeeman vectors of the detected spin and of the bath spins with a
+  /// The Zeeman vectors of the central spin and of the bath spins with a
   /// stored gamma matrix are rebuilt by rotating their stored 
   /// molecular-frame gamma matrices, since the field stays along the lab 
   /// z-axis: ν = -B·(RγRᵀ)/(2π). Isotropic bath spins (`None`) are left 
@@ -85,7 +85,7 @@ impl HamiltonianTensors{
   pub fn rotate_pasive(&mut self, dir: &UnitSpherePoint)
     -> Result<(),CluEError>
   {
-    let gamma_matrix = self.detected_gamma_matrix.rotate_pasive(dir);
+    let gamma_matrix = self.central_spin_gamma_matrix.rotate_pasive(dir);
     self.spin1_tensors.set(0,
         construct_zeeman_tensor(&gamma_matrix,&self.magnetic_field));
 
@@ -120,37 +120,37 @@ impl HamiltonianTensors{
     let mut spin_spherical_tensors = SpinSphericalTensors::new();
     let mut bath_gamma_matrices 
       = Vec::<Option<SymmetricTensor3D>>::with_capacity(n_spins);
-    // The detected spin's gamma matrix is `detected_gamma_matrix`.
+    // The central spin's gamma matrix is `central_spin_gamma_matrix`.
     bath_gamma_matrices.push(None);
 
     let Some(magnetic_field) = &config.magnetic_field else{
       return Err(CluEError::NoMagneticField);
     };
 
-    let Some(detected_particle) = &structure.detected_particle else {
-      return Err(CluEError::NoDetectedParticle);
+    let Some(central_particle) = &structure.central_particle else {
+      return Err(CluEError::NoCentralParticle);
     };
 
-    let gamma_matrix = detected_particle.gyromagnetic_ratio_matrix();
+    let gamma_matrix = central_particle.gyromagnetic_ratio_matrix();
 
-    spin_multiplicities.push(detected_particle.spin_multiplicity());
+    spin_multiplicities.push(central_particle.spin_multiplicity());
 
     let det_zeeman = construct_zeeman_tensor(gamma_matrix,magnetic_field);
     if det_zeeman.any_nan(){
-      return Err(CluEError::NANTensorDetectedZeeman);
+      return Err(CluEError::NANTensorCentralSpinZeeman);
     }
     spin1_tensors.add(0, det_zeeman);
 
-    if let Some(zerofield_specifier) = &config.detected_spin_zerofield_coupling{
+    if let Some(zerofield_specifier) = &config.central_spin_zerofield_coupling{
     
       let (tensor,spherical_tensor_coefficients) 
           = construct_symmetric_tensor_from_tensor_specifier(rng,
-          zerofield_specifier, None, detected_particle.spin_multiplicity(),
+          zerofield_specifier, None, central_particle.spin_multiplicity(),
           structure,config)?;
       if tensor.any_nan(){
         return Err(CluEError::NANTensorZerofield(
-          "the detected spin".to_string(),
-          detected_particle.isotope.to_string()));
+          "the central spin".to_string(),
+          central_particle.isotope.to_string()));
       }
       spin2_tensors.add(0,0, tensor.clone());
       spin_spherical_tensors.insert((0usize ,0usize),
@@ -193,7 +193,7 @@ impl HamiltonianTensors{
 
 
       // hyperfine
-      let hf_ten = construct_hyperfine_tensor(rng,detected_particle, particle0, 
+      let hf_ten = construct_hyperfine_tensor(rng,central_particle, particle0, 
           particle_idx0, structure, config)?; 
 
       spin2_tensors.add(0,idx0, hf_ten);
@@ -310,7 +310,7 @@ impl HamiltonianTensors{
       spin2_tensors,
       spin_spherical_tensors,
       max_spherical_tensor_rank,
-      detected_gamma_matrix: gamma_matrix.clone(),
+      central_spin_gamma_matrix: gamma_matrix.clone(),
       bath_gamma_matrices,
       magnetic_field: magnetic_field.clone(),
       mean_field_couplings: None,
@@ -336,7 +336,7 @@ impl HamiltonianTensors{
 
     let mut mean_field = Vector3D::zeros();
 
-    // The first entry is the detected spin, and so will always be treated
+    // The first entry is the central spin, and so will always be treated
     // quantum mechanically.
     for (idx, h) in mean_field_couplings[index].iter().enumerate().skip(1){
 
@@ -772,7 +772,7 @@ fn construct_bath_zerofield_tensor(rng: &mut ChaCha20Rng,
 }
 //------------------------------------------------------------------------------
 fn construct_hyperfine_tensor(rng: &mut ChaCha20Rng,
-    detected_particle: &DetectedSpin, 
+    central_particle: &CentralSpin, 
     particle0: &Particle, particle_index: usize, 
     structure: &Structure, config: &Config) 
   -> Result<SymmetricTensor3D, CluEError>
@@ -790,16 +790,16 @@ fn construct_hyperfine_tensor(rng: &mut ChaCha20Rng,
 
   }else{
 
-    let gamma_e = detected_particle.isotope.gyromagnetic_ratio();
+    let gamma_e = central_particle.isotope.gyromagnetic_ratio();
 
     let gamma0 = particle0.isotope.gyromagnetic_ratio();
     
     let mut hf_ten = SymmetricTensor3D::zeros();
-    for ii in 0..detected_particle.weighted_coordinates.len(){
-      let r = detected_particle.weighted_coordinates.xyz(ii)?;
+    for ii in 0..central_particle.weighted_coordinates.len(){
+      let r = central_particle.weighted_coordinates.xyz(ii)?;
       let delta_r = &r - &particle0.coordinates;
     
-      let w = detected_particle.weighted_coordinates.weight(ii);
+      let w = central_particle.weighted_coordinates.weight(ii);
     
       let ten = construct_point_dipole_dipole_tensor(gamma_e,gamma0,&delta_r);
       hf_ten = &hf_ten + &(w*&ten);
@@ -1121,7 +1121,7 @@ mod tests{
   use crate::config::particle_config::ParticleConfig;
   use crate::structure::pdb;
   use crate::Config;
-  use crate::config::DetectedSpinCoordinates;
+  use crate::config::CentralSpinCoordinates;
   use crate::structure::particle_filter::{ParticleFilter, 
     SecondaryParticleFilter,VectorSpecifier};
   //use crate::config::lexer::get_tokens_from_line;
@@ -1146,7 +1146,7 @@ mod tests{
         conditions.magnetic_field = 1.2
         structure.replicate_unit_cell = true
 
-        [detected_spin]
+        [central_spin]
         position = [28,29]
 
         [[groups]]
@@ -1292,7 +1292,7 @@ mod tests{
         conditions.magnetic_field = 1.2
         structure.replicate_unit_cell = true
 
-        [detected_spin]
+        [central_spin]
         position = [28,29]
 
         [[groups]]
@@ -1345,18 +1345,18 @@ mod tests{
       assert!((nu.z() - nu_z_ref).abs() <= 1e-12*nu_norm_ref);
       assert!((nu.norm() - nu_norm_ref).abs() <= 1e-12*nu_norm_ref);
 
-      // The detected spin satisfies the same relation (same convention).
-      let gamma_e = &tensors.detected_gamma_matrix;
+      // The central spin satisfies the same relation (same convention).
+      let gamma_e = &tensors.central_spin_gamma_matrix;
       let nu_e = rotated.spin1_tensors.get(0).unwrap();
       let gamma_e_d = gamma_e*&d;
       let nu_e_norm_ref = b*gamma_e_d.norm()/(2.0*PI);
       assert!((nu_e.z() + b*d.dot(&gamma_e_d)/(2.0*PI)).abs() 
           <= 1e-12*nu_e_norm_ref);
 
-      // A detected spin with the nitrogen's gamma matrix gets the same
+      // A central spin with the nitrogen's gamma matrix gets the same
       // rotated Zeeman vector as the nitrogen.
       let mut same_gamma = tensors.clone();
-      same_gamma.detected_gamma_matrix = gamma.clone();
+      same_gamma.central_spin_gamma_matrix = gamma.clone();
       same_gamma.rotate_pasive(&UnitSpherePoint::from(d.clone())).unwrap();
       let nu_0 = same_gamma.spin1_tensors.get(0).unwrap();
       assert!((nu_0 - nu).norm() <= 1e-12*nu_norm_ref);
@@ -1396,8 +1396,8 @@ mod tests{
     let filename = "./assets/TEMPO.pdb";
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
     structure.build_primary_structure(&mut rng, &config).unwrap();
 

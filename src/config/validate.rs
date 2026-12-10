@@ -4,7 +4,7 @@
 use crate::clue_errors::CluEError;
 use crate::config::{
   ClusterMethod, ClusterSource, Config, InferBondsSetting,
-  DetectedPopulation, DetectionOp, PartitionTableConfig,
+  CentralSpinPopulation, DetectionOp, PartitionTableConfig,
 };
 use crate::cluster::partition::PartitioningMethod;
 use crate::config::toml_keys::*;
@@ -24,7 +24,7 @@ use std::path::Path;
 const TOP_LEVEL_KEYS: [&str; 10] = [
   "units",
   "structure",
-  "detected_spin",
+  "central_spin",
   "groups",
   "conditions",
   "orientations",
@@ -67,7 +67,7 @@ const STRUCTURE_FILE_KEYS: [&str; 2] = [
   "weight",
 ];
 
-const DETECTED_SPIN_KEYS: [&str; 11] = [
+const CENTRAL_SPIN_KEYS: [&str; 11] = [
   "density_matrix",
   "detection_operator",
   "frame",
@@ -118,7 +118,7 @@ const CLUSTERING_KEYS: [&str; 8] = [
   "kmeans_size",
   "kmeans_iter_cap",
   "partition_table",
-  "connect_exchange_groups",
+  "connect_rotors",
   "pair_cutoffs",
 ];
 
@@ -146,8 +146,8 @@ const OUTPUT_KEYS: [&str; 15] = [
   KEY_OUT_BATH_SPINS,
   KEY_OUT_CLU_SIGS,
   KEY_OUT_CLUSTERS,
-  KEY_OUT_DET_SPIN,
-  KEY_OUT_EXCHANGE_GROUPS,
+  KEY_OUT_CENTRAL_SPIN,
+  KEY_OUT_ROTORS,
   KEY_OUT_METHYL_PARTITIONS,
   KEY_OUT_ORI_GRID,
   KEY_OUT_ORI_SIGS,
@@ -158,9 +158,10 @@ const OUTPUT_KEYS: [&str; 15] = [
 ];
 
 // The isotope tables of a group are checked by `is_isotope_key()`.
-const GROUP_KEYS: [&str; 7] = [
+const GROUP_KEYS: [&str; 8] = [
   KEY_NAME,
   KEY_ABUNDANCE_TOL,
+  KEY_ISOTOPES,
   KEY_DROP_PROB,
   KEY_ISO_COSUBSTITUTE,
   KEY_CELLS,
@@ -202,8 +203,7 @@ const BONDED_TO_KEYS: [&str; 7] = [
   KEY_SELE_SERIALS,
 ];
 
-const ISOTOPE_KEYS: [&str; 8] = [
-  KEY_ISO_ABUNDACE,
+const ISOTOPE_KEYS: [&str; 7] = [
   KEY_ISO_ACTIVE,
   KEY_ISO_C3_TUNNEL_SPLITTING,
   KEY_ISO_ELEC_QUADRUPOLE,
@@ -237,21 +237,22 @@ const AXIS_KEYS: [&str; 6] = [
 // what replaced them.
 
 // The top-level keys and tables of the old format, and where they moved.
-const MOVED_TOP_LEVEL_KEYS: [(&str,&str); 34] = [
+const MOVED_TOP_LEVEL_KEYS: [(&str,&str); 35] = [
   ("clash_distance", "structure.clash_distance"),
   ("clash_distance_pbc", "structure.clash_distance_pbc"),
   ("cluster_batch_size", "run.cluster_batch_size"),
   ("cluster_method", "cluster_expansion.method"),
   ("cluster_source", "cluster_expansion.clustering.file"),
+  ("detected_spin", "central_spin"),
   ("connect_exchange_groups", 
-   "cluster_expansion.clustering.connect_exchange_groups"),
+   "cluster_expansion.clustering.connect_rotors"),
   ("ensemble_cce", "cluster_expansion.ensemble"),
   ("input_structure_file", "structure.file"),
   ("kmeans_iter_cap", "cluster_expansion.clustering.kmeans_iter_cap"),
   ("kmeans_size", "cluster_expansion.clustering.kmeans_size"),
   ("magnetic_field", "conditions.magnetic_field"),
   ("max_cluster_size", "cluster_expansion.max_cluster_size"),
-  ("max_spherical_tensor_rank", "detected_spin.max_spherical_tensor_rank"),
+  ("max_spherical_tensor_rank", "central_spin.max_spherical_tensor_rank"),
   ("max_spins", "cluster_expansion.clustering.max_spins"),
   ("mean_fields", "cluster_expansion.mean_fields"),
   ("number_runs", "run.number_runs"),
@@ -282,12 +283,12 @@ const OLD_KEY_PULSE_SEQUENCE: &str = "pulse_sequence";
 // The keys that were removed, because the code did not use them or because
 // their setting is now fixed by other settings, by the table they were in, 
 // with the reason.
-const REMOVED_KEYS: [(Schema,&str,&str); 16] = [
+const REMOVED_KEYS: [(Schema,&str,&str); 20] = [
   (Schema::TopLevel, "min_cell_size", "it was read but never used"),
   (Schema::TopLevel, "max_cell_size", "it was read but never used"),
   (Schema::TopLevel, "pulses", "[[pulses]] was read but never used; the \
-pulses are built from detected_spin.transition"),
-  (Schema::DetectedSpin, "electric_quadrupole", "it was read but never \
+pulses are built from central_spin.transition"),
+  (Schema::CentralSpin, "electric_quadrupole", "it was read but never \
 used; the isotope key electric_quadrupole of [[groups]] is unchanged"),
   (Schema::PairCutoffs, "coupling", "it was never read; the coupling cutoff \
 is coupling_xx_yy"),
@@ -306,6 +307,11 @@ the switches instead"),
    REMOVED_THERMALIZE_CLUSTER_POPULATIONS),
   (Schema::ClusterExpansion, "thermalize_cluster_populations",
    REMOVED_THERMALIZE_CLUSTER_POPULATIONS),
+  (Schema::Output, "detected_spin", "renamed to central_spin"),
+  (Schema::Clustering, "connect_exchange_groups", "renamed to connect_rotors"),
+  (Schema::Output, "exchange_groups", "renamed to rotors"),
+  (Schema::Isotope, "abundance", "moved to the group key isotopes, for \
+example isotopes = {1H = 0.9, 2H = 0.1}"),
 ];
 
 // Why populations was removed.
@@ -315,8 +321,8 @@ conditions.temperature (see the change log of 1.0.0-dev)";
 
 // Why thermalize_cluster_populations was removed.
 const REMOVED_THERMALIZE_CLUSTER_POPULATIONS: &str = "ensemble gCCE uses \
-the thermal state of the detected spin and cluster when \
-detected_spin.density_matrix is not given, and otherwise the detected-spin \
+the thermal state of the central spin and cluster when \
+central_spin.density_matrix is not given, and otherwise the central-spin \
 state times the bath thermal state (see the change log of 1.0.0-dev)";
 
 // Why run_name was removed.
@@ -353,12 +359,13 @@ enum Schema{
   Structure,
   StructureFile,
   InferBonds,
-  DetectedSpin,
+  CentralSpin,
   Group,
   Require,
   Forbid,
   BondedTo,
   Isotope,
+  Isotopes,
   Tensor,
   Axes,
   Axis,
@@ -372,18 +379,19 @@ enum Schema{
   Output,
 }
 
-const ALL_SCHEMAS: [Schema; 22] = [
+const ALL_SCHEMAS: [Schema; 23] = [
   Schema::TopLevel,
   Schema::Units,
   Schema::Structure,
   Schema::StructureFile,
   Schema::InferBonds,
-  Schema::DetectedSpin,
+  Schema::CentralSpin,
   Schema::Group,
   Schema::Require,
   Schema::Forbid,
   Schema::BondedTo,
   Schema::Isotope,
+  Schema::Isotopes,
   Schema::Tensor,
   Schema::Axes,
   Schema::Axis,
@@ -407,12 +415,14 @@ impl Schema{
       Schema::Structure => &STRUCTURE_KEYS,
       Schema::StructureFile => &STRUCTURE_FILE_KEYS,
       Schema::InferBonds => &INFER_BONDS_KEYS,
-      Schema::DetectedSpin => &DETECTED_SPIN_KEYS,
+      Schema::CentralSpin => &CENTRAL_SPIN_KEYS,
       Schema::Group => &GROUP_KEYS,
       Schema::Require => &REQUIRE_KEYS,
       Schema::Forbid => &FORBID_KEYS,
       Schema::BondedTo => &BONDED_TO_KEYS,
       Schema::Isotope => &ISOTOPE_KEYS,
+      // The keys of the isotopes table are checked by `is_isotope_key()`.
+      Schema::Isotopes => &[],
       Schema::Tensor => &TENSOR_KEYS,
       Schema::Axes => &AXES_KEYS,
       Schema::Axis => &AXIS_KEYS,
@@ -430,7 +440,8 @@ impl Schema{
   // This function returns `true` if `key` is allowed in the table.
   fn allows(&self, key: &str) -> bool{
     self.keys().contains(&key)
-      || (*self == Schema::Group && is_isotope_key(key))
+      || ((*self == Schema::Group || *self == Schema::Isotopes)
+          && is_isotope_key(key))
   }
   //----------------------------------------------------------------------------
   // This function returns the kind of table that the value of `key` is,
@@ -443,7 +454,7 @@ impl Schema{
       Schema::TopLevel => match key{
         "units" => Some((Schema::Units,false)),
         "structure" => Some((Schema::Structure,false)),
-        "detected_spin" => Some((Schema::DetectedSpin,false)),
+        "central_spin" => Some((Schema::CentralSpin,false)),
         "groups" => Some((Schema::Group,true)),
         "conditions" => Some((Schema::Conditions,false)),
         "orientations" => Some((Schema::Orientations,false)),
@@ -453,7 +464,7 @@ impl Schema{
         "output" => Some((Schema::Output,false)),
         _ => None,
       },
-      Schema::DetectedSpin => match key{
+      Schema::CentralSpin => match key{
         "g_matrix" | "zerofield" => Some((Schema::Tensor,false)),
         _ => None,
       },
@@ -462,6 +473,8 @@ impl Schema{
           Some((Schema::Require,false))
         }else if key == KEY_FORBID{
           Some((Schema::Forbid,false))
+        }else if key == KEY_ISOTOPES{
+          Some((Schema::Isotopes,false))
         }else if is_isotope_key(key){
           Some((Schema::Isotope,false))
         }else{
@@ -498,7 +511,7 @@ impl Schema{
         _ => None,
       },
       Schema::Units | Schema::StructureFile | Schema::InferBonds
-        | Schema::BondedTo | Schema::Axis
+        | Schema::BondedTo | Schema::Isotopes | Schema::Axis
         | Schema::Conditions | Schema::Orientations | Schema::PulseSequence
         | Schema::PairCutoffs | Schema::Run | Schema::Output => None,
     }
@@ -513,13 +526,14 @@ impl Schema{
       Schema::StructureFile => "a table of the structure.file array \
 (file, weight)",
       Schema::InferBonds => "[structure.infer_bonds]",
-      Schema::DetectedSpin => "[detected_spin]",
+      Schema::CentralSpin => "[central_spin]",
       Schema::Group => "[[groups]]",
       Schema::Require => "the require table of [[groups]]",
       Schema::Forbid => "the forbid table of [[groups]]",
       Schema::BondedTo => "a bonded_to table of [[groups]] \
 (require.bonded_to, forbid.bonded_to)",
       Schema::Isotope => "an isotope table of [[groups]]",
+      Schema::Isotopes => "the isotopes table of [[groups]]",
       Schema::Tensor => "a tensor table (values, axes, \
 spherical_coefficients, stevens_coefficients)",
       Schema::Axes => "the axes table of a tensor (x, y, z)",
@@ -540,10 +554,11 @@ from_same_molecule_as, to, to_bonded_to, to_same_molecule_as)",
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
 //------------------------------------------------------------------------------
-// This function returns `true` if `key` names an isotope table of a group.
-// The groups read their isotope tables by `Isotope::to_string()`
-// (`ParticleProperties::set_from_toml_table()`), so a key is accepted only
-// if it is the string of the isotope it parses to.
+// This function returns `true` if `key` names an isotope table of a group
+// or an isotope of the group key isotopes.
+// The groups read their isotope tables and abundances by
+// `Isotope::to_string()` (`ParticleProperties::set_from_toml_table()`), so a
+// key is accepted only if it is the string of the isotope it parses to.
 fn is_isotope_key(key: &str) -> bool{
   match Isotope::from(key){
     Ok(isotope) => isotope.to_string() == key,
@@ -761,7 +776,7 @@ impl Config{
   /// as in a run.
   /// Settings that are read when the input is parsed
   /// (`cluster_expansion.clustering.partitioning` with its `kmeans_size`, 
-  /// `orientations.file`, and a csv `detected_spin.position`) are checked
+  /// `orientations.file`, and a csv `central_spin.position`) are checked
   /// by the parser.
   /// The structure files are expanded (`expand_structure_files()`: globs,
   /// weights csv files, weights, duplicates), but not read.
@@ -778,7 +793,7 @@ impl Config{
       (self.structure_files.is_some(), "structure.file"),
       (self.radius.is_some(), "structure.radius"),
       (self.magnetic_field.is_some(), "conditions.magnetic_field"),
-      (self.detected_spin_position.is_some(), "detected_spin.position"),
+      (self.central_spin_position.is_some(), "central_spin.position"),
       (self.pulse_sequence.is_some(), "pulse_sequence.sequence"),
       (!self.number_timepoints.is_empty(), 
        "pulse_sequence.number_timepoints"),
@@ -817,18 +832,18 @@ impl Config{
     // can still hold several spins; that is found only by a run, as are
     // pairs that are not spin-1/2 or have different Zeeman frequencies,
     // `check_analytic_cce_pair()`.)
-    // Their pair formulas are those of an S = 1/2 detected spin 
+    // Their pair formulas are those of an S = 1/2 central spin 
     // (m_S = ±1/2) and of the infinite-temperature bath state, so
-    // detected_spin.multiplicity must be 2 and conditions.temperature must
+    // central_spin.multiplicity must be 2 and conditions.temperature must
     // not be set. (cluster_expansion.ensemble = false is only reported by
     // `Config::warnings()`.)
     let pair_method = self.analytic_pair_method();
     if let Some(method) = pair_method{
-      if let Some(m) = self.detected_spin_multiplicity{
+      if let Some(m) = self.central_spin_multiplicity{
         // Multiplicities below 2 are reported below for every method.
         if m > 2{
           problems.push(format!("cluster_expansion.method = \"{}\" \
-requires detected_spin.multiplicity = 2 (S = 1/2), but it is {}", method, m));
+requires central_spin.multiplicity = 2 (S = 1/2), but it is {}", method, m));
         }
       }
       if let Some(temperature) = self.temperature{
@@ -852,13 +867,13 @@ clusters must be single spins and spin pairs", method, KEY_PARTITION_PARTICLE)),
       }
     }
 
-    // The detected spin needs at least two levels to have a coherence
+    // The central spin needs at least two levels to have a coherence
     // that a pulse sequence can create and detect.
-    // A multiplicity of 1 also follows from a spin-0 detected_spin.identity.
-    let multiplicity = self.detected_spin_multiplicity;
+    // A multiplicity of 1 also follows from a spin-0 central_spin.identity.
+    let multiplicity = self.central_spin_multiplicity;
     if let Some(m) = multiplicity{
       if m < 2{
-        problems.push(format!("detected_spin.multiplicity must be at least \
+        problems.push(format!("central_spin.multiplicity must be at least \
 2, but is {}", m));
       }
     }
@@ -866,36 +881,36 @@ clusters must be single spins and spin pairs", method, KEY_PARTITION_PARTICLE)),
 
     // CCE (`build_block_diag_hamiltonian()`) and gCCE (the pulses of
     // `build_detection_operators()`) act on the transition between the two
-    // levels of detected_spin.transition. It has a default only for
-    // multiplicity 2 (`Config::set_detected_spin()`); for S > 1/2 the user
+    // levels of central_spin.transition. It has a default only for
+    // multiplicity 2 (`Config::set_central_spin()`); for S > 1/2 the user
     // must choose the transition. APPA and LCE do not use it.
     let is_cce = self.cluster_method == Some(ClusterMethod::CCE);
     let is_gcce = self.cluster_method == Some(ClusterMethod::GCCE);
     if let (true, Some(m)) = (is_cce || is_gcce, valid_multiplicity){
-      match self.detected_spin_transition{
-        None => problems.push(format!("detected_spin.transition is required \
-for detected_spin.multiplicity = {}", m)),
+      match self.central_spin_transition{
+        None => problems.push(format!("central_spin.transition is required \
+for central_spin.multiplicity = {}", m)),
         Some([level_0, level_1]) => {
           if level_0 == level_1 || level_0 >= m || level_1 >= m{
-            problems.push(format!("detected_spin.transition = [{}, {}] must \
+            problems.push(format!("central_spin.transition = [{}, {}] must \
 name two different levels from 0 to {}", level_0, level_1, m - 1));
           }
         },
       }
     }
 
-    // The detected spin operators are built only for gCCE, and only if
-    // the detected spin has more than one state
+    // The central spin operators are built only for gCCE, and only if
+    // the central spin has more than one state
     // (`build_detection_operators()`).
     if let (true, Some(m)) = (is_gcce, valid_multiplicity){
       match self.detection_operator{
-        None => problems.push("detected_spin.detection_operator is required \
+        None => problems.push("central_spin.detection_operator is required \
 for cluster_expansion.method = \"gcce\"".to_string()),
         // [i, i] is the projector |i><i|, a valid observable, so only the
         // range is checked.
         Some(DetectionOp::Transition(level_0, level_1)) => {
           if level_0 >= m || level_1 >= m{
-            problems.push(format!("detected_spin.detection_operator = \
+            problems.push(format!("central_spin.detection_operator = \
 [{}, {}] must name levels from 0 to {}", level_0, level_1, m - 1));
           }
         },
@@ -904,19 +919,19 @@ for cluster_expansion.method = \"gcce\"".to_string()),
       // The cluster initial state of gCCE (`gcce()`): without ensemble,
       // ρ_S ⊗ (sampled bath eigenstates); with ensemble, 
       // ρ_S ⊗ (bath thermal state) if ρ_S is given, or else the thermal
-      // state of the detected spin and cluster.
+      // state of the central spin and cluster.
       let is_ensemble = self.ensemble_cce == Some(true);
-      match (&self.detected_population, is_ensemble){
-        (None, false) => problems.push("detected_spin.density_matrix is \
+      match (&self.central_spin_population, is_ensemble){
+        (None, false) => problems.push("central_spin.density_matrix is \
 required for cluster_expansion.method = \"gcce\" with \
 cluster_expansion.ensemble = false".to_string()),
         (None, true) if !has_temperature => problems.push("conditions.\
 temperature is required for cluster_expansion.method = \"gcce\" with \
-cluster_expansion.ensemble = true and no detected_spin.density_matrix: the \
-thermal state of the detected spin and cluster is used".to_string()),
-        (Some(DetectedPopulation::Thermal), _) if !has_temperature =>
+cluster_expansion.ensemble = true and no central_spin.density_matrix: the \
+thermal state of the central spin and cluster is used".to_string()),
+        (Some(CentralSpinPopulation::Thermal), _) if !has_temperature =>
           problems.push(format!("conditions.temperature is required for \
-detected_spin.density_matrix = \"{}\"", KEY_DENSITY_MATRIX_THERMAL)),
+central_spin.density_matrix = \"{}\"", KEY_DENSITY_MATRIX_THERMAL)),
         _ => (),
       }
     }
@@ -1080,7 +1095,7 @@ mod tests{
         replicate_unit_cell = false
         clash_distance = 0.01
         clash_distance_pbc = 0.001
-        [detected_spin]
+        [central_spin]
         position = [0.0, 0.0, 0.0]
         max_spherical_tensor_rank = 2
         g_matrix.values = [2.0, 2.0, 2.0]
@@ -1115,7 +1130,7 @@ mod tests{
         kmeans_size = 3
         kmeans_iter_cap = 10
         partition_table = [1, 1]
-        connect_exchange_groups = false
+        connect_rotors = false
         [cluster_expansion.clustering.pair_cutoffs]
         distance = 10
         coupling_xx_yy = 1.0
@@ -1128,7 +1143,7 @@ mod tests{
         directory = "out"
         bath = true
         partition_table = true
-        detected_spin = true
+        central_spin = true
         [[groups]]
         name = "h"
         drop_probability = 0.1
@@ -1136,7 +1151,7 @@ mod tests{
         require = {distance = [0, 5], bonded_to = {residues = "SOL"}}
         forbid.residue_numbers = 3
         forbid.bonded_to.names = ["O1"]
-        1H.abundance = 1.0
+        isotopes = {1H = 1.0}
         1H.hyperfine.values = [1.0, 1.0, -2.0]
         1H.hyperfine.axes.x = {from_bonded_to = "a", to = "b"}
         1H.hyperfine.stevens_coefficients = [[0.0, 0.0, 0.0, 0.0, 0.0]]
@@ -1155,7 +1170,7 @@ mod tests{
         [structure]
         radius = 10
         radiuss = 10
-        [detected_spin]
+        [central_spin]
         positon = [0.0, 0.0, 0.0]
         g_matrix.valeus = [2.0, 2.0, 2.0]
         g_matrix.axes.w = [1.0, 0.0, 0.0]
@@ -1169,17 +1184,19 @@ mod tests{
         require.bonded_to.distance = [0, 1]
         1H.abundanse = 1.0
         1H.hyperfine.axes.q = [1.0, 0.0, 0.0]
-        1h.abundance = 1.0
+        1h.active = true
+        isotopes = {1h = 1.0}
         "##);
     assert_eq!(errors, vec![
-        "detected_spin.g_matrix.axes.w: unknown key".to_string(),
-        "detected_spin.g_matrix.axes.x.form: unknown key".to_string(),
-        "detected_spin.g_matrix.valeus: unknown key".to_string(),
-        "detected_spin.positon: unknown key".to_string(),
+        "central_spin.g_matrix.axes.w: unknown key".to_string(),
+        "central_spin.g_matrix.axes.x.form: unknown key".to_string(),
+        "central_spin.g_matrix.valeus: unknown key".to_string(),
+        "central_spin.positon: unknown key".to_string(),
         "groups[1].1H.abundanse (group \"b\"): unknown key".to_string(),
         "groups[1].1H.hyperfine.axes.q (group \"b\"): unknown key".to_string(),
         "groups[1].1h (group \"b\"): unknown key".to_string(),
         "groups[1].forbid.elemnts (group \"b\"): unknown key".to_string(),
+        "groups[1].isotopes.1h (group \"b\"): unknown key".to_string(),
         "groups[1].require.bonded_to.distance (group \"b\"): not allowed in \
 a bonded_to table of [[groups]] (require.bonded_to, forbid.bonded_to); this \
 key belongs in [units] or the require table of [[groups]] or \
@@ -1192,10 +1209,10 @@ key belongs in [units] or the require table of [[groups]] or \
   #[test]
   fn test_misplaced_keys_name_their_table(){
     let errors = key_errors(r##"
-        1H.abundance = 1.0
+        1H.active = true
         [orientations]
         temperature = 50
-        [detected_spin]
+        [central_spin]
         radius = 10
         [output]
         number_runs = 2
@@ -1205,9 +1222,9 @@ key belongs in [units] or the require table of [[groups]] or \
         forbid.distance = [0, 4]
         "##);
     assert_eq!(errors, vec![
-        "1H: not allowed in the top level; this key belongs in [[groups]]"
-          .to_string(),
-        "detected_spin.radius: not allowed in [detected_spin]; this key \
+        "1H: not allowed in the top level; this key belongs in [[groups]] or \
+the isotopes table of [[groups]]".to_string(),
+        "central_spin.radius: not allowed in [central_spin]; this key \
 belongs in [structure]".to_string(),
         "groups[0].elements (group \"a\"): not allowed in [[groups]]; this \
 key belongs in the require table of [[groups]] or the forbid table of \
@@ -1226,7 +1243,10 @@ belongs in [conditions]".to_string(),
   #[test]
   fn test_old_keys_get_migration_hints(){
     // The top level of assets/1omp_K26R1_0.003228966616048703.toml before 
-    // the input redesign, with the removed keys.
+    // the input redesign, with the removed keys. The old table detected_spin
+    // is written central_spin here, so that the removed key 
+    // electric_quadrupole is checked in it (detected_spin itself: 
+    // test_renamed_keys_get_hints).
     let errors = key_errors(r##"
         input_structure_file = "a.pdb"
         populations = "thermal"
@@ -1241,7 +1261,7 @@ belongs in [conditions]".to_string(),
         min_cell_size = 1
         [pair_cutoffs]
         hahn_mod_depth = 2e-7
-        [detected_spin]
+        [central_spin]
         electric_quadrupole = [1.0, 1.0, -2.0]
         [output]
         config = true
@@ -1254,12 +1274,12 @@ belongs in [conditions]".to_string(),
         coupling = 1.0
         "##);
     assert_eq!(errors, vec![
+        "central_spin.electric_quadrupole: removed; it was read but never \
+used; the isotope key electric_quadrupole of [[groups]] is unchanged"
+          .to_string(),
         "cluster_expansion.clustering.pair_cutoffs.coupling: removed; it was \
 never read; the coupling cutoff is coupling_xx_yy".to_string(),
         "cluster_method: moved to cluster_expansion.method".to_string(),
-        "detected_spin.electric_quadrupole: removed; it was read but never \
-used; the isotope key electric_quadrupole of [[groups]] is unchanged"
-          .to_string(),
         "ensemble_cce: moved to cluster_expansion.ensemble".to_string(),
         "input_structure_file: moved to structure.file".to_string(),
         "magnetic_field: moved to conditions.magnetic_field".to_string(),
@@ -1279,7 +1299,7 @@ by default".to_string(),
         format!("populations: removed; {}", REMOVED_POPULATIONS),
         "pulse_sequence: moved to pulse_sequence.sequence".to_string(),
         "pulses: removed; [[pulses]] was read but never used; the pulses are \
-built from detected_spin.transition".to_string(),
+built from central_spin.transition".to_string(),
         format!("run_name: removed; {}", REMOVED_RUN_NAME),
         "unit_of_time: moved to units.time".to_string(),
     ]);
@@ -1469,7 +1489,7 @@ allowed where they appear:\n  a: unknown key\n  b: unknown key");
     // are left to the parser.
     let errors = key_errors(r##"
         groups = {name = "a"}
-        detected_spin = 1
+        central_spin = 1
         [orientations]
         vector = [0.0, 0.0, 1.0]
         "##);
@@ -1505,6 +1525,65 @@ allowed where they appear:\n  a: unknown key\n  b: unknown key");
         assert!(!is_isotope_key(key), "{:?}: {}", schema, key);
       }
     }
+  }
+  //----------------------------------------------------------------------------
+  // detected_spin was renamed central_spin, and the user-facing names
+  // exchange_groups were renamed rotors.
+  #[test]
+  fn test_renamed_keys_get_hints(){
+    let errors = key_errors(r##"
+        [detected_spin]
+        position = [0.0, 0.0, 0.0]
+        [cluster_expansion.clustering]
+        connect_exchange_groups = true
+        [output]
+        detected_spin = true
+        exchange_groups = true
+        "##);
+    assert_eq!(errors, vec![
+        "cluster_expansion.clustering.connect_exchange_groups: removed; \
+renamed to connect_rotors".to_string(),
+        "detected_spin: moved to central_spin".to_string(),
+        "output.detected_spin: removed; renamed to central_spin".to_string(),
+        "output.exchange_groups: removed; renamed to rotors".to_string(),
+    ]);
+    let errors = key_errors(r##"
+        [central_spin]
+        position = [0.0, 0.0, 0.0]
+        [cluster_expansion.clustering]
+        connect_rotors = true
+        [output]
+        central_spin = true
+        rotors = true
+        "##);
+    assert_eq!(errors, Vec::<String>::new());
+  }
+  //----------------------------------------------------------------------------
+  // The abundances moved from the isotope tables to the group key isotopes.
+  #[test]
+  fn test_abundance_moved_to_isotopes(){
+    let errors = key_errors(r##"
+        [[groups]]
+        name = "a"
+        require.elements = ["H"]
+        1H.abundance = 0.9
+        2H.abundance = 0.1
+        2H.active = false
+        "##);
+    let hint = "removed; moved to the group key isotopes, for example \
+isotopes = {1H = 0.9, 2H = 0.1}";
+    assert_eq!(errors, vec![
+        format!("groups[0].1H.abundance (group \"a\"): {}", hint),
+        format!("groups[0].2H.abundance (group \"a\"): {}", hint),
+    ]);
+    let errors = key_errors(r##"
+        [[groups]]
+        name = "a"
+        require.elements = ["H"]
+        isotopes = {1H = 0.9, 2H = 0.1}
+        2H.active = false
+        "##);
+    assert_eq!(errors, Vec::<String>::new());
   }
   //----------------------------------------------------------------------------
   #[test]
@@ -1564,7 +1643,7 @@ allowed where they appear:\n  a: unknown key\n  b: unknown key");
         "structure.file is not set".to_string(),
         "structure.radius is not set".to_string(),
         "conditions.magnetic_field is not set".to_string(),
-        "detected_spin.position is not set".to_string(),
+        "central_spin.position is not set".to_string(),
         "pulse_sequence.sequence is not set".to_string(),
         "pulse_sequence.number_timepoints is not set".to_string(),
         "pulse_sequence.tau_increments is not set".to_string(),
@@ -1600,56 +1679,56 @@ allowed where they appear:\n  a: unknown key\n  b: unknown key");
     assert_eq!(problems_of(&config), Vec::<String>::new());
 
     // A field set after parsing: gCCE needs the detection operator. With
-    // ensemble = true and a temperature, the detected-spin density matrix
+    // ensemble = true and a temperature, the central-spin density matrix
     // is optional (the joint thermal state is used without it).
     let mut config = Config::from_toml_file(cce_file).unwrap();
     config.cluster_method = Some(ClusterMethod::GCCE);
     assert_eq!(problems_of(&config), vec![
-        "detected_spin.detection_operator is required for \
+        "central_spin.detection_operator is required for \
 cluster_expansion.method = \"gcce\"".to_string(),
     ]);
     // Without ensemble, it is required.
     config.ensemble_cce = Some(false);
     assert_eq!(problems_of(&config), vec![
-        "detected_spin.detection_operator is required for \
+        "central_spin.detection_operator is required for \
 cluster_expansion.method = \"gcce\"".to_string(),
-        "detected_spin.density_matrix is required for \
+        "central_spin.density_matrix is required for \
 cluster_expansion.method = \"gcce\" with cluster_expansion.ensemble = false"
           .to_string(),
     ]);
-    // A detected spin with one state has no coherence; gCCE would panic
-    // on the missing detected spin operators.
-    config.detected_spin_multiplicity = Some(1);
+    // A central spin with one state has no coherence; gCCE would panic
+    // on the missing central spin operators.
+    config.central_spin_multiplicity = Some(1);
     assert_eq!(problems_of(&config), vec![
-        "detected_spin.multiplicity must be at least 2, but is 1".to_string()]);
+        "central_spin.multiplicity must be at least 2, but is 1".to_string()]);
 
-    // The gCCE asset uses ensemble = true without a detected-spin density
+    // The gCCE asset uses ensemble = true without a central-spin density
     // matrix: the joint thermal state needs a temperature.
     let mut config = Config::from_toml_file(gcce_file).unwrap();
     assert_eq!(problems_of(&config), Vec::<String>::new());
     config.temperature = None;
     let joint_needs_t = "conditions.temperature is required for \
 cluster_expansion.method = \"gcce\" with cluster_expansion.ensemble = true \
-and no detected_spin.density_matrix: the thermal state of the detected spin \
+and no central_spin.density_matrix: the thermal state of the central spin \
 and cluster is used".to_string();
     assert_eq!(problems_of(&config), vec![joint_needs_t.clone()]);
 
-    // With a detected-spin matrix, ensemble gCCE runs without a temperature
+    // With a central-spin matrix, ensemble gCCE runs without a temperature
     // (bath 1/d); "thermal" needs one.
-    config.detected_population = Some(DetectedPopulation::Matrix(
+    config.central_spin_population = Some(CentralSpinPopulation::Matrix(
         ndarray::Array2::<num_complex::Complex64>::eye(2)/2.0));
     assert_eq!(problems_of(&config), Vec::<String>::new());
-    config.detected_population = Some(DetectedPopulation::Thermal);
+    config.central_spin_population = Some(CentralSpinPopulation::Thermal);
     assert_eq!(problems_of(&config), vec![
-        "conditions.temperature is required for detected_spin.density_matrix \
+        "conditions.temperature is required for central_spin.density_matrix \
 = \"thermal\"".to_string()]);
     config.ensemble_cce = Some(false);
     assert_eq!(problems_of(&config), vec![
-        "conditions.temperature is required for detected_spin.density_matrix \
+        "conditions.temperature is required for central_spin.density_matrix \
 = \"thermal\"".to_string()]);
-    config.detected_population = None;
+    config.central_spin_population = None;
     assert_eq!(problems_of(&config), vec![
-        "detected_spin.density_matrix is required for \
+        "central_spin.density_matrix is required for \
 cluster_expansion.method = \"gcce\" with cluster_expansion.ensemble = false"
           .to_string()]);
 
@@ -1702,14 +1781,14 @@ must be single spins and spin pairs", name)]);
     assert_eq!(problems_of(&config), Vec::<String>::new());
   }
   //----------------------------------------------------------------------------
-  // APPA and LCE need an S = 1/2 detected spin and the infinite-temperature
+  // APPA and LCE need an S = 1/2 central spin and the infinite-temperature
   // bath; cluster_expansion.ensemble = false only gives a warning.
   #[test]
   fn test_pair_methods_spin_half_and_infinite_temperature(){
     let mut config = Config::from_toml_file(
         "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
     config.partitioning = Some(PartitioningMethod::Particles);
-    assert_eq!(config.detected_spin_multiplicity, Some(2));
+    assert_eq!(config.central_spin_multiplicity, Some(2));
     assert_eq!(config.temperature, Some(50.0));
     assert_eq!(config.ensemble_cce, Some(true));
 
@@ -1720,7 +1799,7 @@ must be single spins and spin pairs", name)]);
     for name in ["appa", "lce"]{
       config.cluster_method = Some(ClusterMethod::from(name).unwrap());
       config.temperature = Some(50.0);
-      config.detected_spin_multiplicity = Some(2);
+      config.central_spin_multiplicity = Some(2);
       config.ensemble_cce = Some(true);
       assert_eq!(problems_of(&config), vec![format!(
             "cluster_expansion.method = \"{}\" uses the \
@@ -1732,14 +1811,14 @@ infinite-temperature bath state and cannot use conditions.temperature \
       assert_eq!(config.warnings(), Vec::<String>::new());
 
       for m in [3,4]{
-        config.detected_spin_multiplicity = Some(m);
-        config.detected_spin_transition = Some([0,1]);
+        config.central_spin_multiplicity = Some(m);
+        config.central_spin_transition = Some([0,1]);
         assert_eq!(problems_of(&config), vec![format!(
               "cluster_expansion.method = \"{}\" requires \
-detected_spin.multiplicity = 2 (S = 1/2), but it is {}", name, m)]);
+central_spin.multiplicity = 2 (S = 1/2), but it is {}", name, m)]);
       }
-      config.detected_spin_multiplicity = Some(2);
-      config.detected_spin_transition = None;
+      config.central_spin_multiplicity = Some(2);
+      config.central_spin_transition = None;
 
       for ensemble in [None, Some(false)]{
         config.ensemble_cce = ensemble;
@@ -1754,31 +1833,31 @@ used", name)]);
   }
   //----------------------------------------------------------------------------
   #[test]
-  fn test_detected_spin_levels(){
+  fn test_central_spin_levels(){
     let cce_str = std::fs::read_to_string(
         "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
     let gcce_file = "assets/1omp_K26R1_0.003228966616048703_gcce.toml";
 
     // Without a transition, S = 1 has no default transition, since it is 
     // not clear which pair of levels the pulses drive.
-    let triplet = cce_str.replace("[detected_spin]",
-        "[detected_spin]\n  multiplicity = 3");
+    let triplet = cce_str.replace("[central_spin]",
+        "[central_spin]\n  multiplicity = 3");
     let mut config = Config::from_toml_string(&triplet).unwrap();
-    assert_eq!(config.detected_spin_transition, None);
+    assert_eq!(config.central_spin_transition, None);
     assert_eq!(problems_of(&config), vec![
-        "detected_spin.transition is required for \
-detected_spin.multiplicity = 3".to_string()]);
+        "central_spin.transition is required for \
+central_spin.multiplicity = 3".to_string()]);
 
     // gCCE also builds its pulses from the transition.
     config.cluster_method = Some(ClusterMethod::GCCE);
     config.detection_operator = Some(DetectionOp::Transition(0,1));
-    config.detected_population = Some(DetectedPopulation::Thermal);
+    config.central_spin_population = Some(CentralSpinPopulation::Thermal);
     assert_eq!(problems_of(&config), vec![
-        "detected_spin.transition is required for \
-detected_spin.multiplicity = 3".to_string()]);
+        "central_spin.transition is required for \
+central_spin.multiplicity = 3".to_string()]);
 
     // APPA and LCE do not use the transition, but they need an S = 1/2 
-    // detected spin. They also need clusters of single spins and no 
+    // central spin. They also need clusters of single spins and no 
     // temperature (test_pair_methods_need_pairs_of_single_spins, 
     // test_pair_methods_spin_half_and_infinite_temperature), while the 1omp
     // input uses exchange groups and a temperature.
@@ -1790,43 +1869,43 @@ detected_spin.multiplicity = 3".to_string()]);
       config.cluster_method = Some(method);
       assert_eq!(problems_of(&config), vec![format!(
             "cluster_expansion.method = \"{}\" requires \
-detected_spin.multiplicity = 2 (S = 1/2), but it is 3", name)]);
+central_spin.multiplicity = 2 (S = 1/2), but it is 3", name)]);
     }
 
     // A transition between two different levels 0..=2.
     config.cluster_method = Some(ClusterMethod::CCE);
     for levels in [[0,1], [1,2], [2,0]]{
-      config.detected_spin_transition = Some(levels);
+      config.central_spin_transition = Some(levels);
       assert_eq!(problems_of(&config), Vec::<String>::new(), "{:?}", levels);
     }
     for levels in [[1,1], [0,3], [3,0]]{
-      config.detected_spin_transition = Some(levels);
+      config.central_spin_transition = Some(levels);
       assert_eq!(problems_of(&config), vec![format!(
-            "detected_spin.transition = [{}, {}] must name two different \
+            "central_spin.transition = [{}, {}] must name two different \
 levels from 0 to 2", levels[0], levels[1])], "{:?}", levels);
     }
 
-    // A detected spin with one level has no coherence, for every method;
+    // A central spin with one level has no coherence, for every method;
     // the transition is then not checked. (The temperature is still unset
     // for APPA and LCE.)
     for method in [ClusterMethod::CCE, ClusterMethod::GCCE, 
         ClusterMethod::APPA, ClusterMethod::LCE]
     {
       config.cluster_method = Some(method);
-      config.detected_spin_multiplicity = Some(1);
+      config.central_spin_multiplicity = Some(1);
       assert_eq!(problems_of(&config), vec![
-          "detected_spin.multiplicity must be at least 2, but is 1"
+          "central_spin.multiplicity must be at least 2, but is 1"
             .to_string()]);
     }
     config.temperature = temperature;
 
     // A spin-0 identity gives multiplicity 1 by default.
-    let spin_0 = cce_str.replace("[detected_spin]",
-        "[detected_spin]\n  identity = \"12C\"");
+    let spin_0 = cce_str.replace("[central_spin]",
+        "[central_spin]\n  identity = \"12C\"");
     let config = Config::from_toml_string(&spin_0).unwrap();
-    assert_eq!(config.detected_spin_multiplicity, Some(1));
+    assert_eq!(config.central_spin_multiplicity, Some(1));
     assert_eq!(problems_of(&config), vec![
-        "detected_spin.multiplicity must be at least 2, but is 1".to_string()]);
+        "central_spin.multiplicity must be at least 2, but is 1".to_string()]);
 
     // The levels of a detection operator [i, j] must exist; [i, i] is the
     // projector onto level i and is allowed.
@@ -1835,7 +1914,7 @@ levels from 0 to 2", levels[0], levels[1])], "{:?}", levels);
     assert_eq!(problems_of(&config), Vec::<String>::new());
     config.detection_operator = Some(DetectionOp::Transition(0,2));
     assert_eq!(problems_of(&config), vec![
-        "detected_spin.detection_operator = [0, 2] must name levels from 0 \
+        "central_spin.detection_operator = [0, 2] must name levels from 0 \
 to 1".to_string()]);
   }
   //----------------------------------------------------------------------------

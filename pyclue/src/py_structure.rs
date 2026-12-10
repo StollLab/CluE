@@ -67,13 +67,13 @@ impl PyStructure{
     Ok(self.structure.get_reference_index_of_nth_active(n)?)
   }
   //----------------------------------------------------------------------------
-  pub fn get_average_detected_spin_position(&self) -> Result<[f64;3],PyCluEError>{
-    match &self.structure.detected_particle {
+  pub fn get_average_central_spin_position(&self) -> Result<[f64;3],PyCluEError>{
+    match &self.structure.central_particle {
       Some(det_particle) => {
         let r_ave = det_particle.get_average_spin_position()?;
         Ok(r_ave.elements.clone())
       },
-      None => Err(PyCluEError::from(CluEError::NoDetectedParticle))
+      None => Err(PyCluEError::from(CluEError::NoCentralParticle))
     }
   }
   //----------------------------------------------------------------------------

@@ -75,12 +75,13 @@ pub enum CluEError{
   ClusterTOMLNoNumberClusters,
   PulseSequenceNotSupported(String,String),
   DensityMatrixTraceVanishes(String,f64),
-  DetectedSpinDoesNotHaveAnActiveIndex,
-  DetectedSpinStateDoesNotFitCluster(usize,usize),
-  DetectedSpinMultiplicityChanged(usize,usize),
-  DetectedSpinPositionNotFinite(String),
-  DetectedSpinSelectsNoParticles(String),
-  DetectedSpinGroupSpansSymmetryImages(String,usize),
+  CentralSpinDoesNotHaveAnActiveIndex,
+  CentralSpinStateDoesNotFitCluster(usize,usize),
+  CentralSpinMultiplicityChanged(usize,usize),
+  CentralSpinPositionNotFinite(String),
+  CentralSpinSelectsNoParticles(String),
+  CentralSpinGroupSpansSymmetryImages(String,usize),
+  DuplicateGroupName(String),
   DuplicateSerial(u32),
   ExpectedClusterSetWithNSizes(usize,usize),
   ExpectedTOMLArray(String),
@@ -134,7 +135,7 @@ pub enum CluEError{
   MutuallyExclusiveKeys(String,String),
   NANTensorBathDipoleDipole(String,String,String,String),
   NANTensorBathZeeman(String,String),
-  NANTensorDetectedZeeman,
+  NANTensorCentralSpinZeeman,
   NANTensorExchangeCoupling(String,String,String,String),
   NANTensorHyperfine(String,String),
   NANTensorQuadrupole(String,String),
@@ -146,13 +147,13 @@ pub enum CluEError{
   NoClusterMethod,
   NoClusterSource,
   NoDetectionFrame,
-  NoDetectedSpinDensityMatrix,
-  NoDetectedSpinDetectionOperator,
-  NoDetectedSpinIdentity,
-  NoDetectedSpinMultiplicity,
-  NoDetectedSpinPosition,
-  NoDetectedSpinTransition,
-  NoDetectedParticle,
+  NoCentralSpinDensityMatrix,
+  NoCentralSpinDetectionOperator,
+  NoCentralSpinIdentity,
+  NoCentralSpinMultiplicity,
+  NoCentralSpinPosition,
+  NoCentralSpinTransition,
+  NoCentralParticle,
   NoEnsembleCCE,
   NoGMatrixSpecifier,
   NoInputFile,
@@ -210,6 +211,7 @@ pub enum CluEError{
   ParticleIsNotActive(usize),
   PropagatorAndDensityNotSameDimension(usize,usize),
   PartitionIsIncomplete,
+  RenamedPartitioningMethod(String,String),
   ResidueNumberAboveMaxInPDB(String,String,usize),
   SecondaryFilterRequiresAnIndex(String),
   SignalTauAxesLength(String,usize,usize,usize),
@@ -277,7 +279,7 @@ impl fmt::Display for CluEError{
         => write!(f,
           "cluster_expansion.method = \"{}\" treats pairs of spin-1/2 bath \
 spins only, but spins {} and {} (indices among the active spins, with 0 for \
-the detected spin) have multiplicities {} and {}; use \
+the central spin) have multiplicities {} and {}; use \
 cluster_expansion.method = \"cce\" or \"gcce\", or exclude these spins",
           method, idx0, idx1, mult0, mult1),
 
@@ -285,7 +287,7 @@ cluster_expansion.method = \"cce\" or \"gcce\", or exclude these spins",
         => write!(f,
           "cluster_expansion.method = \"{}\" treats pairs of spins with \
 equal nuclear Zeeman frequencies only, but the Zeeman vectors of spins {} \
-and {} (indices among the active spins, with 0 for the detected spin) \
+and {} (indices among the active spins, with 0 for the central spin) \
 differ by {} Hz (different isotopes or chemical shifts); use \
 cluster_expansion.method = \"cce\" or \"gcce\", or keep the default \
 cluster_expansion.clustering.pair_cutoffs.delta_zeeman",
@@ -380,7 +382,7 @@ a complex number", file, entry, row),
       CluEError::CannotParsePartitioningMethod(part_method) => write!(f,
           "cannot parse partitioning method \"{}\"; the options are \
 \"{}\", \"{}\", \"{}\", and \"{}\"", part_method, 
-          KEY_PARTITION_PARTICLE, KEY_PARTITION_EX_GROUPS, 
+          KEY_PARTITION_PARTICLE, KEY_PARTITION_ROTORS, 
           KEY_PARTITION_KMEANS, KEY_PARTITION_RESTRICTED_KMEANS),
 
       CluEError::CannotParsePulseSequence(seq) => write!(f,
@@ -510,14 +512,18 @@ structure.infer_bonds = false", file, width, cutoff),
           "cannot find the centroid of an empty set of particles"),
 
       CluEError::CentroidGroupHasDistanceSelection(label) => write!(f,
-          "group \"{}\" is used to place the detected spin and cannot use \
-require.distance, since distances are measured from the detected spin",
+          "group \"{}\" is used to place the central spin and cannot use \
+require.distance, since distances are measured from the central spin",
           label),
 
       CluEError::PulseSequenceNotSupported(method,seq) => write!(f,
         "cluster method \"{}\" only supports pulse_sequence.sequence = \
 \"{}\"",
         method,seq),
+
+      CluEError::DuplicateGroupName(name) => write!(f,
+          "group \"{}\" is given in more than one [[groups]] entry; group \
+names must be unique", name),
 
       CluEError::DuplicateSerial(srl) => write!(f,
           "serial \"{}\" has multiple entries", srl),
@@ -527,30 +533,30 @@ require.distance, since distances are measured from the detected spin",
 below 1e-12; check the temperature and the energy scale of the Hamiltonian",
           trace, value),
 
-      CluEError::DetectedSpinStateDoesNotFitCluster(dim,d_s) => write!(f,
-          "the {}-dimensional detected-spin density matrix does not fit the \
+      CluEError::CentralSpinStateDoesNotFitCluster(dim,d_s) => write!(f,
+          "the {}-dimensional central-spin density matrix does not fit the \
 {}-dimensional cluster Hamiltonian, whose dimension must be a multiple of it",
           d_s, dim),
 
-      CluEError::DetectedSpinMultiplicityChanged(expected,got) => write!(f,
-          "the detected-spin Hamiltonian has {} levels, but the spin \
-operators were built for a detected spin with {}", got, expected),
+      CluEError::CentralSpinMultiplicityChanged(expected,got) => write!(f,
+          "the central-spin Hamiltonian has {} levels, but the spin \
+operators were built for a central spin with {}", got, expected),
 
-      CluEError::DetectedSpinDoesNotHaveAnActiveIndex => write!(f,
-          "the detected spin (reference index 0) is always active and has no \
+      CluEError::CentralSpinDoesNotHaveAnActiveIndex => write!(f,
+          "the central spin (reference index 0) is always active and has no \
 position among the active bath particles"),
 
-      CluEError::DetectedSpinPositionNotFinite(position) => write!(f,
-          "the detected spin position, {} angstroms, is not finite; check \
-detected_spin.position and the coordinates in the structure file",
+      CluEError::CentralSpinPositionNotFinite(position) => write!(f,
+          "the central spin position, {} angstroms, is not finite; check \
+central_spin.position and the coordinates in the structure file",
           position),
 
-      CluEError::DetectedSpinSelectsNoParticles(selection) => write!(f,
-          "the detected spin position is the centroid of {}", selection),
+      CluEError::CentralSpinSelectsNoParticles(selection) => write!(f,
+          "the central spin position is the centroid of {}", selection),
 
-      CluEError::DetectedSpinGroupSpansSymmetryImages(label, n_images) 
+      CluEError::CentralSpinGroupSpansSymmetryImages(label, n_images) 
         => write!(f,
-          "group \"{}\" places the detected spin, but it selects atoms of {} \
+          "group \"{}\" places the central spin, but it selects atoms of {} \
 symmetry images of the structure file expanded to P 1, so their centroid is \
 in general not the position of the spin; set cells = \"asymmetric\" in the \
 group to select only the atoms of the file, or give the position as serials",
@@ -594,11 +600,12 @@ atoms; require = {{}} selects all atoms (of the cells set by cells)",
           "invalid cluster partition key"),
 
       CluEError::InvalidDetectionFrame(frame) => write!(f,
-          "cannot parse detected_spin.frame = \"{}\"; the options are \
-\"{}\" and \"{}\"", frame, KEY_DET_FRAME_EIGEN, KEY_DET_FRAME_ZEEMAN),
+          "cannot parse central_spin.frame = \"{}\"; the options are \
+\"{}\" and \"{}\"", frame, KEY_CENTRAL_SPIN_FRAME_EIGEN,
+          KEY_CENTRAL_SPIN_FRAME_ZEEMAN),
 
       CluEError::InvalidDetectionOperator(reason) => write!(f,
-          "invalid detected-spin operator (detection operator, density matrix, \
+          "invalid central-spin operator (detection operator, density matrix, \
 or pulse): {}",reason),
 
       CluEError::InvalidIST(ist) => write!(f,
@@ -631,14 +638,14 @@ less than 1", group, tolerance),
 [0, 1]", group, p),
 
       CluEError::InvalidIsotopeAbundance(group,isotope,abundance) => write!(f,
-          "group \"{}\": {}.abundance = {} is not a non-negative number",
+          "group \"{}\": isotopes.{} = {} is not a non-negative number",
           group, isotope, abundance),
 
       CluEError::IsotopeAbundancesDoNotSumToOne(group,abundances,sum,tol) 
         => write!(f,
           "group \"{}\": the isotope abundances ({}) sum to {}, which \
 differs from 1 by more than abundance_tolerance = {}; list every isotope, \
-for example 1H.abundance = 0.7 and 2H.abundance = 0.3", 
+for example isotopes = {{1H = 0.7, 2H = 0.3}}", 
           group, abundances, sum, tol),
 
       CluEError::InvalidSelectionElement(key,index,expected,found)
@@ -647,11 +654,11 @@ for example 1H.abundance = 0.7 and 2H.abundance = 0.3",
           key, index, expected, found),
 
       CluEError::InvalidSpinGridWeights(sum) => write!(f,
-          "the weights of the detected spin grid sum to {}, but they must \
+          "the weights of the central spin grid sum to {}, but they must \
 sum to a positive number", sum),
 
       CluEError::InvalidSpinGridWeightTolerance(tolerance) => write!(f,
-          "detected_spin.weight_tolerance = {} must be at least 0 and less \
+          "central_spin.weight_tolerance = {} must be at least 0 and less \
 than 1", tolerance),
 
       CluEError::InvalidOrientationGridWeightTolerance(tolerance) => write!(f,
@@ -719,8 +726,8 @@ but there are {} headers and {} columns of data",filename,n_headers,n_cols),
       CluEError::NANTensorBathZeeman(idx,isotope) => write!(f,
           "the Zeeman tensor for {} ({}) contains NaNs",idx,isotope),
 
-      CluEError::NANTensorDetectedZeeman => write!(f,
-          "the Zeeman tensor for the detected particle contains NaNs"),
+      CluEError::NANTensorCentralSpinZeeman => write!(f,
+          "the Zeeman tensor for the central particle contains NaNs"),
 
       CluEError::NANTensorExchangeCoupling(idx0,isotope0,idx1,isotope1) 
         => write!(f,
@@ -755,28 +762,28 @@ but there are {} headers and {} columns of data",filename,n_headers,n_cols),
           "no cluster source specified"),
 
       CluEError::NoDetectionFrame=> write!(f,
-          "no frame for the detected spin"),
+          "no frame for the central spin"),
 
-      CluEError::NoDetectedSpinDensityMatrix=> write!(f,
-          "no density matrix for the detected spin"),
+      CluEError::NoCentralSpinDensityMatrix=> write!(f,
+          "no density matrix for the central spin"),
 
-      CluEError::NoDetectedSpinDetectionOperator=> write!(f,
+      CluEError::NoCentralSpinDetectionOperator=> write!(f,
           "no detection operator"),
 
-      CluEError::NoDetectedSpinIdentity => write!(f,
-          "detected_spin.identity is not set"),
+      CluEError::NoCentralSpinIdentity => write!(f,
+          "central_spin.identity is not set"),
 
-      CluEError::NoDetectedSpinMultiplicity => write!(f,
-          "the detected spin multiplicity is not set"),
+      CluEError::NoCentralSpinMultiplicity => write!(f,
+          "the central spin multiplicity is not set"),
 
-      CluEError::NoDetectedSpinPosition => write!(f,
-          "detected_spin.position is not set"),
+      CluEError::NoCentralSpinPosition => write!(f,
+          "central_spin.position is not set"),
 
-      CluEError::NoDetectedSpinTransition => write!(f,
-          "detected_spin.transition is not set"),
+      CluEError::NoCentralSpinTransition => write!(f,
+          "central_spin.transition is not set"),
 
-      CluEError::NoDetectedParticle => write!(f,
-          "the structure has no detected spin; the detected spin is added \
+      CluEError::NoCentralParticle => write!(f,
+          "the structure has no central spin; the central spin is added \
 when the structure is built from the config"),
 
       CluEError::NoEnsembleCCE => write!(f,
@@ -953,11 +960,11 @@ run.cluster_batch_size = {}, but it is {}; set cluster_batch_size = {} to \
 resume the output", dir, old, new, old),
 
       CluEError::NoDensityMatrixWithMultiplicity(spin_multiplicity) => write!(f,
-          "no bath-spin-{} density matrices are built for the detected spin", 
+          "no bath-spin-{} density matrices are built for the central spin", 
           (*spin_multiplicity as f64 - 1.0)/2.0),
 
       CluEError::NoDetOpWithMultiplicity(spin_multiplicity) => write!(f,
-          "no bath-spin-{} operators are built for the detected spin", 
+          "no bath-spin-{} operators are built for the central spin", 
           (*spin_multiplicity as f64 - 1.0)/2.0),
 
       CluEError::NoPulseOpWithMultiplicity(p,spin_multiplicity) => write!(f,
@@ -1122,6 +1129,9 @@ respectively: they must have the same dimension",
 numbered 0, 1, ..., n-1 without gaps; block numbers in \
 cluster_expansion.clustering.partition_table must be 1, 2, ..., k"),
 
+      CluEError::RenamedPartitioningMethod(old,new) => write!(f,
+          "partitioning = \"{}\" was renamed to \"{}\"", old, new),
+
       CluEError::ResidueNumberAboveMaxInPDB(filename,line,max) => write!(f,
           "\"{}\" has a residue sequence number that is not a decimal \
 number, as written for numbers above {}, in line \"{}\"", 
@@ -1152,8 +1162,8 @@ structure.replicate_unit_cell = false", space_group),
 correct one of them", tag, file, given, symbol, number),
 
       CluEError::SpinGridWeightsDoNotSumToOne(sum,tolerance) => write!(f,
-          "the weights of the detected spin grid sum to {}, which differs \
-from 1 by more than detected_spin.weight_tolerance = {}", sum, tolerance),
+          "the weights of the central spin grid sum to {}, which differs \
+from 1 by more than central_spin.weight_tolerance = {}", sum, tolerance),
 
       CluEError::SpinAlreadyPartitioned(idx,blk) => write!(f,
           "spin {} already partitioned into block {}", idx,blk),
@@ -1302,11 +1312,11 @@ respectively: they must have the same dimension"),
        // The message uses the Angstrom sign, U+212B.
        "bath particle 0 (H) and bath particle 1 (H) are 0.5 \u{212B} apart, \
 closer than the clash distance of 1 \u{212B}"),
-      (CluEError::DetectedSpinDoesNotHaveAnActiveIndex,
-       "the detected spin (reference index 0) is always active and has no \
+      (CluEError::CentralSpinDoesNotHaveAnActiveIndex,
+       "the central spin (reference index 0) is always active and has no \
 position among the active bath particles"),
-      (CluEError::NoDetectedSpinMultiplicity,
-       "the detected spin multiplicity is not set"),
+      (CluEError::NoCentralSpinMultiplicity,
+       "the central spin multiplicity is not set"),
       (CluEError::AllVectorsNotSameLength(s("a.csv")),
        "cannot write \"a.csv\": all data columns must have the same length"),
       (CluEError::AllSignalsNotSameLength(s("a.csv")),
@@ -1316,12 +1326,12 @@ position among the active bath particles"),
       (CluEError::AnalyticCCEPairNotSpinHalf(s("appa"),1,2,3,3),
        "cluster_expansion.method = \"appa\" treats pairs of spin-1/2 bath \
 spins only, but spins 1 and 2 (indices among the active spins, with 0 for \
-the detected spin) have multiplicities 3 and 3; use \
+the central spin) have multiplicities 3 and 3; use \
 cluster_expansion.method = \"cce\" or \"gcce\", or exclude these spins"),
       (CluEError::AnalyticCCEPairZeemanMismatch(s("lce"),1,2,0.5),
        "cluster_expansion.method = \"lce\" treats pairs of spins with equal \
 nuclear Zeeman frequencies only, but the Zeeman vectors of spins 1 and 2 \
-(indices among the active spins, with 0 for the detected spin) differ by \
+(indices among the active spins, with 0 for the central spin) differ by \
 0.5 Hz (different isotopes or chemical shifts); use \
 cluster_expansion.method = \"cce\" or \"gcce\", or keep the default \
 cluster_expansion.clustering.pair_cutoffs.delta_zeeman"),
@@ -1339,23 +1349,23 @@ several spins or from a cluster_expansion.clustering.file"),
        "structure.replicate_unit_cell is not set (true, false, or \
 [n1, n2, n3])"),
       (CluEError::CentroidGroupHasDistanceSelection(s("ring")),
-       "group \"ring\" is used to place the detected spin and cannot use \
-require.distance, since distances are measured from the detected spin"),
+       "group \"ring\" is used to place the central spin and cannot use \
+require.distance, since distances are measured from the central spin"),
       (CluEError::PartitionIsIncomplete,
        "the partition must assign every spin to a block, with blocks \
 numbered 0, 1, ..., n-1 without gaps; block numbers in \
 cluster_expansion.clustering.partition_table must be 1, 2, ..., k"),
-      (CluEError::NoDetectedSpinIdentity, "detected_spin.identity is not set"),
-      (CluEError::NoDetectedSpinPosition, "detected_spin.position is not set"),
-      (CluEError::NoDetectedParticle,
-       "the structure has no detected spin; the detected spin is added \
+      (CluEError::NoCentralSpinIdentity, "central_spin.identity is not set"),
+      (CluEError::NoCentralSpinPosition, "central_spin.position is not set"),
+      (CluEError::NoCentralParticle,
+       "the structure has no central spin; the central spin is added \
 when the structure is built from the config"),
-      (CluEError::DetectedSpinStateDoesNotFitCluster(6,4),
-       "the 4-dimensional detected-spin density matrix does not fit the \
+      (CluEError::CentralSpinStateDoesNotFitCluster(6,4),
+       "the 4-dimensional central-spin density matrix does not fit the \
 6-dimensional cluster Hamiltonian, whose dimension must be a multiple of it"),
-      (CluEError::DetectedSpinMultiplicityChanged(2,3),
-       "the detected-spin Hamiltonian has 3 levels, but the spin operators \
-were built for a detected spin with 2"),
+      (CluEError::CentralSpinMultiplicityChanged(2,3),
+       "the central-spin Hamiltonian has 3 levels, but the spin operators \
+were built for a central spin with 2"),
       (CluEError::NoSpinWithIndex(5,3),
        "there is no spin with index 5; the spin indices are 0 to 2"),
       (CluEError::InvalidStevensCoefficientShape(1,5,2),
@@ -1377,8 +1387,8 @@ have one column"),
        "cannot read grid from \"grid.csv\": the file contains no grid points; \
 the grid should be specified as a csv file with one column per dimension, \
 followed by a column for the weights"),
-      (CluEError::NoDetectedSpinTransition,
-       "detected_spin.transition is not set"),
+      (CluEError::NoCentralSpinTransition,
+       "central_spin.transition is not set"),
       (CluEError::NoEnsembleCCE, "cluster_expansion.ensemble is not set"),
       (CluEError::NoMeanFields, "cluster_expansion.mean_fields is not set"),
       (CluEError::ZeroClusterBatchSize, 
@@ -1409,8 +1419,8 @@ file, or with those of its space group symbol (PDB CRYST1, CIF Hall or \
 Hermann-Mauguin symbol), but not from a space group number alone. Give the \
 symbol or the operators in the file, expand the structure to P 1, or set \
 structure.replicate_unit_cell = false"),
-      (CluEError::DetectedSpinGroupSpansSymmetryImages(s("label"),2),
-       "group \"label\" places the detected spin, but it selects atoms of 2 \
+      (CluEError::CentralSpinGroupSpansSymmetryImages(s("label"),2),
+       "group \"label\" places the central spin, but it selects atoms of 2 \
 symmetry images of the structure file expanded to P 1, so their centroid is \
 in general not the position of the spin; set cells = \"asymmetric\" in the \
 group to select only the atoms of the file, or give the position as serials"),
@@ -1527,6 +1537,17 @@ to resume the output"),
        "the structure file \"/d/a.pdb\" is given twice, by \"a.pdb\" and by \
 \"*.pdb\"; each file can be given only once (files with identical contents \
 but different names are allowed)"),
+      (CluEError::InvalidIsotopeAbundance(s("g"),s("13C"),-0.2),
+       "group \"g\": isotopes.13C = -0.2 is not a non-negative number"),
+      (CluEError::IsotopeAbundancesDoNotSumToOne(s("g"),s("13C 0.3"),0.3,1e-9),
+       "group \"g\": the isotope abundances (13C 0.3) sum to 0.3, which \
+differs from 1 by more than abundance_tolerance = 0.000000001; list every \
+isotope, for example isotopes = {1H = 0.7, 2H = 0.3}"),
+      (CluEError::RenamedPartitioningMethod(s("exchange_groups"),s("rotors")),
+       "partitioning = \"exchange_groups\" was renamed to \"rotors\""),
+      (CluEError::DuplicateGroupName(s("g")),
+       "group \"g\" is given in more than one [[groups]] entry; group names \
+must be unique"),
       (CluEError::InvalidStructureFile(s("\"a.pdb\" does not exist")),
        "\"a.pdb\" does not exist"),
       (CluEError::InvalidStructureGlob(s("[a"),s("invalid range pattern")),

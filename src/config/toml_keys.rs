@@ -16,9 +16,9 @@ pub const KEY_OUT_AUX_SIGS: &str = "auxiliary_signals";
 pub const KEY_OUT_BATH: &str = "bath";
 pub const KEY_OUT_BATH_SPINS: &str = "bath_spins";
 pub const KEY_OUT_CLU_SIGS: &str = "cluster_signals";
-pub const KEY_OUT_DET_SPIN: &str = "detected_spin";
+pub const KEY_OUT_CENTRAL_SPIN: &str = "central_spin";
 pub const KEY_OUT_CLUSTERS: &str = "clusters";
-pub const KEY_OUT_EXCHANGE_GROUPS: &str = "exchange_groups";
+pub const KEY_OUT_ROTORS: &str = "rotors";
 pub const KEY_OUT_METHYL_PARTITIONS: &str = "methyl_partitions";
 pub const KEY_OUT_ORI_GRID: &str = "orientation_grid";
 pub const KEY_OUT_ORI_SIGS: &str = "orientation_signals";
@@ -29,10 +29,12 @@ pub const KEY_OUT_TENSORS: &str = "tensors";
 
 pub const KEY_DENSITY_MATRIX_THERMAL: &str  = "thermal";
 
-pub const KEY_DET_FRAME_EIGEN: &str  = "eigen";
-pub const KEY_DET_FRAME_ZEEMAN: &str  = "zeeman";
+pub const KEY_CENTRAL_SPIN_FRAME_EIGEN: &str  = "eigen";
+pub const KEY_CENTRAL_SPIN_FRAME_ZEEMAN: &str  = "zeeman";
 
-pub const KEY_PARTITION_EX_GROUPS: &str = "exchange_groups";
+pub const KEY_PARTITION_ROTORS: &str = "rotors";
+// The value of partitioning that "rotors" replaces.
+pub const OLD_PARTITION_EX_GROUPS: &str = "exchange_groups";
 pub const KEY_PARTITION_PARTICLE: &str = "singles";
 pub const KEY_PARTITION_KMEANS: &str = "kmeans";
 pub const KEY_PARTITION_RESTRICTED_KMEANS: &str = "restricted_kmeans";
@@ -75,6 +77,7 @@ pub const KEY_NAME: &str = "name";
 
 pub const KEY_DROP_PROB: &str = "drop_probability";
 pub const KEY_ABUNDANCE_TOL: &str = "abundance_tolerance";
+pub const KEY_ISOTOPES: &str = "isotopes";
 
 pub const KEY_ISO_COSUBSTITUTE: &str = "cosubstitute";
 
@@ -98,7 +101,6 @@ pub const KEY_SELE_RES_NUMS: &str = "residue_numbers";
 pub const KEY_SELE_SERIALS: &str = "serials";
 
 // Isotope Key
-pub const KEY_ISO_ABUNDACE: &str = "abundance";
 pub const KEY_ISO_ACTIVE: &str = "active";
 pub const KEY_ISO_G_MATRIX: &str = "g_matrix";
 pub const KEY_ISO_HYPERFINE: &str = "hyperfine";

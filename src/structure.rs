@@ -45,14 +45,14 @@ use std::io::{BufWriter, Write};
 use std::collections::HashMap;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
-/// `DetectedSpin` holds the data about the detected spin.
+/// `CentralSpin` holds the data about the central spin.
 /// `gamma_matrix` holds the effective gamma matrix.
 /// `isotope` identifies the species of the spin.
 /// `weighted_coordinates` holds the probability amplitude grid.
 /// 'spin_multiplicity' determines the spin of the particle.
 /// 'transition' selects which transition is being measured. 
 #[derive(Debug,Clone)]
-pub struct DetectedSpin{
+pub struct CentralSpin{
   pub gamma_matrix: SymmetricTensor3D,
   pub isotope: Isotope,
   pub weighted_coordinates: IntegrationGrid,
@@ -62,8 +62,8 @@ pub struct DetectedSpin{
   pub zerofield_spherical_coefficients: Vec::<CxMat>,
 }
 //------------------------------------------------------------------------------
-impl DetectedSpin{
-  /// This function returns a reference to the detected spin's gamma matrix.
+impl CentralSpin{
+  /// This function returns a reference to the central spin's gamma matrix.
   pub fn gyromagnetic_ratio_matrix(&self) 
     -> &SymmetricTensor3D
   {
@@ -71,12 +71,12 @@ impl DetectedSpin{
     &self.gamma_matrix
   }
   //----------------------------------------------------------------------------
-  /// This function returns the detected spin's multiplicity.
+  /// This function returns the central spin's multiplicity.
   pub fn spin_multiplicity(&self) -> usize{
     self.spin_multiplicity
   }
   //----------------------------------------------------------------------------
-  /// This function returns the weighted mean position of the detected spin.
+  /// This function returns the weighted mean position of the central spin.
   pub fn get_average_spin_position(&self) -> Result<Vector3D,CluEError>{
     if self.weighted_coordinates.dim() != 3{
       return Err(CluEError::NotA3DVector(self.weighted_coordinates.dim()));
@@ -140,7 +140,7 @@ impl DetectedSpin{
 ///
 #[derive(Debug,Clone)]
 pub struct Structure{
-  pub detected_particle: Option<DetectedSpin>,
+  pub central_particle: Option<CentralSpin>,
   pub bath_particles: Vec::<Particle>,
   //bath_spins_indices: Vec::<usize>,
   pub cell_indices: Vec::<Vec::<Option<usize>>>,
@@ -182,7 +182,7 @@ impl Structure{
   {
     let n_particles = bath_particles.len();
     Structure{
-      detected_particle: None,
+      central_particle: None,
       bath_particles,
       //bath_spins_indices: Vec::<usize>::new(),
       cell_indices: (0..n_particles).map(|idx| vec![Some(idx)])
@@ -326,7 +326,7 @@ impl Structure{
   //----------------------------------------------------------------------------
   /// This function retrieves the reference index of the bath particle with
   /// index `bath_index`.
-  /// The reference index of the the detected spin in zero, and the first
+  /// The reference index of the the central spin in zero, and the first
   /// bath particle has index 1.
   pub fn get_reference_index_from_bath_index(&self, bath_index: usize) 
     -> Result<usize,CluEError>
@@ -339,7 +339,7 @@ impl Structure{
   //----------------------------------------------------------------------------
   /// This function retrieves the bath index of the bath particle with
   /// reference index `ref_index`.
-  /// The reference index of the the detected spin in zero, and the first
+  /// The reference index of the the central spin in zero, and the first
   /// bath particle has index 1.
   pub fn get_bath_index_from_reference_index(&self, ref_index: usize) 
     -> Result<usize,CluEError>
@@ -372,9 +372,9 @@ impl Structure{
   }
   //----------------------------------------------------------------------------
   /// This function retrieves the reference index of `n`th active particle.
-  /// The reference index of the the detected spin in zero, and the first
+  /// The reference index of the the central spin in zero, and the first
   /// bath particle has index 1.
-  /// The detected spin is always active and corresponds to `n=0`.
+  /// The central spin is always active and corresponds to `n=0`.
   pub fn get_reference_index_of_nth_active(&self, n: usize)
     -> Result<usize,CluEError>
   {
@@ -432,7 +432,7 @@ impl Structure{
   { 
     // Check that the particle is a bath particle.
     if reference_index == 0{
-      return Err(CluEError::DetectedSpinDoesNotHaveAnActiveIndex);
+      return Err(CluEError::CentralSpinDoesNotHaveAnActiveIndex);
     }
     let bath_index = reference_index - 1;
 
@@ -868,7 +868,7 @@ mod tests{
     let mut config = Config::from_toml_string(r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 20
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         pulse_sequence.number_timepoints = [101]
         pulse_sequence.tau_increments = [1e-1]
         cluster_expansion.method = "cce"
@@ -927,7 +927,7 @@ mod tests{
     let mut config = Config::from_toml_string(r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 20
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         pulse_sequence.number_timepoints = [101]
         pulse_sequence.tau_increments = [1e-1]
         cluster_expansion.method = "cce"
@@ -1040,7 +1040,7 @@ mod tests{
     let toml = |file: &str| format!(r##"
         structure.file = "{}"
         structure.radius = 20
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         pulse_sequence.number_timepoints = [101]
         pulse_sequence.tau_increments = [1e-1]
         cluster_expansion.method = "cce"

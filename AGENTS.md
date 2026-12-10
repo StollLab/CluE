@@ -7,7 +7,7 @@ Guidance for AI coding agents working in this repository.
 CluE Oxide (Cluster Evolution) is a Rust program that simulates central
 (electron) spin decoherence using Yang and Liu's cluster correlation expansion
 (CCE). It reads a molecular structure (PDB, PDBx/mmCIF, or core CIF),
-builds a nuclear spin bath around the detected electron spin, partitions the
+builds a nuclear spin bath around the central electron spin, partitions the
 bath into clusters, and computes pulse-sequence signals (e.g. Hahn echo).
 
 - Crate: `clue_oxide` (binary and library), Rust edition 2021, GPL-3.0.

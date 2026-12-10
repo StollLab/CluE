@@ -22,7 +22,7 @@
 [run]
   number_runs = 1
 
-[detected_spin]
+[central_spin]
   position = [25.0,25.0,25.0]
   g_matrix.values = [2.00841, 2.00604, 2.00223]
   g_matrix.axes.x = "random"
@@ -38,7 +38,7 @@ number = 1
   auxiliary_signals = false
   bath = true
   clusters = false
-  exchange_groups = true
+  rotors = true
   bath_spins = true
   orientation_signals = false
 

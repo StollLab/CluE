@@ -19,8 +19,8 @@
 //!     primary_cell.pdb   the primary cell, with CONECT records
 //!     run_<k>/           one per instance, k = 1, ..., number_runs
 //!       signal.csv
-//!       detected_spin.xyzw, bath.csv, bath_spins.pdb, 
-//!       exchange_groups.csv, tensors.txt, orientation_grid.xyzw,
+//!       central_spin.xyzw, bath.csv, bath_spins.pdb, 
+//!       rotors.csv, tensors.txt, orientation_grid.xyzw,
 //!       orientation_grid_polar.csv
 //!       ori_theta_<θ>deg_phi_<φ>deg/
 //!         signal.csv, auxiliary_signals/, cluster_signals/, 
@@ -72,8 +72,8 @@ pub const RUSTC_VERSION: &str = env!("CLUE_RUSTC_VERSION");
 
 // The names of the output switches, as recorded in the manifest.
 const OUT_INFO_BATH: &str = "info.bath";
-const OUT_INFO_DETECTED_SPIN: &str = "info.detected_spin";
-const OUT_INFO_EXCHANGE_GROUPS: &str = "info.exchange_groups";
+const OUT_INFO_CENTRAL_SPIN: &str = "info.central_spin";
+const OUT_INFO_ROTORS: &str = "info.rotors";
 const OUT_INFO_ORIENTATION_GRID: &str = "info.orientation_grid";
 const OUT_INFO_BATH_SPINS: &str = "info.bath_spins";
 const OUT_INFO_TENSORS: &str = "info.tensors";
@@ -428,7 +428,7 @@ pub fn structure_output_dirs(output_dir: &str)
 /// (`cluster_expansion.clustering.file`), and a partition-table csv file
 /// (`cluster_expansion.clustering.partition_table`), which is read only
 /// when clusters are built from the structure.
-/// Other input files (`orientations.file`, a csv `detected_spin.position`)
+/// Other input files (`orientations.file`, a csv `central_spin.position`)
 /// are read when the input is parsed, so their contents are part of the
 /// config.
 pub fn input_files(config: &Config) 
@@ -496,8 +496,8 @@ pub fn instance_outputs(config: &Config) -> Vec::<String>{
   // in calculate_signal::calculate_structure_signal().
   for (switch, name) in [(config.write_bath, OUT_INFO_BATH),
     (config.write_bath_spins_pdb, OUT_INFO_BATH_SPINS),
-    (config.write_detected_spin, OUT_INFO_DETECTED_SPIN),
-    (config.write_exchange_groups, OUT_INFO_EXCHANGE_GROUPS),
+    (config.write_central_spin, OUT_INFO_CENTRAL_SPIN),
+    (config.write_exchange_groups, OUT_INFO_ROTORS),
     (config.write_orientation_grid, OUT_INFO_ORIENTATION_GRID),
     (config.write_tensors, OUT_INFO_TENSORS)]
   {
@@ -2166,10 +2166,10 @@ label: \"h\",\n        },\n    ],\n}";
       let run_dir = format!("{}/run_{}", structure_dir, k);
       let names = entry_names(&run_dir);
       // The files about the structure are in the instance directory 
-      // (bath, detected_spin, orientation_grid are on; bath_spins is off
+      // (bath, central_spin, orientation_grid are on; bath_spins is off
       // in the asset, tensors by default); primary_cell.pdb is only in
       // the structure directory.
-      for file in [SIGNAL_FILE, "bath.csv", "detected_spin.xyzw", 
+      for file in [SIGNAL_FILE, "bath.csv", "central_spin.xyzw", 
         "orientation_grid.xyzw", "orientation_grid_polar.csv"]
       {
         assert!(names.contains(&file.to_string()), "{}: {:?}", file, names);
@@ -2708,7 +2708,7 @@ g_matrix.values")]);
   // The [output] switches of `ASSET`.
   const ASSET_OUTPUT: [&str; 9] = ["auxiliary_signals = false", 
     "bath = true", "clusters = true", "partition_table = true", 
-    "exchange_groups = true", "bath_spins = false", 
+    "rotors = true", "bath_spins = false", 
     "orientation_signals = true", "methyl_partitions = true", 
     "orientation_grid = true"];
   //----------------------------------------------------------------------------
@@ -2728,9 +2728,9 @@ g_matrix.values")]);
   }
   //----------------------------------------------------------------------------
   // The [output] switches that are on by default, turned off.
-  const DEFAULT_ON_OFF: [&str; 6] = ["bath = false", "detected_spin = false",
-    "exchange_groups = false", "orientation_grid = false", 
-    "orientation_signals = false", "primary_cell = false"];
+  const DEFAULT_ON_OFF: [&str; 6] = ["bath = false", "central_spin = false",
+    "orientation_grid = false", "orientation_signals = false",
+    "primary_cell = false", "rotors = false"];
   //----------------------------------------------------------------------------
   // This function returns the [output] lines that turn every switch off,
   // except the switches set by the lines `on`.
@@ -2793,20 +2793,20 @@ g_matrix.values")]);
     let out = temp_dir("switches_default");
     let config = output_config(&out, run, &[]);
     assert_eq!(instance_outputs(&config), vec!["info.bath", 
-        "info.detected_spin", "info.exchange_groups", "info.orientation_grid",
+        "info.central_spin", "info.orientation_grid", "info.rotors",
         "orientation_signals"]);
     assert!(orientation_outputs(&config).is_empty());
     crate::run(config).unwrap();
     assert_eq!(entry_names(&format!("{}/structure_1", out)), 
         vec!["primary_cell.pdb", "run_1", SIGNAL_FILE]);
-    assert_eq!(instance_files(&out, 1), vec!["bath.csv", "detected_spin.xyzw",
-        "exchange_groups.csv", "orientation_grid.xyzw", 
-        "orientation_grid_polar.csv", SIGNAL_FILE]);
+    assert_eq!(instance_files(&out, 1), vec!["bath.csv", "central_spin.xyzw",
+        "orientation_grid.xyzw", "orientation_grid_polar.csv", "rotors.csv",
+        SIGNAL_FILE]);
     let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
     assert_eq!(entry_names(&ori_dir), vec![SIGNAL_FILE]);
     let _ = std::fs::remove_dir_all(&out);
 
-    // bath_spins = true: bath_spins.pdb holds the detected spin and the 
+    // bath_spins = true: bath_spins.pdb holds the central spin and the 
     // active bath particles of the instance (Structure::write_pdb()).
     let out = temp_dir("switches_bath_spins");
     let config = output_config(&out, run, &["bath_spins = true"]);
@@ -2824,15 +2824,15 @@ g_matrix.values")]);
     let out = temp_dir("switches_all");
     let config = output_config(&out, run, &["auxiliary_signals = true",
         "bath = true", "cluster_signals = true", "clusters = true",
-        "detected_spin = true", "exchange_groups = true", 
+        "central_spin = true", "rotors = true", 
         "orientation_grid = true", "orientation_signals = true",
         "partition_table = true", "primary_cell = true", "tensors = true"]);
     assert!(!instance_outputs(&config)
         .contains(&"info.bath_spins".to_string()));
     crate::run(config).unwrap();
-    assert_eq!(instance_files(&out, 1), vec!["bath.csv", "detected_spin.xyzw",
-        "exchange_groups.csv", "orientation_grid.xyzw", 
-        "orientation_grid_polar.csv", SIGNAL_FILE, "tensors.txt"]);
+    assert_eq!(instance_files(&out, 1), vec!["bath.csv", "central_spin.xyzw",
+        "orientation_grid.xyzw", "orientation_grid_polar.csv", "rotors.csv",
+        SIGNAL_FILE, "tensors.txt"]);
     let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
     assert_eq!(entry_names(&ori_dir), vec!["auxiliary_signals", 
         "cluster_signals", "clusters.toml", "partition_table.csv", 

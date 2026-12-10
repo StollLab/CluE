@@ -2,7 +2,7 @@
   file = "1omp_66R1.pdb"
   radius = 300 # Å
 
-[detected_spin]
+[central_spin]
   position = ["r1_n","r1_o"]
   g_matrix.values = [2.00841, 2.00604, 2.00223]
   g_matrix.axes.x = {from = "r1_n", to ="r1_o"}
@@ -21,7 +21,7 @@
   max_cluster_size = 2
 
 [cluster_expansion.clustering]  
-  partitioning = "exchange_groups"
+  partitioning = "rotors"
   max_spins = 3
 
 [cluster_expansion.clustering.pair_cutoffs]

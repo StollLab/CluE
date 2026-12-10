@@ -1,6 +1,6 @@
 use crate::physical_constants::*;
 use crate::clue_errors::*;
-use crate::config::{Config, DetectedPopulation,DetectionOp,DetFrame};
+use crate::config::{Config, CentralSpinPopulation,DetectionOp,CentralSpinFrame};
 use crate::quantum::pulse_sequences::{
   ideal_pulse,
   PI_OVER_2_PULSE_NAME,
@@ -30,8 +30,8 @@ type CxMat = Array2::<Complex64>;
 /// 'ClusterSpinOperators' contains the spin operators used for clusters of 
 /// spins of the form 'S⊗I⊗...I'.
 /// Within a given 'S⊗I⊗...I', all the 'I's have the same dimension.
-/// 'det_multiplicity' is the multiplicity of the detected spin:
-/// 'dim(S) = det_multiplicity' (1 for CCE, which has no detected spin
+/// 'det_multiplicity' is the multiplicity of the central spin:
+/// 'dim(S) = det_multiplicity' (1 for CCE, which has no central spin
 /// operators).
 /// 'bath_multiplicities' contains the allowed spin multiplicities of the
 /// bath spins within each cluster:
@@ -86,19 +86,19 @@ impl<'a> ClusterSpinOperators {
   }
 
   //----------------------------------------------------------------------------
-  /// This function rebuilds the detected-spin density matrix, detection
+  /// This function rebuilds the central-spin density matrix, detection
   /// operator, and pulses from `det_hamiltonian`, the eigenvalues and 
-  /// eigenvectors of the detected-spin Hamiltonian at the current 
-  /// orientation (`build_detected_spin_hamiltonian` of the rotated tensors).
+  /// eigenvectors of the central-spin Hamiltonian at the current 
+  /// orientation (`build_central_spin_hamiltonian` of the rotated tensors).
   /// The bath spin operators do not depend on the orientation and are kept.
-  /// The detected-spin multiplicity must equal the one used in `new`.
-  pub fn set_detected_spin(&mut self, 
+  /// The central-spin multiplicity must equal the one used in `new`.
+  pub fn set_central_spin(&mut self, 
       det_hamiltonian: (Array1::<f64>,CxMat), config: &Config)
     -> Result<(),CluEError>
   {
     let det_multiplicity = det_hamiltonian.0.len();
     if det_multiplicity != self.det_multiplicity{
-      return Err(CluEError::DetectedSpinMultiplicityChanged(
+      return Err(CluEError::CentralSpinMultiplicityChanged(
             self.det_multiplicity, det_multiplicity));
     }
     self.detection_ops = build_detection_operators(det_hamiltonian,
@@ -129,7 +129,7 @@ impl<'a> ClusterSpinOperators {
     Err(CluEError::NoSpinOpWithMultiplicity(spin_multiplicity))
   }
   //----------------------------------------------------------------------------
-  pub fn get_detected_operator(&'a self,
+  pub fn get_detection_operator(&'a self,
       spin_multiplicity: usize, cluster_size: usize)
     -> Result<&'a CxMat,CluEError> 
   {
@@ -171,14 +171,14 @@ impl<'a> ClusterSpinOperators {
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
 //------------------------------------------------------------------------------
-// This function builds, for each bath multiplicity, the detected-spin
+// This function builds, for each bath multiplicity, the central-spin
 // density matrix, detection operator, and pulses, in the Zeeman basis, from
 // `det_hamiltonian`, the eigenvalues (ascending) and eigenvectors V of the 
-// detected-spin Hamiltonian at the current orientation.
+// central-spin Hamiltonian at the current orientation.
 // Level l (0 = ground state) is |v_l⟩ in both frames; `transition` and
 // `detection_operator = [i, j]` name levels. Matrices and operator names
-// are read in `detected_spin.frame` (see `DetFrame`). The thermal density
-// matrix does not depend on the frame.
+// are read in `central_spin.frame` (see `CentralSpinFrame`). The thermal
+// density matrix does not depend on the frame.
 fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
     bath_multiplicities: &[usize],
     max_size: usize,
@@ -218,33 +218,33 @@ fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
     eig_frame.dot( &mat.dot( &eig_frame_dag) )
   };
 
-  let Some(frame) = &config.detected_spin_frame else{
+  let Some(frame) = &config.central_spin_frame else{
     return Err(CluEError::NoDetectionFrame);  
   }; 
 
-  // Without detected_spin.density_matrix (allowed for ensemble gCCE, which
-  // then uses the thermal state of the detected spin and cluster), no 
-  // detected-spin density matrix is built.
-  let density_matrix_opt = match &config.detected_population{
+  // Without central_spin.density_matrix (allowed for ensemble gCCE, which
+  // then uses the thermal state of the central spin and cluster), no 
+  // central-spin density matrix is built.
+  let density_matrix_opt = match &config.central_spin_population{
     None => None,
-    Some(DetectedPopulation::Matrix(mat)) => {
+    Some(CentralSpinPopulation::Matrix(mat)) => {
       let rho = match frame{
-        DetFrame::Eigen => to_zeeman_basis(mat),
-        DetFrame::Zeeman => mat.clone(),  
+        CentralSpinFrame::Eigen => to_zeeman_basis(mat),
+        CentralSpinFrame::Zeeman => mat.clone(),  
       };
       Some(rho)
     },
-    Some(DetectedPopulation::S(sop)) => {
+    Some(CentralSpinPopulation::S(sop)) => {
       let mut rho = get_spin_operator(det_multiplicity,sop);
       match frame{
-        DetFrame::Eigen => rho = to_zeeman_basis(&rho),
-        DetFrame::Zeeman => (),  
+        CentralSpinFrame::Eigen => rho = to_zeeman_basis(&rho),
+        CentralSpinFrame::Zeeman => (),  
       }
       Some(rho)
     },
     // exp(-βH_S)/Z is returned in the Zeeman basis and does not depend on
     // the basis or on the eigenvector phases, so `frame` does not apply.
-    Some(DetectedPopulation::Thermal) => {
+    Some(CentralSpinPopulation::Thermal) => {
       Some(get_electron_cluster_thermal_density_matrix(
           &det_hamiltonian.0, &det_hamiltonian.1, config,
         )?)
@@ -252,22 +252,22 @@ fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
   };
 
   let Some(det_op) =&config.detection_operator else {
-    return Err(CluEError::NoDetectedSpinDetectionOperator);
+    return Err(CluEError::NoCentralSpinDetectionOperator);
   }; 
 
   let detection_operator = match det_op{
     DetectionOp::Matrix(mat) => { 
       
       match frame{
-        DetFrame::Eigen => to_zeeman_basis(mat),
-        DetFrame::Zeeman => mat.clone(),  
+        CentralSpinFrame::Eigen => to_zeeman_basis(mat),
+        CentralSpinFrame::Zeeman => mat.clone(),  
       }
     },
     DetectionOp::S(sop) => {
       let mut det_op = get_spin_operator(det_multiplicity,sop);
       match frame{
-        DetFrame::Eigen => det_op = to_zeeman_basis(&det_op),
-        DetFrame::Zeeman => (),  
+        CentralSpinFrame::Eigen => det_op = to_zeeman_basis(&det_op),
+        CentralSpinFrame::Zeeman => (),  
       }
       det_op
     },
@@ -286,7 +286,7 @@ fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
   };
 
   let pulses = if config.pulses.is_empty(){
-    match &config.detected_spin_transition{
+    match &config.central_spin_transition{
       Some(transition) => {
 
         // Levels name energy levels in both frames. ideal_pulse() places
@@ -300,17 +300,17 @@ fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
           (PI_OVER_2_PULSE_NAME.to_string(), u_half_pi),
           (PI_PULSE_NAME.to_string(), u_pi),
         ])},
-      None => return Err(CluEError::NoDetectedSpinTransition),
+      None => return Err(CluEError::NoCentralSpinTransition),
     }  
   }else{
     let mut pulse_list = config.pulses.clone();
     match frame{
-      DetFrame::Eigen => {
+      CentralSpinFrame::Eigen => {
         for p in pulse_list.values_mut(){
           *p = to_zeeman_basis(p);
         }
       },
-      DetFrame::Zeeman => (),  
+      CentralSpinFrame::Zeeman => (),  
     }
     pulse_list
   };
@@ -1727,7 +1727,7 @@ mod tests {
   //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
   //----------------------------------------------------------------------------
-  // Stage 2 of plan_populations.md: detected-spin operators per orientation,
+  // Stage 2 of plan_populations.md: central-spin operators per orientation,
   // the thermal state, the eigenvector phases, and the eigen-frame level
   // convention (S2-E (d)).
   //----------------------------------------------------------------------------
@@ -1736,21 +1736,21 @@ mod tests {
   };
   use crate::quantum::general_spin_hamiltonian::{
     build_bath_spin_hamiltonian,
-    build_detected_spin_hamiltonian,
+    build_central_spin_hamiltonian,
     get_gcce_product_density_matrix,
   };
   use crate::math::fix_eigenvector_phases;
   use crate::space_3d::SymmetricTensor3D;
 
-  // Detected-spin gyromagnetic ratio of a free electron (rad/s/T).
+  // Central-spin gyromagnetic ratio of a free electron (rad/s/T).
   const GAMMA_E: f64 = -1.7609e11;
   //----------------------------------------------------------------------------
-  // Tensors for a detected spin of multiplicity `m` (index 0) and one 
+  // Tensors for a central spin of multiplicity `m` (index 0) and one 
   // spin-1/2 bath nucleus (index 1) with hyperfine coupling `a_hf` (Hz, 
-  // isotropic) to it. The detected spin has the Zeeman vector `nu` (Hz),
+  // isotropic) to it. The central spin has the Zeeman vector `nu` (Hz),
   // the Cartesian ZFS `zfs`, and the gamma matrix `gamma` (used by 
   // rotate_pasive).
-  fn detected_spin_tensors(m: usize, nu: Vector3D, 
+  fn central_spin_tensors(m: usize, nu: Vector3D, 
       zfs: Option<SymmetricTensor3D>, gamma: SymmetricTensor3D, a_hf: f64)
     -> HamiltonianTensors
   {
@@ -1772,7 +1772,7 @@ mod tests {
       spin2_tensors,
       spin_spherical_tensors: SpinSphericalTensors::new(),
       max_spherical_tensor_rank: 0,
-      detected_gamma_matrix: gamma,
+      central_spin_gamma_matrix: gamma,
       magnetic_field: Vector3D::from([0.0, 0.0, 1.2]),
       mean_field_couplings: None,
     }
@@ -1785,48 +1785,48 @@ mod tests {
                                           gamma])
   }
   //----------------------------------------------------------------------------
-  // A gCCE config with the given detected-spin settings.
-  fn detected_spin_config(frame: DetFrame, 
-      population: Option<DetectedPopulation>, det_op: DetectionOp,
+  // A gCCE config with the given central-spin settings.
+  fn central_spin_config(frame: CentralSpinFrame, 
+      population: Option<CentralSpinPopulation>, det_op: DetectionOp,
       transition: Option<[usize;2]>, temperature: Option<f64>) -> Config
   {
     let mut config = Config::new();
     config.set_defaults().unwrap();
-    config.detected_spin_frame = Some(frame);
-    config.detected_population = population;
+    config.central_spin_frame = Some(frame);
+    config.central_spin_population = population;
     config.detection_operator = Some(det_op);
-    config.detected_spin_transition = transition;
+    config.central_spin_transition = transition;
     config.temperature = temperature;
     config
   }
   //----------------------------------------------------------------------------
-  // The detected-spin objects in a one-spin cluster: (ρ_S, detection 
+  // The central-spin objects in a one-spin cluster: (ρ_S, detection 
   // operator, π/2 pulse, π pulse). ρ_S is `None` without a density matrix.
-  struct DetectedObjects{
+  struct CentralSpinObjects{
     rho: Option<CxMat>,
     detection: CxMat,
     half_pi: CxMat,
     pi: CxMat,
   }
-  fn detected_objects(spin_ops: &ClusterSpinOperators, config: &Config)
-    -> DetectedObjects
+  fn central_spin_objects(spin_ops: &ClusterSpinOperators, config: &Config)
+    -> CentralSpinObjects
   {
-    let rho = config.detected_population.as_ref().map(|_| 
+    let rho = config.central_spin_population.as_ref().map(|_| 
         spin_ops.get_density_matrix(2,1).unwrap().clone());
-    DetectedObjects{
+    CentralSpinObjects{
       rho,
-      detection: spin_ops.get_detected_operator(2,1).unwrap().clone(),
+      detection: spin_ops.get_detection_operator(2,1).unwrap().clone(),
       half_pi: spin_ops.get_pulse_operator(PI_OVER_2_PULSE_NAME,2,1)
         .unwrap().clone(),
       pi: spin_ops.get_pulse_operator(PI_PULSE_NAME,2,1).unwrap().clone(),
     }
   }
   fn objects_from(det_h: (Array1::<f64>,CxMat), config: &Config) 
-    -> DetectedObjects
+    -> CentralSpinObjects
   {
     let spin_ops = ClusterSpinOperators::new(det_h, &[2], 1, config)
       .unwrap();
-    detected_objects(&spin_ops, config)
+    central_spin_objects(&spin_ops, config)
   }
   //----------------------------------------------------------------------------
   fn dagger(m: &CxMat) -> CxMat{
@@ -1876,12 +1876,12 @@ mod tests {
   // detection operator equal those of the code before Stage 2 
   // (eigen frame), given the same V.
   #[test]
-  fn test_detected_spin_frames_coincide(){
+  fn test_central_spin_frames_coincide(){
     for m in [2, 3]{
       let nu = Vector3D::from([0.0, 0.0, 3.363e10]);
-      let tensors = detected_spin_tensors(m, nu, None, isotropic_gamma(2.0023),
+      let tensors = central_spin_tensors(m, nu, None, isotropic_gamma(2.0023),
           0.0);
-      let det_h = build_detected_spin_hamiltonian(&tensors).unwrap();
+      let det_h = build_central_spin_hamiltonian(&tensors).unwrap();
 
       // V = J exactly, so W = V·J = 1.
       let v = &det_h.1;
@@ -1902,10 +1902,10 @@ mod tests {
       user_pulse[[0,0]] = I;
 
       let populations = [
-        DetectedPopulation::Matrix(ground.clone()),
-        DetectedPopulation::Matrix(off_diagonal.clone()),
-        DetectedPopulation::S(SpinOp::Sz),
-        DetectedPopulation::S(SpinOp::Sp),
+        CentralSpinPopulation::Matrix(ground.clone()),
+        CentralSpinPopulation::Matrix(off_diagonal.clone()),
+        CentralSpinPopulation::S(SpinOp::Sz),
+        CentralSpinPopulation::S(SpinOp::Sp),
       ];
       let detection_ops = [
         DetectionOp::Matrix(off_diagonal.clone()),
@@ -1915,8 +1915,8 @@ mod tests {
       ];
       for pop in populations.iter(){
         for det_op in detection_ops.iter(){
-          let objects = |frame: DetFrame, pulses: bool| {
-            let mut config = detected_spin_config(frame, Some(pop.clone()),
+          let objects = |frame: CentralSpinFrame, pulses: bool| {
+            let mut config = central_spin_config(frame, Some(pop.clone()),
                 det_op.clone(), Some([0, 1]), None);
             if pulses{
               config.pulses = HashMap::from([
@@ -1927,7 +1927,7 @@ mod tests {
             let spin_ops = ClusterSpinOperators::new(det_h.clone(),
                 &[2], 1, &config).unwrap();
             let rho = spin_ops.get_density_matrix(2,1).unwrap().clone();
-            let det = spin_ops.get_detected_operator(2,1).unwrap().clone();
+            let det = spin_ops.get_detection_operator(2,1).unwrap().clone();
             let p1 = spin_ops.get_pulse_operator(PI_OVER_2_PULSE_NAME,2,1)
               .unwrap().clone();
             let p2 = spin_ops.get_pulse_operator(PI_PULSE_NAME,2,1)
@@ -1935,8 +1935,8 @@ mod tests {
             (rho, det, p1, p2)
           };
           for pulses in [false, true]{
-            let e = objects(DetFrame::Eigen, pulses);
-            let z = objects(DetFrame::Zeeman, pulses);
+            let e = objects(CentralSpinFrame::Eigen, pulses);
+            let z = objects(CentralSpinFrame::Zeeman, pulses);
             assert_close(&e.0, &z.0, 1e-12, "density matrix");
             assert_close(&e.1, &z.1, 1e-12, "detection operator");
             assert_close(&e.2, &z.2, 1e-12, "pi/2 pulse");
@@ -1947,20 +1947,21 @@ mod tests {
 
       // In both frames, "Sz" is +S_z and the bottom-right matrix element is
       // the ground state m_S = -S.
-      let config = detected_spin_config(DetFrame::Eigen, 
-          Some(DetectedPopulation::S(SpinOp::Sz)), DetectionOp::S(SpinOp::Sp),
+      let config = central_spin_config(CentralSpinFrame::Eigen, 
+          Some(CentralSpinPopulation::S(SpinOp::Sz)),
+          DetectionOp::S(SpinOp::Sp),
           Some([0, 1]), None);
       let spin_ops = ClusterSpinOperators::new(det_h.clone(), &[2], 1, 
           &config).unwrap();
       assert_close(spin_ops.get_density_matrix(2,1).unwrap(), &spin_z(m), 
           1e-15, "Sz");
-      assert_close(spin_ops.get_detected_operator(2,1).unwrap(), 
+      assert_close(spin_ops.get_detection_operator(2,1).unwrap(), 
           &spin_plus(m), 1e-15, "Sp");
 
       // (iv) The pulses and [i, j] of the code before Stage 2 
       // (eigen frame, same V).
-      let config = detected_spin_config(DetFrame::Eigen, 
-          Some(DetectedPopulation::Matrix(ground.clone())),
+      let config = central_spin_config(CentralSpinFrame::Eigen, 
+          Some(CentralSpinPopulation::Matrix(ground.clone())),
           DetectionOp::Transition(0, 1), Some([0, 1]), None);
       let new = objects_from(det_h.clone(), &config);
       let (row, col) = (m - 1, m - 2);
@@ -1982,20 +1983,20 @@ mod tests {
   // an isotropic spin-1/2 in both frames, and for a spin-1 with a tilted
   // ZFS it equals exp(-βH)/Z (Taylor series, no eigh) in both frames.
   #[test]
-  fn test_detected_spin_thermal_state(){
+  fn test_central_spin_thermal_state(){
     let temperature = 1.0;
     let beta = 1.0/(JOULES_TO_HERTZ*BOLTZMANN*temperature);
 
     // Spin-1/2.
     let nu_z = 3.363e10;
-    let tensors = detected_spin_tensors(2, Vector3D::from([0.0, 0.0, nu_z]),
+    let tensors = central_spin_tensors(2, Vector3D::from([0.0, 0.0, nu_z]),
         None, isotropic_gamma(2.0023), 0.0);
-    let det_h = build_detected_spin_hamiltonian(&tensors).unwrap();
+    let det_h = build_central_spin_hamiltonian(&tensors).unwrap();
     let sz_ref = -0.5*(0.5*beta*nu_z).tanh();
     assert!(sz_ref < -0.3);
-    for frame in [DetFrame::Eigen, DetFrame::Zeeman]{
-      let config = detected_spin_config(frame, 
-          Some(DetectedPopulation::Thermal), DetectionOp::Transition(0,1),
+    for frame in [CentralSpinFrame::Eigen, CentralSpinFrame::Zeeman]{
+      let config = central_spin_config(frame, 
+          Some(CentralSpinPopulation::Thermal), DetectionOp::Transition(0,1),
           Some([0,1]), Some(temperature));
       let rho = objects_from(det_h.clone(), &config).rho.unwrap();
       let sz = rho.dot(&spin_z(2)).diag().sum();
@@ -2012,15 +2013,15 @@ mod tests {
                         -d/3.0, 0.0,
                                 d*(ct*ct - 1.0/3.0)]));
     let h = single_spin_matrix(3, &nu, &zfs);
-    let tensors = detected_spin_tensors(3, nu, zfs, isotropic_gamma(2.0023),
+    let tensors = central_spin_tensors(3, nu, zfs, isotropic_gamma(2.0023),
         0.0);
-    let det_h = build_detected_spin_hamiltonian(&tensors).unwrap();
+    let det_h = build_central_spin_hamiltonian(&tensors).unwrap();
     let g = expm_taylor(&(&h*Complex64::new(-beta, 0.0)));
     let rho_ref = &g/g.diag().sum();
     let mut rhos = Vec::<CxMat>::new();
-    for frame in [DetFrame::Eigen, DetFrame::Zeeman]{
-      let config = detected_spin_config(frame, 
-          Some(DetectedPopulation::Thermal), DetectionOp::Transition(0,1),
+    for frame in [CentralSpinFrame::Eigen, CentralSpinFrame::Zeeman]{
+      let config = central_spin_config(frame, 
+          Some(CentralSpinPopulation::Thermal), DetectionOp::Transition(0,1),
           Some([0,1]), Some(temperature));
       let spin_ops = ClusterSpinOperators::new(det_h.clone(), &[2], 1, 
           &config).unwrap();
@@ -2037,7 +2038,7 @@ mod tests {
   // fix_eigenvector_phases, give the same ρ_S, detection operator and 
   // pulses. The thermal ρ_S does not depend on the phases at all.
   #[test]
-  fn test_detected_spin_gauge(){
+  fn test_central_spin_gauge(){
     let nu = Vector3D::from([2.0e9, 1.5e9, 9.0e9]);
     let (d, theta): (f64, f64) = (4.0e9, 0.9);
     let (st, ct) = (theta.sin(), theta.cos());
@@ -2045,9 +2046,9 @@ mod tests {
         d*(st*st - 1.0/3.0), 0.0, d*st*ct,
                         -d/3.0, 0.0,
                                 d*(ct*ct - 1.0/3.0)]));
-    let tensors = detected_spin_tensors(3, nu, zfs, isotropic_gamma(2.0023),
+    let tensors = central_spin_tensors(3, nu, zfs, isotropic_gamma(2.0023),
         0.0);
-    let det_h = build_detected_spin_hamiltonian(&tensors).unwrap();
+    let det_h = build_central_spin_hamiltonian(&tensors).unwrap();
 
     let mut phased = det_h.1.clone();
     for (k, phi) in [0.4, -1.9, 2.7].iter().enumerate(){
@@ -2061,8 +2062,8 @@ mod tests {
     mat[[0,1]] = Complex64::new(0.2, 0.1);
     mat[[1,0]] = Complex64::new(0.2, -0.1);
     mat[[2,2]] = ONE;
-    let config = detected_spin_config(DetFrame::Eigen,
-        Some(DetectedPopulation::Matrix(mat.clone())), 
+    let config = central_spin_config(CentralSpinFrame::Eigen,
+        Some(CentralSpinPopulation::Matrix(mat.clone())), 
         DetectionOp::Transition(0, 2), Some([0, 1]), Some(1.0));
     let a = objects_from(det_h.clone(), &config);
     let b = objects_from((det_h.0.clone(), regauged), &config);
@@ -2078,8 +2079,8 @@ mod tests {
     assert!((a.rho.as_ref().unwrap() - c.rho.as_ref().unwrap()).norm() > 0.01);
 
     // The thermal state is the same for any phases.
-    let config = detected_spin_config(DetFrame::Eigen,
-        Some(DetectedPopulation::Thermal), DetectionOp::Transition(0, 2),
+    let config = central_spin_config(CentralSpinFrame::Eigen,
+        Some(CentralSpinPopulation::Thermal), DetectionOp::Transition(0, 2),
         Some([0, 1]), Some(1.0));
     let a = objects_from(det_h.clone(), &config);
     let c = objects_from((det_h.0.clone(), phased), &config);
@@ -2088,16 +2089,16 @@ mod tests {
   }
   //----------------------------------------------------------------------------
   // S2-5 (a) and S2-E test (ii), and S2-5 (f): with an anisotropic g, 
-  // after set_detected_spin at a tilted orientation, the eigen-frame 
+  // after set_central_spin at a tilted orientation, the eigen-frame 
   // `[[0,0],[0,1]]` is the ground state (1 - n·σ)/2 of the rotated
   // H_S = ν·S, n = ν/|ν|, and the ensemble-gCCE product state built from the
   // stored ρ_S has Tr_C ρ = ρ_S.
   #[test]
-  fn test_set_detected_spin_follows_orientation(){
+  fn test_set_central_spin_follows_orientation(){
     let gamma = SymmetricTensor3D::from([GAMMA_E*0.97, 0.01*GAMMA_E, 0.0,
                                                    GAMMA_E*1.0, 0.0,
                                                           GAMMA_E*1.06]);
-    let mut tensors = detected_spin_tensors(2, Vector3D::zeros(), None, 
+    let mut tensors = central_spin_tensors(2, Vector3D::zeros(), None, 
         gamma, 2.0e6);
     tensors.rotate_pasive(&UnitSpherePoint::from(
           Vector3D::from([0.0, 0.0, 1.0]))).unwrap();
@@ -2110,16 +2111,16 @@ mod tests {
     coherent[[0,1]] = Complex64::new(0.1, 0.2);
     coherent[[1,0]] = Complex64::new(0.1, -0.2);
 
-    let mut config_ground = detected_spin_config(DetFrame::Eigen,
-        Some(DetectedPopulation::Matrix(ground.clone())), 
+    let mut config_ground = central_spin_config(CentralSpinFrame::Eigen,
+        Some(CentralSpinPopulation::Matrix(ground.clone())), 
         DetectionOp::Transition(0, 1), Some([0, 1]), Some(10.0));
     config_ground.ensemble_cce = Some(true);
     let mut config_coherent = config_ground.clone();
-    config_coherent.detected_population 
-      = Some(DetectedPopulation::Matrix(coherent.clone()));
+    config_coherent.central_spin_population 
+      = Some(CentralSpinPopulation::Matrix(coherent.clone()));
 
     // Built once from the unrotated tensors, as before the orientation loop.
-    let det_h0 = build_detected_spin_hamiltonian(&tensors).unwrap();
+    let det_h0 = build_central_spin_hamiltonian(&tensors).unwrap();
     let mut spin_ops = ClusterSpinOperators::new(det_h0, &[2], 2, 
         &config_ground).unwrap();
     let rho_0 = spin_ops.get_density_matrix(2,1).unwrap().clone();
@@ -2137,8 +2138,8 @@ mod tests {
       let expected = (CxMat::eye(2) - &sigma[0]*n.x() - &sigma[1]*n.y() 
           - &sigma[2]*n.z())*Complex64::new(0.5, 0.0);
 
-      let det_h = build_detected_spin_hamiltonian(&rotated).unwrap();
-      spin_ops.set_detected_spin(det_h.clone(), &config_ground).unwrap();
+      let det_h = build_central_spin_hamiltonian(&rotated).unwrap();
+      spin_ops.set_central_spin(det_h.clone(), &config_ground).unwrap();
       let rho = spin_ops.get_density_matrix(2,1).unwrap().clone();
       assert_close(&rho, &expected, 1e-12, "ground state");
       // The tilt is O(Δg/g), and it is resolved.
@@ -2146,7 +2147,7 @@ mod tests {
 
       // (f) Ensemble gCCE with a density matrix: the empty cluster state 
       // is ρ_S, and a one-nucleus cluster state has Tr_C ρ = ρ_S.
-      spin_ops.set_detected_spin(det_h, &config_coherent).unwrap();
+      spin_ops.set_central_spin(det_h, &config_coherent).unwrap();
       let rho_s = spin_ops.get_density_matrix(2,1).unwrap().clone();
       if let Some(prev) = &previous{
         assert!((&rho_s - prev).norm() > 1e-3);
@@ -2176,21 +2177,21 @@ mod tests {
   // frames and at a tilted orientation, and `detection_operator = [0, 1]` 
   // is |v_0⟩⟨v_1| in the Zeeman frame too.
   #[test]
-  fn test_detected_spin_levels_with_zfs(){
+  fn test_central_spin_levels_with_zfs(){
     // D along z: E(m=0) = -2D/3 < E(m=-1) = D/3 - ν < E(m=+1) = D/3 + ν.
     let (nu_z, d) = (2.0e9, 5.0e9);
     let zfs_z = SymmetricTensor3D::from([-d/3.0, 0.0, 0.0,
                                                 -d/3.0, 0.0,
                                                    2.0*d/3.0]);
     let gamma = isotropic_gamma(2.0023);
-    let tensors = detected_spin_tensors(3, Vector3D::from([0.0, 0.0, nu_z]),
+    let tensors = central_spin_tensors(3, Vector3D::from([0.0, 0.0, nu_z]),
         Some(zfs_z.clone()), gamma.clone(), 0.0);
-    let det_h = build_detected_spin_hamiltonian(&tensors).unwrap();
+    let det_h = build_central_spin_hamiltonian(&tensors).unwrap();
     // Zeeman indices: m = +1 → 0, m = 0 → 1, m = -1 → 2.
     let mut expected_det = CxMat::zeros((3,3));
     expected_det[[1,2]] = ONE;
-    for frame in [DetFrame::Eigen, DetFrame::Zeeman]{
-      let config = detected_spin_config(frame.clone(), None, 
+    for frame in [CentralSpinFrame::Eigen, CentralSpinFrame::Zeeman]{
+      let config = central_spin_config(frame.clone(), None, 
           DetectionOp::Transition(0, 1), Some([0, 1]), None);
       let o = objects_from(det_h.clone(), &config);
       assert_close(&o.detection, &expected_det, 1e-15, "[0, 1]");
@@ -2210,21 +2211,21 @@ mod tests {
         .unwrap();
       let h = single_spin_matrix(3, rotated.spin1_tensors.get(0).unwrap(),
           &rotated.spin2_tensors.get(0,0).cloned());
-      let (e, v) = build_detected_spin_hamiltonian(&rotated).unwrap();
+      let (e, v) = build_central_spin_hamiltonian(&rotated).unwrap();
       for k in 0..3{
         let vk = v.column(k).to_owned();
         let hv = h.dot(&vk);
         assert!((&hv - &vk*Complex64::new(e[k], 0.0)).norm() 
             <= 1e-12*h.norm());
       }
-      for frame in [DetFrame::Eigen, DetFrame::Zeeman]{
-        let config = detected_spin_config(frame, None, 
+      for frame in [CentralSpinFrame::Eigen, CentralSpinFrame::Zeeman]{
+        let config = central_spin_config(frame, None, 
             DetectionOp::Transition(0, 1), Some([0, 1]), None);
         let mut spin_ops = ClusterSpinOperators::new(det_h.clone(), &[2], 1,
             &config).unwrap();
-        spin_ops.set_detected_spin((e.clone(), v.clone()), &config)
+        spin_ops.set_central_spin((e.clone(), v.clone()), &config)
           .unwrap();
-        let o = detected_objects(&spin_ops, &config);
+        let o = central_spin_objects(&spin_ops, &config);
         let in_level_basis = |u: &CxMat| dagger(&v).dot(u).dot(&v);
         for u in [&o.half_pi, &o.pi]{
           let u_l = in_level_basis(u);
@@ -2248,46 +2249,46 @@ mod tests {
     }
   }
   //----------------------------------------------------------------------------
-  // S2-5 (g): set_detected_spin rejects a Hamiltonian of another size.
+  // S2-5 (g): set_central_spin rejects a Hamiltonian of another size.
   #[test]
-  fn test_set_detected_spin_wrong_multiplicity(){
-    let config = detected_spin_config(DetFrame::Eigen, None,
+  fn test_set_central_spin_wrong_multiplicity(){
+    let config = central_spin_config(CentralSpinFrame::Eigen, None,
         DetectionOp::Transition(0, 1), Some([0, 1]), None);
-    let t2 = detected_spin_tensors(2, Vector3D::from([0.0, 0.0, 3.0e10]), 
+    let t2 = central_spin_tensors(2, Vector3D::from([0.0, 0.0, 3.0e10]), 
         None, isotropic_gamma(2.0023), 0.0);
-    let t3 = detected_spin_tensors(3, Vector3D::from([0.0, 0.0, 3.0e10]), 
+    let t3 = central_spin_tensors(3, Vector3D::from([0.0, 0.0, 3.0e10]), 
         None, isotropic_gamma(2.0023), 0.0);
     let mut spin_ops = ClusterSpinOperators::new(
-        build_detected_spin_hamiltonian(&t2).unwrap(), &[2], 1, &config)
+        build_central_spin_hamiltonian(&t2).unwrap(), &[2], 1, &config)
       .unwrap();
-    let err = spin_ops.set_detected_spin(
-        build_detected_spin_hamiltonian(&t3).unwrap(), &config).unwrap_err();
-    assert_eq!(err, CluEError::DetectedSpinMultiplicityChanged(2, 3));
-    assert!(spin_ops.set_detected_spin(
-        build_detected_spin_hamiltonian(&t2).unwrap(), &config).is_ok());
+    let err = spin_ops.set_central_spin(
+        build_central_spin_hamiltonian(&t3).unwrap(), &config).unwrap_err();
+    assert_eq!(err, CluEError::CentralSpinMultiplicityChanged(2, 3));
+    assert!(spin_ops.set_central_spin(
+        build_central_spin_hamiltonian(&t2).unwrap(), &config).is_ok());
   }
   //----------------------------------------------------------------------------
-  // S2-5 (h) and S2-D: mean fields do not enter the detected-spin 
+  // S2-5 (h) and S2-D: mean fields do not enter the central-spin 
   // Hamiltonian, so ρ_S, the detection operator and the pulses are the 
   // same with and without them.
   #[test]
-  fn test_detected_spin_ignores_mean_fields(){
+  fn test_central_spin_ignores_mean_fields(){
     let gamma = SymmetricTensor3D::from([GAMMA_E*0.97, 0.0, 0.0,
                                                    GAMMA_E*1.0, 0.0,
                                                           GAMMA_E*1.06]);
-    let mut tensors = detected_spin_tensors(2, Vector3D::zeros(), None, 
+    let mut tensors = central_spin_tensors(2, Vector3D::zeros(), None, 
         gamma, 5.0e7);
     tensors.rotate_pasive(&UnitSpherePoint::from(
           Vector3D::from([0.3, 0.4, 0.8]).normalize())).unwrap();
-    let det_h = build_detected_spin_hamiltonian(&tensors).unwrap();
+    let det_h = build_central_spin_hamiltonian(&tensors).unwrap();
 
     let mut with_mf = tensors.clone();
     let up = ndarray::array![[ONE],[ZERO]];
     with_mf.set_mean_field_couplings(&[up.clone(), up]).unwrap();
-    // The Overhauser field on the detected spin is not zero.
+    // The Overhauser field on the central spin is not zero.
     let overhauser = with_mf.get_mean_field_couplings(0, &[0]).unwrap();
     assert!(overhauser.norm() > 1e7);
-    let det_h_mf = build_detected_spin_hamiltonian(&with_mf).unwrap();
+    let det_h_mf = build_central_spin_hamiltonian(&with_mf).unwrap();
     assert_eq!(det_h.0, det_h_mf.0);
     assert_eq!(det_h.1, det_h_mf.1);
 
@@ -2295,8 +2296,8 @@ mod tests {
     mat[[0,1]] = Complex64::new(0.2, 0.1);
     mat[[1,0]] = Complex64::new(0.2, -0.1);
     mat[[1,1]] = ONE;
-    let config = detected_spin_config(DetFrame::Eigen,
-        Some(DetectedPopulation::Matrix(mat)), 
+    let config = central_spin_config(CentralSpinFrame::Eigen,
+        Some(CentralSpinPopulation::Matrix(mat)), 
         DetectionOp::S(SpinOp::Sp), Some([0, 1]), None);
     let a = objects_from(det_h, &config);
     let b = objects_from(det_h_mf, &config);

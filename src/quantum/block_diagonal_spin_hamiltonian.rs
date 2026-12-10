@@ -21,7 +21,7 @@ type CxMat = Array2::<Complex<f64>>;
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This function evolves the quantum system according to the specified
 /// pulse sequence and returns the time dependent expectation value of the
-/// measurement: ⟨S+⟩ = Tr[ρ(t) |α⟩⟨β|] of the detected-spin transition
+/// measurement: ⟨S+⟩ = Tr[ρ(t) |α⟩⟨β|] of the central-spin transition
 /// (β = m_S of `transition[0]`, α = m_S of `transition[1]`, see
 /// `build_block_diag_hamiltonian`), for every pulse sequence.
 /// S+ = |α⟩⟨β| detects the coherence |β⟩⟨α| ⊗ ρ_bath(t) of the density
@@ -188,7 +188,7 @@ pub fn propagate_pulse_sequence_block_diag(
 /// H_C⁰ is the bath-only cluster Hamiltonian (`build_bath_cluster_hamiltonian`
 /// without mean fields): Zeeman, quadrupole and zero-field terms of each
 /// bath spin, and the couplings within the cluster. The coupling to the
-/// detected spin and its polarization are not included.
+/// central spin and its polarization are not included.
 /// The energies are shifted by their minimum before exponentiating, which
 /// avoids overflow and does not change the result.
 pub fn get_bath_thermal_density_matrix(spin_indices: &[usize],
@@ -380,7 +380,7 @@ pub fn get_propagators_complex_time_from_eig(
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// `BlockDiagSpinHamiltonian` defines a block diagonal spin Hamiltonian, where
-/// the detected spin's eigenstates are beta and alpha.
+/// the central spin's eigenstates are beta and alpha.
 pub struct BlockDiagSpinHamiltonian{
   pub beta_eigvals: Array1::<f64>,
   pub beta_eigvecs: CxMat,
@@ -433,16 +433,16 @@ pub fn build_block_diag_hamiltonian(spin_indices: &[usize],
   -> Result<BlockDiagSpinHamiltonian,CluEError>
 {
 
-  let Some(central_spin_mult) = config.detected_spin_multiplicity else{
-    return Err(CluEError::NoDetectedSpinMultiplicity);
+  let Some(central_spin_mult) = config.central_spin_multiplicity else{
+    return Err(CluEError::NoCentralSpinMultiplicity);
   };
 
   let s = (central_spin_mult as f64 - 1.0)/2.0;
   let spin_ms: Vec::<f64> = (0..central_spin_mult).map(|n| n as f64 - s)
     .collect();
 
-  let Some(transition) = config.detected_spin_transition else {
-    return Err(CluEError::NoDetectedSpinTransition);
+  let Some(transition) = config.central_spin_transition else {
+    return Err(CluEError::NoCentralSpinTransition);
   };
 
   let ms_beta = spin_ms[transition[0]];
@@ -747,7 +747,7 @@ mod tests {
       bath_gamma_matrices: vec![None; spin1_tensors.len()],
       spin1_tensors,
       spin2_tensors,
-      detected_gamma_matrix: SymmetricTensor3D::from([ge, 0.0, 0.0,
+      central_spin_gamma_matrix: SymmetricTensor3D::from([ge, 0.0, 0.0,
                                                            ge, 0.0,
                                                                ge]),
       magnetic_field: Vector3D::from([0.0,0.0,1.2]),

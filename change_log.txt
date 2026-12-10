@@ -12,6 +12,11 @@ NOTE:
   The group tables include and exclude were later renamed to require and
   forbid (see the CHANGED entry "The group tables include and exclude are
   renamed"); entries written before that name them include and exclude.
+  Later, detected_spin was renamed central_spin, the user-facing names 
+  exchange_groups were renamed rotors, and the isotope key abundance was
+  replaced by the group key isotopes (see the CHANGED entry 
+  "detected_spin is renamed central_spin"); older entries use the old
+  names.
 
 ADDED:
   Expansion to space group P 1 from a space group symbol 
@@ -354,6 +359,33 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  detected_spin is renamed central_spin (plan_toml.md): the table 
+  [central_spin], the output switch output.central_spin, its file 
+  central_spin.xyzw (was detected_spin.xyzw), and the manifest key 
+  info.central_spin. The residue name of the central spin in
+  primary_cell.pdb and bath_spins.pdb is CEN (was DET). The pyclue method 
+  get_average_detected_spin_position is renamed 
+  get_average_central_spin_position.
+  The user-facing names exchange_groups are renamed rotors: 
+  cluster_expansion.clustering.partitioning = "rotors" (was 
+  "exchange_groups"), cluster_expansion.clustering.connect_rotors (was
+  connect_exchange_groups), the output switch output.rotors (was 
+  output.exchange_groups), its file rotors.csv (was exchange_groups.csv) 
+  with the first column rotor (was exchange_group), and the manifest key 
+  info.rotors.
+  The isotope abundances of a group are given by the group key isotopes, 
+  for example isotopes = {1H = 0.9, 2H = 0.1}, instead of one key 
+  abundance per isotope table (1H.abundance = 0.9, 2H.abundance = 0.1).
+  The abundances may be integers, as in isotopes = {13C = 1}.
+  The old keys and the old partitioning value are errors that name the
+  new ones.
+  The Config fields detected_spin_* and detected_population are renamed 
+  central_spin_* and central_spin_population, so the default output 
+  directory CluE-<hash> of an input changes, and an output directory 
+  written before this change cannot be resumed (the settings differ).
+  A group name given in more than one [[groups]] entry is an error; 
+  entries with the same name are no longer merged. Put all keys of a group
+  in one entry.
   CCE (cluster_expansion.method = "cce") returns <S+> of the detected-spin
   transition for every pulse sequence (report_issues.md AP2). The Hahn
   echo and CP-n with an odd number of pi pulses returned <S->, while the

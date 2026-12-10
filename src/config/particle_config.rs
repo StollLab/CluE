@@ -40,6 +40,9 @@ pub struct ParticleConfig{
 
 
 
+/// This function reads one `[[groups]]` entry and appends its
+/// `ParticleConfig` to `particle_configs`; a name that is already used is an
+/// error.
 pub fn set_particle_configs_from_toml_table(
     particle_configs: &mut Vec::<ParticleConfig>, 
     table: toml::Table,
@@ -59,22 +62,14 @@ pub fn set_particle_configs_from_toml_table(
   };
  
 
-  let mut found_particle_config: Option<usize> = None;
-  for (idx, p_cfg) in particle_configs.iter().enumerate(){
-    if *label == p_cfg.label{
-      found_particle_config = Some(idx);
-      break;
-    }
+  // Each [[groups]] entry must have its own name.
+  if particle_configs.iter().any(|p_cfg| p_cfg.label == label){
+    return Err(CluEError::DuplicateGroupName(label.to_string()));
   }
 
-  if let Some(idx) = found_particle_config{
-    particle_configs[idx].set_from_toml_table(table,
-        unit_of_distance, unit_of_energy)?;
-  }else{
-    particle_configs.push(
-        ParticleConfig::from_toml_table(table,
-          unit_of_distance, unit_of_energy)?);
-  }
+  particle_configs.push(
+      ParticleConfig::from_toml_table(table,
+        unit_of_distance, unit_of_energy)?);
 
 
   Ok(())
@@ -162,9 +157,8 @@ hydrogen, so it applies to all hydrogens.", self.label, symbol, key);
               include, exclude, unit_of_distance)?);
       }
     }
-    // The cells key may come before or after require and forbid, also in 
-    // another entry with the same name, so the restriction is set from the
-    // cell type of the group as read so far.
+    // The cells key may come before or after require and forbid, so the
+    // restriction is set from the cell type of the group after both are read.
     if let Some(filter) = &mut self.filter{
       filter.asymmetric_unit = self.cell_type == CellType::Asymmetric;
     }
@@ -378,6 +372,34 @@ impl ParticleProperties{
       self.isotopic_distribution.abundance_tolerance = Some(tolerance);
     }
 
+    // The abundances are read in Isotope::iter() order, not in the order of
+    // the isotopes table, because the isotopes are sampled from the
+    // cumulative distribution in the order of isotope_abundances.
+    if let Some(value) = table.get(KEY_ISOTOPES){
+      let Some(isotopes) = value.as_table() else{
+        return Err(CluEError::InvalidTOMLValue(
+              format!("group \"{}\": {}", group, KEY_ISOTOPES),
+              "a table of isotope abundances".to_string(),
+              value.type_str().to_string()));
+      };
+      for isotope in Isotope::iter(){
+        let iso_str = isotope.to_string();
+        let Some(value) = isotopes.get(&iso_str) else{
+          continue;
+        };
+        // Integers are accepted, as in isotopes = {13C = 1}.
+        let abundance = match (value.as_float(), value.as_integer()){
+          (Some(abundance), _) => abundance,
+          (None, Some(abundance)) => abundance as f64,
+          (None, None) => return Err(CluEError::InvalidTOMLValue(
+                format!("group \"{}\": {}.{}", group, KEY_ISOTOPES, iso_str),
+                "a number".to_string(), value.type_str().to_string())),
+        };
+        self.isotopic_distribution.isotope_abundances.push(
+            IsotopeAbundance{isotope,abundance} );
+      }
+    }
+
     for isotope in Isotope::iter(){
       let iso_str = isotope.to_string();
       let Some(iso_value) = table.get(&iso_str) else {
@@ -388,17 +410,6 @@ impl ParticleProperties{
               format!("group \"{}\": {}", group, iso_str),
               "a table".to_string(), iso_value.type_str().to_string()));
       };
-
-      if let Some(value) = iso_table.get(KEY_ISO_ABUNDACE){
-        let Some(abundance) = value.as_float() else{
-          return Err(CluEError::InvalidTOMLValue(
-                format!("group \"{}\": {}.{}", group, iso_str, 
-                  KEY_ISO_ABUNDACE),
-                "a float".to_string(), value.type_str().to_string()));
-        };
-        self.isotopic_distribution.isotope_abundances.push(
-            IsotopeAbundance{isotope,abundance} );
-      }
 
       let context = format!("group \"{}\": {}", group, iso_str);
       if let Some(iso_prop) = self.isotope_properties.get_mut(&iso_str){
@@ -428,7 +439,7 @@ impl ParticleProperties{
 /// identical particles.
 /// `g_matrix` specifies the effective coupling between the spin and the applied
 /// magnetic field.
-/// `hyperfine_coupling` specifices the coupling to the detected electron.
+/// `hyperfine_coupling` specifices the coupling to the central electron.
 #[derive(Debug,Clone,PartialEq,Default)]
 pub struct IsotopeProperties{
   pub active: Option<bool>,

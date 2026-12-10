@@ -61,7 +61,7 @@ impl ExchangeGroupManager{
 
     let mut stream = BufWriter::with_capacity(n_bytes,file);
 
-    let line = "exchange_group,\
+    let line = "rotor,\
 center_x,center_y,center_z,\
 normal_x,normal_y,normal_z,\
 exchange_coupling,res_seq_id,res\n".to_string();

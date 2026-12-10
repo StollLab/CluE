@@ -190,7 +190,7 @@ fn calculate_auxiliary_signals(
       // Loop over cluster in this batch and calculate the auxiliary signals
       // from the cluster signals.
       // The empty cluster has no subclusters: its auxiliary signal is its
-      // cluster signal (all ones for CCE, the bare detected-spin signal
+      // cluster signal (all ones for CCE, the bare central-spin signal
       // for gCCE), so it is skipped here but still saved below.
       let cluster_range = if cluster_size == 0 { 0..0 } else { 0..n_clusters };
       for iclu in cluster_range.skip(idx).take(batch_size){
@@ -627,7 +627,7 @@ mod tests{
       bath_gamma_matrices: vec![None; spin1_tensors.len()],
       spin1_tensors,
       spin2_tensors,
-      detected_gamma_matrix: SymmetricTensor3D::from([ge, 0.0, 0.0,
+      central_spin_gamma_matrix: SymmetricTensor3D::from([ge, 0.0, 0.0,
                                                            ge, 0.0,
                                                                 ge]),
       magnetic_field: Vector3D::from([0.0,0.0,1.2]),

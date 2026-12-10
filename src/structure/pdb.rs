@@ -578,7 +578,8 @@ pub(crate) fn report_hydrogen_symbols(hydrogen_symbol_counts: [usize;2]){
    {
      if n > 0{
        clue_println!("{} atoms with element symbol \"{}\" were read as hydrogen, \
-starting as 1H; to make them {}, put them in a group with {}.abundance = 1.0.",
+starting as 1H; to make them {}, put them in a group with \
+isotopes = {{{} = 1.0}}.",
            n, symbol, name, isotope);
      }
    }
@@ -1375,9 +1376,9 @@ impl Structure{
     };
     let mut stream = BufWriter::with_capacity(n_bytes,file);
 
-    let pdb_det_str = self.get_detected_particle_pdb_string()?;
+    let pdb_central_str = self.get_central_particle_pdb_string()?;
 
-    if let Err(err) = stream.write_all(pdb_det_str.as_bytes()){
+    if let Err(err) = stream.write_all(pdb_central_str.as_bytes()){
       return Err(CluEError::CannotWriteFile(filename.to_string(),
             err.to_string()));
     }
@@ -1409,10 +1410,10 @@ impl Structure{
   //----------------------------------------------------------------------------
   /// This function writes the primary cell of a `Structure` in PDB format:
   /// a `CRYST1` record of the unit cell (`cryst1_record()`), if the 
-  /// structure has one, the detected spin (serial 0), every particle of the
+  /// structure has one, the central spin (serial 0), every particle of the
   /// primary cell, active or not (serials 1, 2, ...), and `CONECT` records
   /// for the bonds of `Structure::connections` between the written 
-  /// particles; each bond is listed from both of its atoms. The detected
+  /// particles; each bond is listed from both of its atoms. The central
   /// spin has no `CONECT` record.
   /// The `CRYST1` record always names the space group P 1, and the file has
   /// no `REMARK 290 SMTRY` records, so that reading it again gives the 
@@ -1451,7 +1452,7 @@ impl Structure{
           reason),
     }
 
-    pdb.push_str(&self.get_detected_particle_pdb_string()?);
+    pdb.push_str(&self.get_central_particle_pdb_string()?);
 
     // The serial of each written particle, by bath index.
     let mut serials = vec![None; self.number()];
@@ -1552,26 +1553,26 @@ PDB format; no CONECT records were written.", filename,
   }
 //------------------------------------------------------------------------------
 //------------------------------------------------------------------------------
-// This function write the detected particle in PDB format.
-fn get_detected_particle_pdb_string(&self) 
+// This function write the central particle in PDB format.
+fn get_central_particle_pdb_string(&self) 
   -> Result<String,CluEError>
 {
   let pdb_str: String;
 
   // Write coordinate lines.
-  if let Some(detected_particle) = &self.detected_particle{
-    let det_isotope_str = &detected_particle.isotope.to_string();
+  if let Some(central_particle) = &self.central_particle{
+    let det_isotope_str = &central_particle.isotope.to_string();
 
     let serial = format!("{: >5}", 0.to_string());
     let name =  format!(" {: <4}",det_isotope_str);
     let alt_loc = " ".to_string();
-    let res_name = String::from("DET");
+    let res_name = String::from("CEN");
     let chain_id = "  ".to_string();
     let res_seq = format!("{: >4}",0);
     let icode = "    ".to_string();
-    let Some(r) = detected_particle.weighted_coordinates.weighted_mean() else{
+    let Some(r) = central_particle.weighted_coordinates.weighted_mean() else{
       return Err(CluEError::InvalidSpinGridWeights(
-            detected_particle.weighted_coordinates.weights.iter().fold(0.0, |sum, w| sum + w)));
+            central_particle.weighted_coordinates.weights.iter().fold(0.0, |sum, w| sum + w)));
     };
     let r0 = &self.pdb_origin;
     let x = format!("{: >8}",
@@ -1948,24 +1949,24 @@ mod tests {
   }
   //----------------------------------------------------------------------------
   #[test]
-  fn test_detected_particle_pdb_string_at_weighted_mean(){
-    // The detected spin is written at the weighted mean of its grid,
+  fn test_central_particle_pdb_string_at_weighted_mean(){
+    // The central spin is written at the weighted mean of its grid,
     // in the frame of the structure file.
-    use crate::config::{Config, DetectedSpinCoordinates};
+    use crate::config::{Config, CentralSpinCoordinates};
     use crate::integration_grid::IntegrationGrid;
     use rand::SeedableRng;
     let mut grid = IntegrationGrid::new(3);
     grid.push(vec![36.0e-10, 37.0e-10, 38.0e-10], 0.9).unwrap();
     grid.push(vec![46.0e-10, 37.0e-10, 38.0e-10], 0.1).unwrap();
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::ProbabilityDistribution(grid));
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::ProbabilityDistribution(grid));
     config.set_defaults().unwrap();
     let mut structure = parse_pdb("./assets/TEMPO.pdb",0).unwrap();
     let mut rng = rand_chacha::ChaCha20Rng::seed_from_u64(0);
     structure.build_primary_structure(&mut rng,&config).unwrap();
 
-    let line = structure.get_detected_particle_pdb_string().unwrap();
+    let line = structure.get_central_particle_pdb_string().unwrap();
     let xyz = [&line[30..38], &line[38..46], &line[46..54]].map(|s| 
         s.trim().parse::<f64>().unwrap());
     for (x, expected) in xyz.iter().zip([37.0, 37.0, 38.0]){
@@ -2973,7 +2974,7 @@ of 1"),
     (atoms, bonds)
   }
   //----------------------------------------------------------------------------
-  // primary_cell.pdb holds the detected spin and every particle of the 
+  // primary_cell.pdb holds the central spin and every particle of the 
   // primary cell, active or not, and the bonds of `connections` as CONECT
   // records, each listed from both atoms; copies of the unit cell are left
   // out; the PDB reader reads the bonds back.
@@ -2992,7 +2993,7 @@ of 1"),
         structure.radius = 80
         structure.replicate_unit_cell = {}
         structure.infer_bonds = {}
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         pulse_sequence.number_timepoints = [101]
         pulse_sequence.tau_increments = [1e-1]
         cluster_expansion.method = "cce"
@@ -3029,10 +3030,10 @@ of 1"),
       // The CRYST1 record of the file's cell (P 1), first.
       assert_eq!(pdb.lines().next().unwrap(), concat!("CRYST1   72.568",
             "   72.568   72.568  90.00  90.00  90.00 P 1           1"));
-      // The detected spin, then the primary cell in bath order.
+      // The central spin, then the primary cell in bath order.
       assert_eq!(atoms.len(), n_primary + 1);
       assert_eq!(&atoms[0][0..11], "HETATM    0");
-      assert_eq!(&atoms[0][17..20], "DET");
+      assert_eq!(&atoms[0][17..20], "CEN");
       let mut line = String::new();
       let mut serial = 1;
       for idx in 0..n_primary{
@@ -3042,7 +3043,7 @@ of 1"),
       }
 
       // Each bond of `connections`, listed once from each atom; none for
-      // the detected spin (serial 0).
+      // the central spin (serial 0).
       let mut expected = BTreeMap::<(u32,u32),usize>::new();
       for idx in 0..n_primary{
         for &neighbor in structure.connections.get_neighbors(idx)
@@ -3060,7 +3061,7 @@ of 1"),
       assert_eq!(bonds, expected);
 
       // The PDB reader reads the atoms and bonds back. It skips the 
-      // detected spin (element "e", with a message), so particle `idx` is 
+      // central spin (element "e", with a message), so particle `idx` is 
       // the atom with serial idx + 1.
       let raw = read_pdb(&filename, 0).unwrap();
       assert_eq!(raw.particles.len(), n_primary);
@@ -3113,7 +3114,7 @@ of 1"),
         structure.file = "{}"
         structure.radius = 20
         structure.replicate_unit_cell = {}
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         "##, input, replicate)).unwrap();
       config.set_defaults().unwrap();
       let mut rng = ChaCha20Rng::seed_from_u64(0);
@@ -3180,7 +3181,7 @@ of 1"),
       structure.file = "{}"
       structure.radius = 20
       structure.replicate_unit_cell = false
-      detected_spin.position = [28,29]
+      central_spin.position = [28,29]
       "##, input)).unwrap();
     config.set_defaults().unwrap();
     let mut rng = ChaCha20Rng::seed_from_u64(0);
@@ -3276,7 +3277,7 @@ of 1"),
       let pdb = std::fs::read_to_string(&filename).unwrap();
       std::fs::remove_file(&filename).unwrap();
 
-      // No unit cell and no detected spin.
+      // No unit cell and no central spin.
       assert!(!pdb.contains("CRYST1"));
       assert_eq!(pdb.lines().filter(|l| l.starts_with("HETATM")).count(), 
           n_atoms);

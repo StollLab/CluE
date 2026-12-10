@@ -14,7 +14,7 @@
   radius = 37
   replicate_unit_cell = true
 
-[detected_spin]
+[central_spin]
   position = [9.484e-10, 2.99e-10 , 7.473e-10]
 
 [cluster_expansion]

@@ -65,7 +65,7 @@ pub fn cce(tensor_indices: &[usize],states: &SpinStates,
   // The bath initial state (plan_populations.md, §2).
   let density_matrix = if ensemble_cce{
     match config.temperature{
-      // exp(-βH_C⁰)/Z, without the coupling to the detected spin.
+      // exp(-βH_C⁰)/Z, without the coupling to the central spin.
       Some(temperature) => get_bath_thermal_density_matrix(tensor_indices,
           spin_ops, tensors, temperature)?,
       // T = ∞.
@@ -103,7 +103,7 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
       .collect();
 
   let spin_multiplicity = match spin_multiplicities.len(){
-    0 => return Err(CluEError::NoDetectedSpinMultiplicity),
+    0 => return Err(CluEError::NoCentralSpinMultiplicity),
     1 => spin_multiplicities[0], // TODO: check if this is right.
     _ => spin_multiplicities[1],
   };
@@ -118,27 +118,27 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
   };
 
   // The cluster initial state (plan_populations.md, §2).
-  let density_matrix = match (ensemble_cce, &config.detected_population){
+  let density_matrix = match (ensemble_cce, &config.central_spin_population){
     // ρ_S ⊗ exp(-βH_C⁰)/Z, or ρ_S ⊗ 1/d_C without a temperature.
     (true, Some(_)) => {
-      let detected_spin_density_matrix = spin_ops.get_density_matrix(
+      let central_spin_density_matrix = spin_ops.get_density_matrix(
           spin_multiplicity, 1)?;  
       let bath_ham = build_bath_spin_hamiltonian(&spin_indices, spin_ops,
           tensors)?;
-      get_gcce_product_density_matrix(detected_spin_density_matrix, 
+      get_gcce_product_density_matrix(central_spin_density_matrix, 
           &bath_ham, config.temperature)?
     },
-    // exp(-βH_{S+C})/Z of the detected spin and the cluster.
+    // exp(-βH_{S+C})/Z of the central spin and the cluster.
     (true, None) => get_electron_cluster_thermal_density_matrix(
           &h_eigvals, &h_eigvecs, config)?,
     // ρ_S ⊗ a product of sampled one-spin eigenstates.
     (false, Some(_)) => {
       let rho = states.density_matrix_for(tensor_indices)?;
-      let detected_spin_density_matrix = spin_ops.get_density_matrix(
+      let central_spin_density_matrix = spin_ops.get_density_matrix(
           spin_multiplicity, 1)?;  
-      kron(detected_spin_density_matrix,&rho)
+      kron(central_spin_density_matrix,&rho)
     },
-    (false, None) => return Err(CluEError::NoDetectedSpinDensityMatrix),
+    (false, None) => return Err(CluEError::NoCentralSpinDensityMatrix),
   };
 
   let Some(pulse_sequence) = &config.pulse_sequence else{
@@ -298,7 +298,7 @@ mod tests{
       bath_gamma_matrices: vec![None; spin1_tensors.len()],
       spin1_tensors,
       spin2_tensors,
-      detected_gamma_matrix: SymmetricTensor3D::from([ge, 0.0, 0.0,
+      central_spin_gamma_matrix: SymmetricTensor3D::from([ge, 0.0, 0.0,
                                                            ge, 0.0,
                                                                 ge]),
       magnetic_field: Vector3D::from([0.0,0.0,1.2]),

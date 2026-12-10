@@ -10,7 +10,7 @@ pub use crate::config::toml_keys::*;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 #[derive(Debug,Clone,Default,Serialize,Deserialize)]
-pub struct DetectedSpinTOML{
+pub struct CentralSpinTOML{
   pub multiplicity: Option<usize>,
   pub g_matrix: Option<toml::Value>,
   pub zerofield: Option<toml::Value>,
@@ -32,19 +32,6 @@ pub struct DetectedSpinTOML{
 
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
-/// `ParticleProperties` specifies custom particle properties.
-/// 'cosubstitute` selects the set of particles that should always be the same
-/// isotope when the isotopic distribution is randomized.
-/// `isotopic_distribution` specifies how elements are assigned an isotope.
-/// `isotope_properties` defines some physical properties of the spin.
-#[derive(Debug,Clone,PartialEq,Default,Serialize,Deserialize)]
-pub struct ParticlePropertiesTOML{
-  //pub cosubstitute: Option<SecondaryParticleFilter>,
-  //pub isotope_abundances: Option<Vec::<IsotopeAbundanceTOML>>,
-  pub isotope_abundances: Option<HashMap::<String,f64>>,
-  pub void_probability: Option<f64>,
-}
-//------------------------------------------------------------------------------
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct OrientationsTOML{
   pub grid: Option<String>,
@@ -127,7 +114,7 @@ pub struct ClusteringTOML{
   pub kmeans_size: Option::<usize>,
   pub kmeans_iter_cap: Option::<usize>,
   pub partition_table: Option<toml::Value>,
-  pub connect_exchange_groups: Option<bool>,
+  pub connect_rotors: Option<bool>,
   pub pair_cutoffs: Option<HashMap::<String,f64>>,
 }
 //------------------------------------------------------------------------------
@@ -150,8 +137,8 @@ pub struct OutputTOML{
   pub bath_spins: Option<bool>,
   pub cluster_signals: Option<bool>,
   pub clusters: Option<bool>,
-  pub detected_spin: Option<bool>,
-  pub exchange_groups: Option<bool>,
+  pub central_spin: Option<bool>,
+  pub rotors: Option<bool>,
   pub methyl_partitions: Option<bool>,
   pub orientation_grid: Option<bool>,
   pub orientation_signals: Option<bool>,
@@ -168,7 +155,7 @@ pub struct OutputTOML{
 pub struct ConfigTOML{
   pub units: Option<UnitsTOML>,
   pub structure: Option<StructureTOML>,
-  pub detected_spin: Option<DetectedSpinTOML>, 
+  pub central_spin: Option<CentralSpinTOML>, 
   pub groups: Option<Vec::<toml::Value>>, 
   pub conditions: Option<ConditionsTOML>,
   pub orientations: Option<OrientationsTOML>,
@@ -274,9 +261,9 @@ mod tests{
 
         [cluster_expansion.clustering]
         file = "clusters_file.toml"
-        connect_exchange_groups = true
+        connect_rotors = true
         max_spins = 8
-        partitioning = "exchange_groups"
+        partitioning = "rotors"
 
         [cluster_expansion.clustering.pair_cutoffs]
         delta_hyperfine_zz = 1e04
@@ -306,7 +293,7 @@ mod tests{
         #grid = "vector"
         #vector = [1,0,0]
 
-        [detected_spin]
+        [central_spin]
         multiplicity = 2
         detection_operator = [[0,1],[0,0]]  
         transition = [0,1]
@@ -341,7 +328,7 @@ mod tests{
         bath_spins = true
         cluster_signals = true
         clusters = true
-        exchange_groups = true
+        rotors = true
         methyl_partitions = true
         orientation_signals = true
         primary_cell = true
@@ -352,8 +339,7 @@ mod tests{
         name = "hydrogens"
         
         drop_probability = 0.5
-        1H.abundance = 0.9 
-        2H.abundance = 0.1 
+        isotopes = {1H = 0.9, 2H = 0.1}
 
         1H.active = true
 
@@ -373,8 +359,7 @@ mod tests{
 
         require = {elements = ["N"],residues = ["R1M"]}
 
-        14N.abundance = 0.9
-        15N.abundance = 0.1
+        isotopes = {14N = 0.9, 15N = 0.1}
 
 
         14N.hyperfine.values = [14.7,14.7,101.4]

@@ -1,5 +1,5 @@
 use crate::clue_println;
-use crate::config::{Config,DetectedSpinCoordinates,ReplicateUnitCell};
+use crate::config::{Config,CentralSpinCoordinates,ReplicateUnitCell};
 use crate::CluEError;
 use crate::cluster::connected_subgraphs::separate_into_connected_subgraphs;
 use crate::physical_constants::{ANGSTROM,HBAR,MUB,MUN};
@@ -11,7 +11,7 @@ use crate::structure::{Structure, exchange_groups::*};
 use crate::structure::{ParticleConfig,ParticleProperties};
 use crate::config::particle_config::Cosubstitute;
 use crate::structure::IntegrationGrid;
-use crate::structure::DetectedSpin;
+use crate::structure::CentralSpin;
 use crate::structure::reciprocal_vectors;
 use crate::math;
 use crate::space_3d::Vector3D;
@@ -41,9 +41,9 @@ impl Structure{
     // Particle filters need the primary cell indices.
     self.init_primary_cell_indices();
 
-    // Set the detected spin as the origin, so that distance selections 
-    // in the groups below are measured from the detected spin.
-    let weighted_coordinates = self.set_detected_spin_position(config)?;
+    // Set the central spin as the origin, so that distance selections 
+    // in the groups below are measured from the central spin.
+    let weighted_coordinates = self.set_central_spin_position(config)?;
     
     self.set_spins(config)?;
 
@@ -55,8 +55,8 @@ impl Structure{
 
     self.find_cosubstitution_groups(config)?;
 
-    // Set the detected spin properties.
-    self.set_detected_spin(rng,config,weighted_coordinates)?;
+    // Set the central spin properties.
+    self.set_central_spin(rng,config,weighted_coordinates)?;
 
     Ok(())
   }  
@@ -71,22 +71,22 @@ impl Structure{
       .collect::<Vec::<Vec::<Option<usize>>>>();
   }
   //----------------------------------------------------------------------------
-  // This method finds the detected spin position, sets it as the origin by
+  // This method finds the central spin position, sets it as the origin by
   // translating the bath particles, and returns the translated
-  // detected spin coordinates.
-  // Distances are measured from the detected spin, so a `CentroidOverGroup`
+  // central spin coordinates.
+  // Distances are measured from the central spin, so a `CentroidOverGroup`
   // group that uses a distance selection is an error.
-  fn set_detected_spin_position(&mut self, config: &Config) 
+  fn set_central_spin_position(&mut self, config: &Config) 
       -> Result<IntegrationGrid,CluEError>
   {
 
-    let Some(detected_spin_position) = &config.detected_spin_position else{
-      return Err(CluEError::NoDetectedSpinPosition);
+    let Some(central_spin_position) = &config.central_spin_position else{
+      return Err(CluEError::NoCentralSpinPosition);
     };
 
     let mut weighted_coordinates = IntegrationGrid::new(3);
-    match detected_spin_position{
-      DetectedSpinCoordinates::CentroidOverGroup(labels) =>{
+    match central_spin_position{
+      CentralSpinCoordinates::CentroidOverGroup(labels) =>{
         
         let mut filters = Vec::<&ParticleFilter>::with_capacity(labels.len());
         
@@ -109,7 +109,7 @@ impl Structure{
           // Each group must contribute to the centroid.
           let indices = filter.filter(self);
           if indices.is_empty(){
-            return Err(CluEError::DetectedSpinSelectsNoParticles(format!(
+            return Err(CluEError::CentralSpinSelectsNoParticles(format!(
                     "group \"{}\", but that group selects no particles",
                     label)));
           }
@@ -122,7 +122,7 @@ impl Structure{
               .map(|&idx| self.bath_particles[idx].symmetry_image)
               .collect::<Vec::<Option<u32>>>());
           if images.len() > 1{
-            return Err(CluEError::DetectedSpinGroupSpansSymmetryImages(
+            return Err(CluEError::CentralSpinGroupSpansSymmetryImages(
                   label.to_string(), images.len()));
           }
 
@@ -132,13 +132,13 @@ impl Structure{
         let r_ave = self.centroid_over_groups(&filters)?;
         weighted_coordinates.push(vec![r_ave.x(),r_ave.y(),r_ave.z()],1.0)?;
       },
-      DetectedSpinCoordinates::CentroidOverSerials(serials) => {
+      CentralSpinCoordinates::CentroidOverSerials(serials) => {
         // Each serial must contribute to the centroid.
         let missing = serials.iter().filter(|&&serial| 
             !self.bath_particles.iter().any(|p| p.serial == Some(serial)))
           .map(|serial| serial.to_string()).collect::<Vec::<String>>();
         if !missing.is_empty(){
-          return Err(CluEError::DetectedSpinSelectsNoParticles(format!(
+          return Err(CluEError::CentralSpinSelectsNoParticles(format!(
                   "serials {:?}, but serial {} {} not in the structure",
                   serials, missing.join(", "), 
                   if missing.len() == 1 {"is"} else {"are"})));
@@ -147,21 +147,21 @@ impl Structure{
         let r_ave = self.centroid_over_serials(serials.clone())?;
         weighted_coordinates.push(vec![r_ave.x(),r_ave.y(),r_ave.z()],1.0)?;
       },
-      DetectedSpinCoordinates::XYZ(r) => {
+      CentralSpinCoordinates::XYZ(r) => {
         weighted_coordinates.push(vec![r.x(),r.y(),r.z()],1.0)?;
       },
-      DetectedSpinCoordinates::ProbabilityDistribution(grid) => 
+      CentralSpinCoordinates::ProbabilityDistribution(grid) => 
         weighted_coordinates = grid.clone(),
     
     }
 
-    // The origin is the weighted mean of the detected spin coordinates.
+    // The origin is the weighted mean of the central spin coordinates.
     let Some(origin) = weighted_coordinates.weighted_mean() else{
       return Err(CluEError::InvalidSpinGridWeights(
             weighted_coordinates.weights.iter().fold(0.0, |sum, w| sum + w)));
     };
     if origin.iter().any(|x| !x.is_finite()){
-      return Err(CluEError::DetectedSpinPositionNotFinite(format!(
+      return Err(CluEError::CentralSpinPositionNotFinite(format!(
               "[{}, {}, {}]", origin[0]/ANGSTROM, origin[1]/ANGSTROM, 
               origin[2]/ANGSTROM)));
     }
@@ -178,24 +178,24 @@ impl Structure{
     Ok(weighted_coordinates)
   }
   //----------------------------------------------------------------------------
-  // This method places the detected spin into the system.
-  // The detected spin position should already be set by 
-  // `set_detected_spin_position()`.
-  fn set_detected_spin(&mut self, rng: &mut ChaCha20Rng, config: &Config,
+  // This method places the central spin into the system.
+  // The central spin position should already be set by 
+  // `set_central_spin_position()`.
+  fn set_central_spin(&mut self, rng: &mut ChaCha20Rng, config: &Config,
       weighted_coordinates: IntegrationGrid) 
       -> Result<(),CluEError>
   {
 
     // TODO: move to config?
-    let Some(isotope) = config.detected_spin_identity else{
-      return Err(CluEError::NoDetectedSpinIdentity);
+    let Some(isotope) = config.central_spin_identity else{
+      return Err(CluEError::NoCentralSpinIdentity);
     };
     
-    let Some(spin_multiplicity) = config.detected_spin_multiplicity else{
-      return Err(CluEError::NoDetectedSpinMultiplicity);
+    let Some(spin_multiplicity) = config.central_spin_multiplicity else{
+      return Err(CluEError::NoCentralSpinMultiplicity);
     };
 
-    let Some(g_matrix_specifier) = &config.detected_spin_g_matrix else{
+    let Some(g_matrix_specifier) = &config.central_spin_g_matrix else{
       return Err(CluEError::NoGMatrixSpecifier);
     };
     
@@ -210,7 +210,7 @@ impl Structure{
     let gamma_matrix = g_matrix.scale(mu/HBAR);
 
     let (zerofield_tensor,zerofield_spherical_coefficients) 
-        = match &config.detected_spin_zerofield_coupling{
+        = match &config.central_spin_zerofield_coupling{
       Some(zerofield_specifier) => { 
         let (ten,coef) = construct_symmetric_tensor_from_tensor_specifier(rng,
             zerofield_specifier, None, spin_multiplicity,self,config)?;
@@ -219,7 +219,7 @@ impl Structure{
       None => (None,Vec::<CxMat>::new()),
     }; 
 
-    self.detected_particle = Some(DetectedSpin{
+    self.central_particle = Some(CentralSpin{
         gamma_matrix,
         isotope,
         weighted_coordinates,
@@ -665,7 +665,7 @@ mod tests{
   use crate::structure::pdb;
   use crate::config::Config;
   use crate::config::particle_config::ParticleConfig;
-  use crate::config::DetectedSpinCoordinates;
+  use crate::config::CentralSpinCoordinates;
   use crate::cluster::adjacency::AdjacencyList;
   use crate::structure::particle::Particle;
   use crate::physical_constants::ANGSTROM;
@@ -794,8 +794,8 @@ mod tests{
     let (mut structure, _r_original) = split_tempo(None);
     let mut rng = ChaCha20Rng::seed_from_u64(0);
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
     structure.build_primary_structure(&mut rng, &config).unwrap();
 
@@ -838,12 +838,12 @@ mod tests{
       whole.reconnect_bonds(&Config::new()).unwrap();
       assert_coordinates(&whole,&r_original);
 
-      // build_primary_structure() also moves the origin to the detected
+      // build_primary_structure() also moves the origin to the central
       // spin.
       let mut rng = ChaCha20Rng::seed_from_u64(0);
       let mut config = Config::new();
-      config.detected_spin_position = Some(
-          DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+      config.central_spin_position = Some(
+          CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
       config.set_defaults().unwrap();
       structure.build_primary_structure(&mut rng, &config).unwrap();
       assert_eq!(structure.count_long_bonds(3.0*ANGSTROM),0);
@@ -859,8 +859,8 @@ mod tests{
     let filename = "./assets/a_TEMPO_a_water_a_glycerol.pdb";
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
     structure.build_primary_structure(&mut rng, &config).unwrap();
 
@@ -909,13 +909,12 @@ mod tests{
       let config = Config::from_toml_string(&format!(r##"
           structure.file = "assets/TEMPO.pdb"
           structure.radius = 20
-          detected_spin.position = [28,29]
+          central_spin.position = [28,29]
           structure.replicate_unit_cell = false
           [[groups]]
           name = "h"
           require.elements = ["H"]
-          1H.abundance = 0.5
-          2H.abundance = 0.5
+          isotopes = {{1H = 0.5, 2H = 0.5}}
           {}
           "##, cosubstitute)).unwrap();
       let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
@@ -971,7 +970,7 @@ mod tests{
     let config = Config::from_toml_string(&format!(r##"
         structure.file = "{}"
         structure.radius = 50
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         structure.replicate_unit_cell = false
         [[groups]]
         name = "ch"
@@ -1032,7 +1031,7 @@ mod tests{
     assert_eq!(molecule_ids[index_of(400)], molecule_ids[index_of(404)]);
   }
   //----------------------------------------------------------------------------
-  // This function builds the primary structure of TEMPO with the detected 
+  // This function builds the primary structure of TEMPO with the central 
   // spin position `position` and the groups `groups`.
   fn build_tempo_with_spin_position(position: &str, groups: &str)
     -> Result<Structure,CluEError>
@@ -1041,7 +1040,7 @@ mod tests{
     let config = Config::from_toml_string(&format!(r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 20
-        detected_spin.position = {}
+        central_spin.position = {}
         structure.replicate_unit_cell = false
         [[groups]]
         name = "tempo_n"
@@ -1080,7 +1079,7 @@ mod tests{
   //----------------------------------------------------------------------------
   // Tests 11 and 12 of plan_pdb_symmetry.md: after an expansion to P 1,
   // a group with cells = "asymmetric" selects exactly the atoms of the file,
-  // and a group-based detected spin position that selects atoms of several
+  // and a group-based central spin position that selects atoms of several
   // symmetry images is an error.
   #[test]
   fn test_asymmetric_group_after_expansion(){
@@ -1088,7 +1087,7 @@ mod tests{
     let config_with = |cells: &str| Config::from_toml_string(&format!(r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 20
-        detected_spin.position = ["nitroxide"]
+        central_spin.position = ["nitroxide"]
         structure.replicate_unit_cell = false
         [[groups]]
         name = "nitroxide"
@@ -1105,7 +1104,7 @@ mod tests{
     let mut rng = ChaCha20Rng::seed_from_u64(0);
     let mut structure = read_tempo_p21();
     assert_eq!(structure.build_primary_structure(&mut rng, &config).err(),
-        Some(CluEError::DetectedSpinGroupSpansSymmetryImages(
+        Some(CluEError::CentralSpinGroupSpansSymmetryImages(
             "nitroxide".to_string(), 2)));
 
     // With cells = "asymmetric", it selects only the N and O of the file,
@@ -1125,7 +1124,7 @@ mod tests{
     assert!(structure.bath_particles[..29].iter()
         .all(|p| p.symmetry_image == Some(0)));
 
-    // The detected spin is then at the N-O midpoint of the file.
+    // The central spin is then at the N-O midpoint of the file.
     let mut structure = read_tempo_p21();
     structure.build_primary_structure(&mut rng, &config).unwrap();
     let r_n = Vector3D::from([36.440, 36.900, 37.100]).scale(ANGSTROM);
@@ -1145,10 +1144,10 @@ mod tests{
   }
   //----------------------------------------------------------------------------
   #[test]
-  fn test_detected_spin_position_must_select_particles(){
-    // Every group and serial that places the detected spin must match a 
+  fn test_central_spin_position_must_select_particles(){
+    // Every group and serial that places the central spin must match a 
     // particle, and the position must be finite.
-    let empty_group = Some(CluEError::DetectedSpinSelectsNoParticles(
+    let empty_group = Some(CluEError::CentralSpinSelectsNoParticles(
           "group \"nothing\", but that group selects no particles"
           .to_string()));
     assert_eq!(build_tempo_with_spin_position(r#"["nothing"]"#,"").err(),
@@ -1156,16 +1155,16 @@ mod tests{
     assert_eq!(build_tempo_with_spin_position(r#"["tempo_n","nothing"]"#,"")
         .err(), empty_group);
     assert_eq!(build_tempo_with_spin_position("[1000]","").err(),
-        Some(CluEError::DetectedSpinSelectsNoParticles(
+        Some(CluEError::CentralSpinSelectsNoParticles(
             "serials [1000], but serial 1000 is not in the structure"
             .to_string())));
     assert_eq!(build_tempo_with_spin_position("[28,1000,1001]","").err(),
-        Some(CluEError::DetectedSpinSelectsNoParticles(
+        Some(CluEError::CentralSpinSelectsNoParticles(
             "serials [28, 1000, 1001], but serial 1000, 1001 are not in the \
 structure".to_string())));
     for position in ["[nan, 0.0, 0.0]", "[inf, 0.0, 0.0]"]{
       assert!(matches!(build_tempo_with_spin_position(position,""),
-            Err(CluEError::DetectedSpinPositionNotFinite(_))), "{}", position);
+            Err(CluEError::CentralSpinPositionNotFinite(_))), "{}", position);
     }
 
     // Positions that match particles still work.
@@ -1178,7 +1177,7 @@ structure".to_string())));
     assert_eq!(structure.pdb_origin, r_n.scale(-1.0));
   }
   //----------------------------------------------------------------------------
-  // This function builds TEMPO with a detected spin grid of two points: 
+  // This function builds TEMPO with a central spin grid of two points: 
   // weight 0.9 at the N-O midpoint and weight 0.1 at 10 A from it along x.
   // It returns the structure, the N-O midpoint, and the original coordinates.
   fn build_tempo_with_spin_grid() -> (Structure, Vector3D, Vec::<Vector3D>){
@@ -1191,8 +1190,8 @@ structure".to_string())));
     grid.push(vec![r_no.x(), r_no.y(), r_no.z()], 0.9).unwrap();
     grid.push(vec![r_far.x(), r_far.y(), r_far.z()], 0.1).unwrap();
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::ProbabilityDistribution(grid));
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::ProbabilityDistribution(grid));
     config.set_defaults().unwrap();
 
     let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
@@ -1204,7 +1203,7 @@ structure".to_string())));
   }
   //----------------------------------------------------------------------------
   #[test]
-  fn test_detected_spin_grid_origin_is_weighted_mean(){
+  fn test_central_spin_grid_origin_is_weighted_mean(){
     let (structure, r_no, r_original) = build_tempo_with_spin_grid();
 
     // The weighted mean is 1 A from the N-O midpoint, 
@@ -1212,16 +1211,16 @@ structure".to_string())));
     let r_mean = &r_no + &Vector3D::from([1.0*ANGSTROM, 0.0, 0.0]);
     assert!((&structure.pdb_origin + &r_mean).norm() < 1e-6*ANGSTROM);
 
-    // The detected spin is at the origin.
-    let detected_spin = structure.detected_particle.as_ref().unwrap();
-    assert!(detected_spin.get_average_spin_position().unwrap().norm() 
+    // The central spin is at the origin.
+    let central_spin = structure.central_particle.as_ref().unwrap();
+    assert!(central_spin.get_average_spin_position().unwrap().norm() 
         < 1e-6*ANGSTROM);
 
     // Vectors between the grid points and the particles are unchanged.
     let grid_original = [r_no.clone(), 
       &r_no + &Vector3D::from([10.0*ANGSTROM, 0.0, 0.0])];
     for (ii, r_grid) in grid_original.iter().enumerate(){
-      let r_grid_new = detected_spin.weighted_coordinates.xyz(ii).unwrap();
+      let r_grid_new = central_spin.weighted_coordinates.xyz(ii).unwrap();
       for (particle, r) in structure.bath_particles.iter().zip(&r_original){
         let delta = &(&r_grid_new - &particle.coordinates) - &(r_grid - r);
         assert!(delta.norm() < 1e-6*ANGSTROM);
@@ -1230,7 +1229,7 @@ structure".to_string())));
   }
   //----------------------------------------------------------------------------
   #[test]
-  fn test_detected_spin_position_in_nanometers(){
+  fn test_central_spin_position_in_nanometers(){
     // A position in nm gives the same origin as the serials it points to.
     use crate::io::FromTOMLString;
     let origin_of = |settings: &str| -> Vector3D{
@@ -1245,23 +1244,23 @@ structure".to_string())));
       structure.build_primary_structure(&mut rng,&config).unwrap();
       structure.pdb_origin
     };
-    let r_serials = origin_of("detected_spin.position = [28, 29]");
+    let r_serials = origin_of("central_spin.position = [28, 29]");
     let r_nm = origin_of(r#"units.distance = "nm"
-          detected_spin.position = [3.5865, 3.6665, 3.7455]"#);
+          central_spin.position = [3.5865, 3.6665, 3.7455]"#);
     assert!((&r_nm - &r_serials).norm() < 1e-6*ANGSTROM);
 
     // A one-point grid in nm agrees.
     let r_grid = origin_of(r#"units.distance = "nm"
-          detected_spin.position = [[3.5865, 3.6665, 3.7455, 1.0]]"#);
+          central_spin.position = [[3.5865, 3.6665, 3.7455, 1.0]]"#);
     assert!((&r_grid - &r_serials).norm() < 1e-6*ANGSTROM);
   }
   //----------------------------------------------------------------------------
   #[test]
-  fn test_detected_spin_position_empty_grid(){
+  fn test_central_spin_position_empty_grid(){
     // The weights of an empty grid sum to zero, which set_defaults() rejects.
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::ProbabilityDistribution(
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::ProbabilityDistribution(
           IntegrationGrid::new(3)));
     assert_eq!(config.set_defaults(),
         Err(CluEError::SpinGridWeightsDoNotSumToOne(0.0, 1e-9)));
@@ -1269,14 +1268,14 @@ structure".to_string())));
     // The structure also refuses grids whose weights do not have a positive
     // sum, in case set_defaults() was bypassed.
     let mut config = Config::new();
-    config.detected_spin_position = Some(DetectedSpinCoordinates::XYZ(
+    config.central_spin_position = Some(CentralSpinCoordinates::XYZ(
           Vector3D::zeros()));
     config.set_defaults().unwrap();
     let mut grid = IntegrationGrid::new(3);
     grid.push(vec![0.0, 0.0, 0.0], 1.0).unwrap();
     grid.push(vec![1.0, 0.0, 0.0], -1.0).unwrap();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::ProbabilityDistribution(grid));
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::ProbabilityDistribution(grid));
     let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
     let mut rng = ChaCha20Rng::seed_from_u64(0);
     assert_eq!(structure.build_primary_structure(&mut rng,&config).err(),
@@ -1300,7 +1299,7 @@ structure".to_string())));
   //----------------------------------------------------------------------------
   #[test]
   fn test_build_primary_structure_distance_selection(){
-    // Distance selections are measured from the detected spin, not from
+    // Distance selections are measured from the central spin, not from
     // the origin of the input structure.
     let mut rng = ChaCha20Rng::seed_from_u64(0);
     let mut config = Config::from_toml_file("./assets/solvent_box.toml")
@@ -1308,8 +1307,8 @@ structure".to_string())));
     let filename = "./assets/water_gly_20pc_vol.pdb";
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
     let r_spin = Vector3D::from([25.0, 25.0, 25.0]).scale(ANGSTROM);
-    config.detected_spin_position 
-      = Some(DetectedSpinCoordinates::XYZ(r_spin.clone()));
+    config.central_spin_position 
+      = Some(CentralSpinCoordinates::XYZ(r_spin.clone()));
     let r_pdb = structure.bath_particles.iter()
       .map(|p| p.coordinates.clone()).collect::<Vec::<Vector3D>>();
 
@@ -1339,8 +1338,8 @@ structure".to_string())));
   //----------------------------------------------------------------------------
   #[test]
   fn test_centroid_over_group_with_distance_selection_errors(){
-    // A group that places the detected spin cannot use a distance selection,
-    // since distances are measured from the detected spin.
+    // A group that places the central spin cannot use a distance selection,
+    // since distances are measured from the central spin.
     let mut rng = ChaCha20Rng::seed_from_u64(0);
     let filename = "./assets/TEMPO.pdb";
     let label = "nitroxide".to_string();
@@ -1350,8 +1349,8 @@ structure".to_string())));
     let mut config = Config::new();
     config.particles = vec![ParticleConfig::new(label.clone())];
     config.particles[0].filter = Some(filter.clone());
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverGroup(vec![label.clone()]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverGroup(vec![label.clone()]) );
     config.set_defaults().unwrap();
 
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
@@ -1376,9 +1375,9 @@ structure".to_string())));
     let filename = "./assets/water.pdb";
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
     let mut config = Config::new();
-    // The detected spin is placed on the oxygen (serial 21030).
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![21030]) );
+    // The central spin is placed on the oxygen (serial 21030).
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![21030]) );
     config.set_defaults().unwrap();
     structure.build_primary_structure(&mut rng, &config).unwrap();
 
@@ -1395,8 +1394,8 @@ structure".to_string())));
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
 
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
     structure.build_primary_structure(&mut rng, &config).unwrap();
 
@@ -1447,8 +1446,8 @@ structure".to_string())));
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
     
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
     structure.build_primary_structure(&mut rng, &config).unwrap();
     

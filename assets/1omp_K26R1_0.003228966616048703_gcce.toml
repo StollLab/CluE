@@ -20,13 +20,13 @@
 
 [cluster_expansion.clustering]
   max_spins = 3
-  partitioning = "exchange_groups"
+  partitioning = "rotors"
 
 [cluster_expansion.clustering.pair_cutoffs]
   hahn_mod_depth = 2e-7
   hahn_taylor_4 = 4e-13
 
-[detected_spin]
+[central_spin]
   position = ["r1_n","r1_o"]
   g_matrix.values = [2.00841, 2.00604, 2.00223]
   g_matrix.axes.x = {from = "r1_n", to ="r1_o"}
@@ -48,7 +48,7 @@
   bath = true
   clusters = true
   partition_table = true
-  exchange_groups = true
+  rotors = true
   bath_spins = false
   orientation_signals = true
   methyl_partitions = true

@@ -420,12 +420,12 @@ pub fn build_spin_hamiltonian(spin_indices: &[usize],
 }
 //------------------------------------------------------------------------------
 /// This function builds 1_S ⊗ H_C⁰ (Hz) for a gCCE cluster `spin_indices`
-/// (position 0 is the detected spin): the gCCE cluster Hamiltonian without
-/// the detected-spin terms, without the hyperfine couplings, and without
+/// (position 0 is the central spin): the gCCE cluster Hamiltonian without
+/// the central-spin terms, without the hyperfine couplings, and without
 /// mean fields. H_C⁰ holds the one-spin terms of the bath spins (Zeeman,
 /// quadrupole/zero-field, spherical terms up to `max_spherical_tensor_rank`)
 /// and the couplings within the cluster. It sets the bath thermal state of
-/// ensemble gCCE with a given detected-spin state
+/// ensemble gCCE with a given central-spin state
 /// (`get_gcce_product_density_matrix`).
 pub fn build_bath_spin_hamiltonian(spin_indices: &[usize],
     spin_ops: &ClusterSpinOperators, tensors: &HamiltonianTensors)
@@ -435,12 +435,12 @@ pub fn build_bath_spin_hamiltonian(spin_indices: &[usize],
 }
 //------------------------------------------------------------------------------
 // This function builds the gCCE cluster Hamiltonian matrix (Hz), made 
-// Hermitian. With `include_detected_spin = false`, the one-spin terms and
-// couplings of position 0 (the detected spin) are left out; with 
+// Hermitian. With `include_central_spin = false`, the one-spin terms and
+// couplings of position 0 (the central spin) are left out; with 
 // `include_mean_field = false`, the mean fields are left out.
 fn build_spin_hamiltonian_matrix(spin_indices: &[usize],
     spin_ops: &ClusterSpinOperators, tensors: &HamiltonianTensors,
-    include_detected_spin: bool, include_mean_field: bool)
+    include_central_spin: bool, include_mean_field: bool)
   -> Result<CxMat,CluEError>
 {
 
@@ -460,9 +460,9 @@ fn build_spin_hamiltonian_matrix(spin_indices: &[usize],
   // Loop through spins and build up Hamiltonian,
   for (sop_idx0, &ten_idx0) in spin_indices.iter().enumerate(){
 
-    // Position 0 is the detected spin; skipping it leaves out its one-spin
+    // Position 0 is the central spin; skipping it leaves out its one-spin
     // terms and, since pairs start at sop_idx1 = sop_idx0, its couplings.
-    if sop_idx0 == 0 && !include_detected_spin{
+    if sop_idx0 == 0 && !include_central_spin{
       continue;
     }
 
@@ -618,14 +618,14 @@ pub fn build_single_spin_hamiltonian(tensors: &HamiltonianTensors,
 }
 //------------------------------------------------------------------------------
 /// This function builds and diagonalizes the non-interacting Hamiltonian 
-/// of the detected spin (index 0): `build_single_spin_hamiltonian` with the
+/// of the central spin (index 0): `build_single_spin_hamiltonian` with the
 /// spherical terms (Zeeman and zero-field terms), without any coupling to 
 /// the bath, mean fields included. The eigenvalues are in ascending order,
 /// and the eigenvectors (columns) have the phases of 
 /// `fix_eigenvector_phases`.
 /// The tensors should be rotated to the orientation first, since the
 /// result depends on it.
-pub fn build_detected_spin_hamiltonian(tensors: &HamiltonianTensors)
+pub fn build_central_spin_hamiltonian(tensors: &HamiltonianTensors)
   -> Result<(Array1::<f64>,CxMat),CluEError>
 {
 
@@ -662,7 +662,7 @@ pub fn get_electron_cluster_thermal_density_matrix(
 }
 //------------------------------------------------------------------------------
 /// This function returns the initial state of an ensemble-gCCE cluster when
-/// the detected-spin state ρ_S (`rho_s`, d_S × d_S) is given:
+/// the central-spin state ρ_S (`rho_s`, d_S × d_S) is given:
 /// ρ_S ⊗ exp(-βH_C⁰)/Tr with `temperature`, or ρ_S ⊗ 1/d_C without.
 /// `bath_ham` is 1_S ⊗ H_C⁰ (`build_bath_spin_hamiltonian`). The thermal 
 /// state of 1_S ⊗ H_C⁰ is G = (1_S/d_S) ⊗ g_C with g_C = exp(-βH_C⁰)/Tr,
@@ -676,7 +676,7 @@ pub fn get_gcce_product_density_matrix(rho_s: &CxMat, bath_ham: &CxMat,
   if d_s == 0 || dim % d_s != 0 || rho_s.dim().1 != d_s 
     || bath_ham.dim().1 != dim
   {
-    return Err(CluEError::DetectedSpinStateDoesNotFitCluster(dim, d_s));
+    return Err(CluEError::CentralSpinStateDoesNotFitCluster(dim, d_s));
   }
   let d_c = dim/d_s;
 
@@ -716,7 +716,7 @@ mod tests{
        pulse_sequence.number_timepoints = [101]
        pulse_sequence.tau_increments = [5e-2]
        conditions.temperature = 20
-       [detected_spin]
+       [central_spin]
          transition = [0,1]
      "##).unwrap();
     config.set_tau_axis().unwrap();
@@ -784,7 +784,7 @@ mod tests{
        pulse_sequence.number_timepoints = [101]
        pulse_sequence.tau_increments = [5e-2]
        conditions.temperature = 20
-       [detected_spin]
+       [central_spin]
          transition = [0,1]
      "##).unwrap();
     config.set_tau_axis().unwrap();
@@ -925,7 +925,7 @@ mod tests{
       bath_gamma_matrices: vec![None; spin1_tensors.len()],
       spin1_tensors,
       spin2_tensors,
-      detected_gamma_matrix: SymmetricTensor3D::from([ge, 0.0, 0.0,
+      central_spin_gamma_matrix: SymmetricTensor3D::from([ge, 0.0, 0.0,
                                                            ge, 0.0,
                                                                ge]),
       magnetic_field: Vector3D::from([0.0,0.0,1.2]),
@@ -1166,16 +1166,16 @@ mod tests{
       spin2_tensors,
       spin_spherical_tensors,
       max_spherical_tensor_rank: max_rank,
-      detected_gamma_matrix: SymmetricTensor3D::eye(),
+      central_spin_gamma_matrix: SymmetricTensor3D::eye(),
       magnetic_field: Vector3D::from([0.0,0.0,1.2]),
       mean_field_couplings: None,
     }
   }
   //----------------------------------------------------------------------------
-  // The detected-spin Hamiltonian as it was built before
+  // The central-spin Hamiltonian as it was built before
   // build_single_spin_hamiltonian existed (commit cecaa49), kept here as the
   // reference for the regression test.
-  fn reference_detected_spin_hamiltonian(tensors: &HamiltonianTensors)
+  fn reference_central_spin_hamiltonian(tensors: &HamiltonianTensors)
     -> CxMat
   {
     let m = tensors.spin_multiplicities[0];
@@ -1224,22 +1224,22 @@ mod tests{
   }
   //----------------------------------------------------------------------------
   #[test]
-  fn test_build_detected_spin_hamiltonian_unchanged(){
+  fn test_build_central_spin_hamiltonian_unchanged(){
     use ndarray_linalg::Norm;
     let nu = Vector3D::from([1.0e8, -2.0e7, 9.5e9]);
     for max_rank in [0, 4]{
       let tensors = build_single_spin_test_tensors(nu.clone(), 2.0e9, 0.7,
           3.0e7, max_rank);
-      let reference = reference_detected_spin_hamiltonian(&tensors);
+      let reference = reference_central_spin_hamiltonian(&tensors);
 
-      // Without mean fields, the detected-spin Hamiltonian is the one-spin
+      // Without mean fields, the central-spin Hamiltonian is the one-spin
       // Hamiltonian with the spherical terms.
       let ham = build_single_spin_hamiltonian(&tensors, 0, true).unwrap();
       assert!((&ham - &reference).norm() <= 1e-12*reference.norm());
 
       // The eigendecomposition equals that of the reference matrix, done
       // the same way (eigh, UPLO::Lower).
-      let (e, v) = build_detected_spin_hamiltonian(&tensors).unwrap();
+      let (e, v) = build_central_spin_hamiltonian(&tensors).unwrap();
       let (e_ref, v_ref) = eigh_hermitian(&reference, UPLO::Lower).unwrap();
       let n = e.len();
       let rebuild = |e: &Array1::<f64>, v: &CxMat| -> CxMat {
@@ -1312,7 +1312,7 @@ mod tests{
   }
   //----------------------------------------------------------------------------
   // Partial traces of a (d_s·d_c)×(d_s·d_c) matrix over the bath (Tr_C) and
-  // over the detected spin (Tr_S); the detected spin is the first factor.
+  // over the central spin (Tr_S); the central spin is the first factor.
   fn trace_bath(rho: &CxMat, d_s: usize) -> CxMat{
     let d_c = rho.dim().0/d_s;
     let mut out = CxMat::zeros((d_s,d_s));
@@ -1395,7 +1395,7 @@ mod tests{
     }
 
     // (d) The bath Hamiltonian is the full gCCE Hamiltonian minus the
-    // detected-spin terms, z0·S_z + a1·S_z·I_z1 + a2·S_z·I_z2.
+    // central-spin terms, z0·S_z + a1·S_z·I_z1 + a2·S_z·I_z2.
     let (a1, a2) = (40.0, -25.0);
     let (e, v) = build_spin_hamiltonian(&spin_indices, &spin_ops, &tensors)
       .unwrap();
@@ -1410,6 +1410,6 @@ mod tests{
 
     // Dimension error.
     assert_eq!(get_gcce_product_density_matrix(&CxMat::eye(3), &bath_ham,
-          None), Err(CluEError::DetectedSpinStateDoesNotFitCluster(8,3)));
+          None), Err(CluEError::CentralSpinStateDoesNotFitCluster(8,3)));
   }
 }

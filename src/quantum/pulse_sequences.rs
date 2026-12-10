@@ -42,7 +42,7 @@ pub fn get_standard_pulses<'a>(
   let pi = spin_operators.get_pulse_operator(PI_PULSE_NAME,
       spin_multiplicity, cluster_size)?;
   
-  let detect = spin_operators.get_detected_operator(
+  let detect = spin_operators.get_detection_operator(
       spin_multiplicity,cluster_size)?;
 
   Ok(vec![
@@ -88,7 +88,7 @@ pub fn generate_pulse_sequence<'a>(
         }  
       },
       PulseStepSpecifier::Detect =>PulseStep::Detect(
-        spin_operators.get_detected_operator(
+        spin_operators.get_detection_operator(
             spin_multiplicity,cluster_size)?
       ),  
     };

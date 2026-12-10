@@ -11,8 +11,8 @@ use crate::config::{
   SAVE_FILE_BATH, 
   SAVE_FILE_BATH_SPINS_PDB,
   SAVE_FILE_CLUSTERS, 
-  SAVE_FILE_DET_SPIN_COOR,
-  SAVE_FILE_EXCHANGE_GROUPS,
+  SAVE_FILE_CENTRAL_SPIN_COOR,
+  SAVE_FILE_ROTORS,
   SAVE_FILE_METHYL_PARTITIONS,
   SAVE_DIR_ORIENTATION_PREFIX,
   SAVE_FILE_ORIENTATIONS,
@@ -52,7 +52,7 @@ use crate::output_manifest::{
 };
 use crate::Structure;
 use crate::quantum::{
-  general_spin_hamiltonian::build_detected_spin_hamiltonian,
+  general_spin_hamiltonian::build_central_spin_hamiltonian,
   cluster_operators::ClusterSpinOperators,
   spin_states::SpinStates,
 };
@@ -152,7 +152,7 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
     // If every instance was loaded, the files of the structure directory
     // that are missing are written from a structure built with the 
     // structure seed. These files do not depend on the seed: the seed 
-    // only enters the detected-spin tensors, the isotopes, and the voids,
+    // only enters the central-spin tensors, the isotopes, and the voids,
     // which change no atom or bond of the primary cell.
     if !output.structure_files_are_written(s_idx){
       let mut rng = ChaCha20Rng::seed_from_u64(seed);
@@ -286,7 +286,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
     0
   };
 
-  // The bath spin operators are built once. For gCCE, the detected-spin
+  // The bath spin operators are built once. For gCCE, the central-spin
   // operators built here (from the unrotated tensors) are replaced at
   // every computed orientation in calculate_signal_at_orientation().
   let mut spin_ops = {
@@ -312,7 +312,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
    };
 
    let det_hamiltonian = if config.cluster_method == Some(ClusterMethod::GCCE){
-     build_detected_spin_hamiltonian(&tensors)?
+     build_central_spin_hamiltonian(&tensors)?
    }else{
      (Array1::<f64>::zeros(1) ,CxMat::eye(1))
    };
@@ -424,12 +424,12 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   // Rotate the coupling tensor to the specified orientation.
   tensors.rotate_pasive(&rot_dir)?;
 
-  // The detected-spin density matrix, detection operator and pulses 
-  // depend on the orientation through the eigenvectors of the detected-spin
+  // The central-spin density matrix, detection operator and pulses 
+  // depend on the orientation through the eigenvectors of the central-spin
   // Hamiltonian. It is built here, before mean fields are set, so that it 
   // has no coupling to the bath (plan_populations.md, S2-A, S2-D).
   if config.cluster_method == Some(ClusterMethod::GCCE){
-    spin_ops.set_detected_spin(build_detected_spin_hamiltonian(&tensors)?,
+    spin_ops.set_central_spin(build_central_spin_hamiltonian(&tensors)?,
         config)?;
   }
 
@@ -699,7 +699,7 @@ fn write_structure_files(output: &mut OutputState, s_idx: usize,
 //------------------------------------------------------------------------------
 // This function creates the directory `save_dir` of an instance and
 // writes the files about the structure into it (`bath`, `bath_spins`, 
-// `detected_spin`, and `exchange_groups`).
+// `central_spin`, and `exchange_groups`).
 fn write_instance_info(
     save_dir: &str,
     structure: &Structure,
@@ -712,8 +712,8 @@ fn write_instance_info(
           err.to_string())),
   }
 
-  if config.write_detected_spin == Some(true){
-    if let Some(det) = &structure.detected_particle{
+  if config.write_central_spin == Some(true){
+    if let Some(det) = &structure.central_particle{
       let mut coors = det.weighted_coordinates.clone();
       let pdb_origin = &structure.pdb_origin;
       coors.translate_mut(
@@ -721,7 +721,7 @@ fn write_instance_info(
       );
       coors = coors.scale(1.0/ANGSTROM);
       coors.to_csv(
-        &format!("{}/{}.xyzw", save_dir, SAVE_FILE_DET_SPIN_COOR),
+        &format!("{}/{}.xyzw", save_dir, SAVE_FILE_CENTRAL_SPIN_COOR),
       )?;
     }
   }
@@ -741,7 +741,7 @@ fn write_instance_info(
   if let Some(exchange_group_manager) = &structure.exchange_groups{
     if config.write_exchange_groups == Some(true){
       let csv_file = format!("{}/{}.csv",
-          save_dir,SAVE_FILE_EXCHANGE_GROUPS);
+          save_dir,SAVE_FILE_ROTORS);
       exchange_group_manager.to_csv(&csv_file,structure)?;
     }
   }
@@ -836,7 +836,7 @@ mod tests{
     let mut toml = std::fs::read_to_string(ASSET).unwrap()
       .replace("radius = 300","radius = 8")
       .replace("number_timepoints = [301]","number_timepoints = [11]")
-      .replace("partitioning = \"exchange_groups\"",
+      .replace("partitioning = \"rotors\"",
           "partitioning = \"singles\"")
       .replace("[output]", &format!(
             "[output]\n  directory = '{}'\n  sans_spin_signals = true", dir));
@@ -945,7 +945,7 @@ mod tests{
     }
   }
   //----------------------------------------------------------------------------
-  // At max_cluster_size = 0, gCCE has only the empty cluster: the detected
+  // At max_cluster_size = 0, gCCE has only the empty cluster: the central
   // spin without a bath. For a spin-1/2 with a static Hamiltonian H_S and
   // π pulses on the transition between the eigenstates of H_S, the Hahn
   // echo refocuses exactly, so the normalized signal is 1 at every τ.

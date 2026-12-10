@@ -195,7 +195,7 @@ mod tests{
   fn test_are_spins_neighbors_rejects_nan_cutoffs(){
     let mut config = Config::from_toml_string(r##"
       structure.file = "./assets/TEMPO.pdb"
-      detected_spin.position = [28,29]
+      central_spin.position = [28,29]
       structure.radius = 73.5676
       conditions.magnetic_field = 1.2
       structure.replicate_unit_cell = false
@@ -220,7 +220,7 @@ mod tests{
     let tensors = HamiltonianTensors::generate(&mut rng, &structure, &config)
       .unwrap();
 
-    // Spins 1 and 2 are bath spins (0 is the detected spin).
+    // Spins 1 and 2 are bath spins (0 is the central spin).
     let (idx0, idx1) = (1, 2);
     assert!(are_spins_neighbors(idx0,idx1,&tensors,&structure,&config)
         .unwrap());

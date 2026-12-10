@@ -64,8 +64,8 @@ pub const SAVE_DIR_AUXILIARY_SIGNALS: &str = "auxiliary_signals";
 pub const SAVE_DIR_CLUSTER_SIGNALS: &str = "cluster_signals";
 pub const SAVE_FILE_BATH: &str = "bath";
 pub const SAVE_FILE_CLUSTERS: &str = "clusters";
-pub const SAVE_FILE_DET_SPIN_COOR: &str = "detected_spin";
-pub const SAVE_FILE_EXCHANGE_GROUPS: &str = "exchange_groups";
+pub const SAVE_FILE_CENTRAL_SPIN_COOR: &str = "central_spin";
+pub const SAVE_FILE_ROTORS: &str = "rotors";
 pub const SAVE_FILE_METHYL_PARTITIONS: &str = "methyl_partitions";
 /// The prefix of the orientation directories of an instance,
 /// `ori_theta_<θ>deg_phi_<φ>deg`.
@@ -89,17 +89,17 @@ const PATH_REPLICATE_UNIT_CELL: &str = "structure.replicate_unit_cell";
 #[derive(Debug,Clone,Default)]
 pub struct Config{
 
-  // Detected Spin
-  pub detected_population: Option<DetectedPopulation>,
-  pub detected_spin_frame: Option<DetFrame>,
-  pub detected_spin_g_matrix: Option<TensorSpecifier>,
-  pub detected_spin_identity: Option<Isotope>,
-  pub detected_spin_multiplicity: Option<usize>,
-  pub detected_spin_position: Option<DetectedSpinCoordinates>,
-  pub detected_spin_weight_tolerance: Option<f64>,
-  pub detected_spin_transition: Option<[usize;2]>,
+  // Central Spin
+  pub central_spin_population: Option<CentralSpinPopulation>,
+  pub central_spin_frame: Option<CentralSpinFrame>,
+  pub central_spin_g_matrix: Option<TensorSpecifier>,
+  pub central_spin_identity: Option<Isotope>,
+  pub central_spin_multiplicity: Option<usize>,
+  pub central_spin_position: Option<CentralSpinCoordinates>,
+  pub central_spin_weight_tolerance: Option<f64>,
+  pub central_spin_transition: Option<[usize;2]>,
   pub detection_operator: Option<DetectionOp>,
-  pub detected_spin_zerofield_coupling: Option<TensorSpecifier>,
+  pub central_spin_zerofield_coupling: Option<TensorSpecifier>,
   pub mean_fields: Option<bool>,
   pub pulses: HashMap::<String,CxMat>,
 
@@ -180,7 +180,7 @@ pub struct Config{
   pub write_bath_spins_pdb: Option<bool>,
   pub write_cluster_signals: Option<bool>,
   pub write_clusters: Option<bool>,
-  pub write_detected_spin: Option<bool>,
+  pub write_central_spin: Option<bool>,
   pub write_exchange_groups: Option<bool>,
   pub write_methyl_partitions: Option<bool>,
   pub write_orientation_grid: Option<bool>,
@@ -196,7 +196,7 @@ pub struct Config{
 
 
 /// The default allowed difference between one and the sum of the weights of 
-/// a detected spin probability grid.
+/// a central spin probability grid.
 pub const DEFAULT_SPIN_GRID_WEIGHT_TOLERANCE: f64 = 1e-9;
 
 /// The default allowed difference between one and the sum of the weights of 
@@ -346,8 +346,8 @@ impl Config{
       self.run_in_parallel = Some(true);
     }
 
-    if self.detected_spin_frame.is_none(){
-      self.detected_spin_frame = Some(DetFrame::Eigen);
+    if self.central_spin_frame.is_none(){
+      self.central_spin_frame = Some(CentralSpinFrame::Eigen);
     }
 
     if self.neighbor_cutoff_delta_zeeman.is_none(){
@@ -380,7 +380,7 @@ impl Config{
       (&mut self.write_bath_spins_pdb, false),
       (&mut self.write_cluster_signals, false),
       (&mut self.write_clusters, false),
-      (&mut self.write_detected_spin, true),
+      (&mut self.write_central_spin, true),
       (&mut self.write_exchange_groups, true),
       (&mut self.write_methyl_partitions, false),
       (&mut self.write_orientation_grid, true),
@@ -396,25 +396,25 @@ impl Config{
     }
 
 
-    self.set_detected_spin()
+    self.set_central_spin()
   }
   //----------------------------------------------------------------------------
-  // This function sets the detected spin.
-  fn set_detected_spin(&mut self) -> Result<(),CluEError>{
+  // This function sets the central spin.
+  fn set_central_spin(&mut self) -> Result<(),CluEError>{
 
-    if self.detected_spin_identity.is_none(){
-      self.detected_spin_identity = Some(Isotope::Electron);
+    if self.central_spin_identity.is_none(){
+      self.central_spin_identity = Some(Isotope::Electron);
     }
-    if self.detected_spin_multiplicity.is_none(){
-      let Some(spin) = self.detected_spin_identity else{
-        return Err(CluEError::NoDetectedSpinIdentity);
+    if self.central_spin_multiplicity.is_none(){
+      let Some(spin) = self.central_spin_identity else{
+        return Err(CluEError::NoCentralSpinIdentity);
       };
-      self.detected_spin_multiplicity = Some(spin.spin_multiplicity());
+      self.central_spin_multiplicity = Some(spin.spin_multiplicity());
     }
 
     // Set g-matrix
-    if self.detected_spin_g_matrix.is_none(){
-      self.detected_spin_g_matrix = Some(TensorSpecifier::Eig(EigSpecifier{
+    if self.central_spin_g_matrix.is_none(){
+      self.central_spin_g_matrix = Some(TensorSpecifier::Eig(EigSpecifier{
         values: Some([ELECTRON_G,ELECTRON_G,ELECTRON_G]),
         x_axis: Some(VectorSpecifier::Vector(Vector3D::from([1.0, 0.0, 0.0]))),
         y_axis: Some(VectorSpecifier::Vector(Vector3D::from([0.0, 1.0, 0.0]))),
@@ -423,46 +423,46 @@ impl Config{
         stevens: false,
       }));
     }
-    if self.detected_spin_multiplicity.is_none() {
-      self.detected_spin_multiplicity = match self.detected_spin_identity{
+    if self.central_spin_multiplicity.is_none() {
+      self.central_spin_multiplicity = match self.central_spin_identity{
         Some(isotope) => Some(isotope.spin_multiplicity()),
-        None => return Err(CluEError::NoDetectedSpinIdentity),
+        None => return Err(CluEError::NoCentralSpinIdentity),
       };
     };
 
-    if self.detected_spin_transition.is_none(){
-      let Some(s) = self.detected_spin_multiplicity else{
-        return Err(CluEError::NoDetectedSpinMultiplicity);
+    if self.central_spin_transition.is_none(){
+      let Some(s) = self.central_spin_multiplicity else{
+        return Err(CluEError::NoCentralSpinMultiplicity);
       };
 
       if s == 2{
-        self.detected_spin_transition = Some([s/2 - 1,s/2]);
+        self.central_spin_transition = Some([s/2 - 1,s/2]);
       }
     }
 
     self.check_particle_configs()?;
 
-    self.check_detected_spin_grid()?;
+    self.check_central_spin_grid()?;
 
     self.check_orientation_grid()?;
 
     Ok(())
   }
   //----------------------------------------------------------------------------
-  // This function checks that the weights of a detected spin probability
-  // grid sum to one within detected_spin.weight_tolerance, and normalizes
+  // This function checks that the weights of a central spin probability
+  // grid sum to one within central_spin.weight_tolerance, and normalizes
   // them.
   // A message is printed when normalizing changes the weights by more 
   // than floating point rounding.
   // `!(... <= tolerance)` is intended: a NaN sum is rejected.
   #[allow(clippy::neg_cmp_op_on_partial_ord)]
-  fn check_detected_spin_grid(&mut self) -> Result<(),CluEError>{
-    let Some(DetectedSpinCoordinates::ProbabilityDistribution(grid)) 
-      = &mut self.detected_spin_position else{
+  fn check_central_spin_grid(&mut self) -> Result<(),CluEError>{
+    let Some(CentralSpinCoordinates::ProbabilityDistribution(grid)) 
+      = &mut self.central_spin_position else{
       return Ok(());
     };
 
-    let tolerance = self.detected_spin_weight_tolerance
+    let tolerance = self.central_spin_weight_tolerance
       .unwrap_or(DEFAULT_SPIN_GRID_WEIGHT_TOLERANCE);
     if !(0.0..1.0).contains(&tolerance){
       return Err(CluEError::InvalidSpinGridWeightTolerance(tolerance));
@@ -481,7 +481,7 @@ impl Config{
     // Differences up to this size are floating point rounding.
     const ROUNDING: f64 = 1e-12;
     if (sum - 1.0).abs() > ROUNDING{
-      clue_println!("The weights of the detected spin grid sum to {}; \
+      clue_println!("The weights of the central spin grid sum to {}; \
 they were normalized to sum to one.", sum);
     }
     Ok(())
@@ -697,7 +697,7 @@ they were normalized to ({}).", label, original, sum, list(abundances));
     for switch in [&mut config.write_auxiliary_signals,
       &mut config.write_bath, &mut config.write_bath_spins_pdb,
       &mut config.write_cluster_signals, &mut config.write_clusters,
-      &mut config.write_detected_spin,
+      &mut config.write_central_spin,
       &mut config.write_exchange_groups, &mut config.write_methyl_partitions,
       &mut config.write_orientation_grid,
       &mut config.write_orientation_signals,
@@ -819,7 +819,7 @@ they were normalized to ({}).", label, original, sum, list(abundances));
   /// This function tries to build a `Vec::<(usize,usize)>`, where
   /// the first `usize` is the PDB serial number and the second `usize` 
   /// is the partinioning block id.  
-  /// Block 0 is reserved for the detected spin.
+  /// Block 0 is reserved for the central spin.
   pub fn get_partition_table(&self) 
       -> Result<Vec::<(usize,usize)>,CluEError>
   {
@@ -879,7 +879,7 @@ pub enum DetectionOp{
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 #[derive(Debug,Clone,PartialEq)]
-pub enum DetectedPopulation{
+pub enum CentralSpinPopulation{
   Matrix(CxMat),
   S(SpinOp),
   Thermal,  
@@ -899,16 +899,16 @@ pub enum ClusterSource{
 
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
-/// `DetectedSpinCoordinates` lists options for indicating the coordinates
-/// of the detected spin.
+/// `CentralSpinCoordinates` lists options for indicating the coordinates
+/// of the central spin.
 #[derive(Debug,Clone,PartialEq)]
-pub enum DetectedSpinCoordinates{
+pub enum CentralSpinCoordinates{
   CentroidOverGroup(Vec::<String>),
   CentroidOverSerials(Vec::<u32>),
   XYZ(Vector3D),
   ProbabilityDistribution(IntegrationGrid),
 }
-impl DetectedSpinCoordinates{
+impl CentralSpinCoordinates{
   pub fn from_toml_value(value: toml::Value, unit_of_distance: f64) 
       -> Result<Self,CluEError> 
   {
@@ -920,7 +920,7 @@ impl DetectedSpinCoordinates{
         Ok(Self::ProbabilityDistribution(int_grid))
       },
       other => Err(CluEError::InvalidTOMLValue(
-            "detected_spin.position".to_string(),
+            "central_spin.position".to_string(),
             "an array or a csv file name".to_string(),
             other.type_str().to_string())),
     }
@@ -931,11 +931,11 @@ impl DetectedSpinCoordinates{
   {
 
     if array.is_empty(){
-      return Err(CluEError::InvalidTOMLValue("detected_spin.position".to_string(),
+      return Err(CluEError::InvalidTOMLValue("central_spin.position".to_string(),
             "a non-empty array".to_string(), "an empty array".to_string()));
     }
     if !are_all_same_type(&array){
-      return Err(CluEError::InvalidTOMLValue("detected_spin.position".to_string(),
+      return Err(CluEError::InvalidTOMLValue("central_spin.position".to_string(),
             "an array whose elements have the same type".to_string(),
             "an array of mixed types".to_string()));
     }
@@ -947,19 +947,19 @@ impl DetectedSpinCoordinates{
         for value in array.iter(){
           let toml::Value::Array(a) = value else{
             return Err(CluEError::InvalidTOMLValue(
-                  "detected_spin.position".to_string(),
+                  "central_spin.position".to_string(),
                   "a row [x, y, z, weight] of four floats".to_string(),
                   value.to_string()));
           };
           if a.len() != 4{
             return Err(CluEError::InvalidTOMLValue(
-                  "detected_spin.position".to_string(),
+                  "central_spin.position".to_string(),
                   "a row [x, y, z, weight] of four floats".to_string(),
                   value.to_string()));
           }
           if !are_all_same_type(a){
             return Err(CluEError::InvalidTOMLValue(
-                  "detected_spin.position".to_string(),
+                  "central_spin.position".to_string(),
                   "a row [x, y, z, weight] of four floats".to_string(),
                   value.to_string()));
           }
@@ -967,7 +967,7 @@ impl DetectedSpinCoordinates{
               = (a[0].as_float(), a[1].as_float(),a[2].as_float()
               ,a[3].as_float()) else{
             return Err(CluEError::InvalidTOMLValue(
-                  "detected_spin.position".to_string(),
+                  "central_spin.position".to_string(),
                   "a row [x, y, z, weight] of four floats".to_string(),
                   value.to_string()));
           };
@@ -995,7 +995,7 @@ impl DetectedSpinCoordinates{
           let Some(n) = v.as_integer().and_then(|n| u32::try_from(n).ok())
           else{
             return Err(CluEError::InvalidTOMLValue(
-                  format!("detected_spin.position[{}]",ii),
+                  format!("central_spin.position[{}]",ii),
                   "a serial number 0 <= n <= 4294967295".to_string(),
                   v.to_string()));
           };
@@ -1016,7 +1016,7 @@ impl DetectedSpinCoordinates{
         Ok(Self::CentroidOverGroup(vec))
       },
       _ => Err(CluEError::InvalidTOMLValue(
-            "detected_spin.position".to_string(),
+            "central_spin.position".to_string(),
             "an array of floats [x, y, z], of serial numbers, of group names, \
 or of rows [x, y, z, weight]".to_string(),
             format!("an array of {}", array[0].type_str()))),
@@ -1027,14 +1027,14 @@ or of rows [x, y, z, weight]".to_string(),
 
 
 //------------------------------------------------------------------------------
-// This function returns a message for a detected spin position given as 
+// This function returns a message for a central spin position given as 
 // three integers, which are read as serial numbers, but may have been meant
 // as coordinates.
 fn serial_position_message(serials: &[u32]) -> Option<String>{
   let [a, b, c] = serials else{
     return None;
   };
-  Some(format!("detected_spin.position = [{a}, {b}, {c}] contains integers, \
+  Some(format!("central_spin.position = [{a}, {b}, {c}] contains integers, \
 so it is read as the centroid of the atoms with serial numbers {a}, {b}, and \
 {c}; to give coordinates, write them with decimal points, for example \
 [{a}.0, {b}.0, {c}.0]."))
@@ -1042,11 +1042,12 @@ so it is read as the centroid of the atoms with serial numbers {a}, {b}, and \
 //------------------------------------------------------------------------------
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
-/// `DetFrame` is the basis in which `detected_spin` matrices and operator
-/// names (`density_matrix`, `detection_operator`, and `pulses`) are read.
+/// `CentralSpinFrame` is the basis in which `central_spin` matrices and
+/// operator names (`density_matrix`, `detection_operator`, and `pulses`) are
+/// read.
 /// - `Zeeman`: index i is |m_S = S - i⟩, so index 0 is m_S = +S.
 /// - `Eigen` (the default): the eigenbasis of the non-interacting 
-///   detected-spin Hamiltonian at each orientation, in descending energy 
+///   central-spin Hamiltonian at each orientation, in descending energy 
 ///   order: index i is level m-1-i, so the ground state is the bottom-right
 ///   element. For an electron whose eigenstates are its Zeeman states, the
 ///   two frames are identical. With degenerate levels the eigen frame is
@@ -1056,7 +1057,7 @@ so it is read as the centroid of the atoms with serial numbers {a}, {b}, and \
 /// levels (0 = ground state) in both frames, and the thermal density 
 /// matrix does not depend on the frame.
 #[derive(Debug,Clone,PartialEq)]
-pub enum DetFrame{
+pub enum CentralSpinFrame{
   Eigen,
   Zeeman,  
 }
@@ -1407,9 +1408,9 @@ impl Config{
       self.set_from_structure_toml(structure, unit_of_distance)?;
     }
 
-    // [detected_spin]
-    if let Some(detected_spin) = config_toml.detected_spin{
-      self.set_from_detected_spin_toml(detected_spin, unit_of_distance,
+    // [central_spin]
+    if let Some(central_spin) = config_toml.central_spin{
+      self.set_from_central_spin_toml(central_spin, unit_of_distance,
           unit_of_energy)?;
     }
 
@@ -1425,8 +1426,7 @@ impl Config{
             group.clone(),unit_of_distance,unit_of_energy)?;
       }
       // A group without require or forbid selects no atoms, so its
-      // settings would be ignored without notice. Entries with the same
-      // name are merged by now, so one of them having a selection suffices.
+      // settings would be ignored without notice.
       for particle_config in self.particles.iter(){
         if particle_config.filter.is_none(){
           return Err(CluEError::GroupHasNoSelection(
@@ -1526,62 +1526,62 @@ impl Config{
     Ok(())
   }
   //----------------------------------------------------------------------------
-  // This function sets the fields read from the [detected_spin] table.
-  fn set_from_detected_spin_toml(&mut self, 
-      mut detected_spin: DetectedSpinTOML,
+  // This function sets the fields read from the [central_spin] table.
+  fn set_from_central_spin_toml(&mut self, 
+      mut central_spin: CentralSpinTOML,
       unit_of_distance: f64, unit_of_energy: f64) -> Result<(),CluEError>
   {
-    if let Some(frame) = detected_spin.frame{
+    if let Some(frame) = central_spin.frame{
       match frame.as_str(){
-        KEY_DET_FRAME_EIGEN 
-            => self.detected_spin_frame = Some(DetFrame::Eigen),
-        KEY_DET_FRAME_ZEEMAN 
-            => self.detected_spin_frame = Some(DetFrame::Zeeman),
+        KEY_CENTRAL_SPIN_FRAME_EIGEN 
+            => self.central_spin_frame = Some(CentralSpinFrame::Eigen),
+        KEY_CENTRAL_SPIN_FRAME_ZEEMAN 
+            => self.central_spin_frame = Some(CentralSpinFrame::Zeeman),
         _ => return Err(CluEError::InvalidDetectionFrame(frame.to_string())),
       }
     }
-    if let Some(toml_value) = detected_spin.g_matrix{
-      self.detected_spin_g_matrix 
+    if let Some(toml_value) = central_spin.g_matrix{
+      self.central_spin_g_matrix 
         = Some(TensorSpecifier::from_toml_value(toml_value,1.0,
-              "detected_spin.g_matrix")?);
+              "central_spin.g_matrix")?);
     }
     
-    if let Some(toml_value) = detected_spin.zerofield{
-      self.detected_spin_zerofield_coupling 
+    if let Some(toml_value) = central_spin.zerofield{
+      self.central_spin_zerofield_coupling 
         = Some(TensorSpecifier::from_toml_value(toml_value,unit_of_energy,
-              "detected_spin.zerofield")?);
+              "central_spin.zerofield")?);
     }
     
-    if let Some(spin_id) = &detected_spin.identity{                          
-      self.detected_spin_identity =  Some(Isotope::from(spin_id)?);
+    if let Some(spin_id) = &central_spin.identity{                          
+      self.central_spin_identity =  Some(Isotope::from(spin_id)?);
     }
-    if let Some(spin_mult) = detected_spin.multiplicity{
-      self.detected_spin_multiplicity = Some(spin_mult);
+    if let Some(spin_mult) = central_spin.multiplicity{
+      self.central_spin_multiplicity = Some(spin_mult);
     }
 
-    if let Some(toml_value) = detected_spin.position{
-      self.detected_spin_position 
-        = Some(DetectedSpinCoordinates::from_toml_value(
+    if let Some(toml_value) = central_spin.position{
+      self.central_spin_position 
+        = Some(CentralSpinCoordinates::from_toml_value(
               toml_value,unit_of_distance)? );
     }
 
-    if detected_spin.weight_tolerance.is_some(){
-      self.detected_spin_weight_tolerance = detected_spin.weight_tolerance;
+    if central_spin.weight_tolerance.is_some(){
+      self.central_spin_weight_tolerance = central_spin.weight_tolerance;
     }
 
-    if detected_spin.transition.is_some(){
+    if central_spin.transition.is_some(){
       mem::swap(
-          &mut self.detected_spin_transition, 
-          &mut detected_spin.transition);
+          &mut self.central_spin_transition, 
+          &mut central_spin.transition);
     }
-    if let Some(det_op) = detected_spin.detection_operator{
+    if let Some(det_op) = central_spin.detection_operator{
       match det_op{
         toml::Value::Array(array) => {
 
           if let toml::Value::Integer(_) = array[0]{
             if array.len() != 2{
               return Err(CluEError::InvalidTOMLValue(
-                    "detected_spin.detection_operator".to_string(),
+                    "central_spin.detection_operator".to_string(),
                     "a transition [i, j] of two integers".to_string(),
                     format!("an array of length {}", array.len())));
             }
@@ -1599,27 +1599,29 @@ impl Config{
           self.detection_operator = Some(DetectionOp::S(sop));
         },
         other => return Err(CluEError::InvalidTOMLValue(
-              "detected_spin.detection_operator".to_string(),
+              "central_spin.detection_operator".to_string(),
               "a transition [i, j], a matrix, or a spin operator name"
               .to_string(), other.type_str().to_string())),
       }
     }
-    if let Some(rho) = detected_spin.density_matrix{
+    if let Some(rho) = central_spin.density_matrix{
       match rho{
         toml::Value::Array(array) => {
           let op = cxmat_from_toml_array(array.clone())?;
-          self.detected_population = Some(DetectedPopulation::Matrix(op));
+          self.central_spin_population
+            = Some(CentralSpinPopulation::Matrix(op));
         },
         toml::Value::String(s) => {
           if s == KEY_DENSITY_MATRIX_THERMAL{
-             self.detected_population = Some(DetectedPopulation::Thermal);
+             self.central_spin_population
+               = Some(CentralSpinPopulation::Thermal);
           }else{
             let sop = SpinOp::from_str(&s)?;
-            self.detected_population = Some(DetectedPopulation::S(sop));
+            self.central_spin_population = Some(CentralSpinPopulation::S(sop));
           }
         },
         other => return Err(CluEError::InvalidTOMLValue(
-              "detected_spin.density_matrix".to_string(),
+              "central_spin.density_matrix".to_string(),
               format!("a matrix, \"{}\", or a spin operator name",
                 KEY_DENSITY_MATRIX_THERMAL), other.type_str().to_string())),
       }
@@ -1627,8 +1629,8 @@ impl Config{
 
     // The rank limit also applies to the bath spins
     // (`build_spin_hamiltonian()`, `ClusterSpinOperators::new()`).
-    if detected_spin.max_spherical_tensor_rank.is_some(){
-      self.max_spherical_tensor_rank = detected_spin.max_spherical_tensor_rank;
+    if central_spin.max_spherical_tensor_rank.is_some(){
+      self.max_spherical_tensor_rank = central_spin.max_spherical_tensor_rank;
     }
 
     Ok(())
@@ -1725,11 +1727,18 @@ impl Config{
 
     }
     else if clustering.partitioning 
-        == Some(KEY_PARTITION_EX_GROUPS.to_string())
+        == Some(KEY_PARTITION_ROTORS.to_string())
     {
       self.partitioning 
           = Some(PartitioningMethod::ExchangeGroupsAndParticles);
 
+    }
+    else if clustering.partitioning
+        == Some(OLD_PARTITION_EX_GROUPS.to_string())
+    {
+      return Err(CluEError::RenamedPartitioningMethod(
+            OLD_PARTITION_EX_GROUPS.to_string(),
+            KEY_PARTITION_ROTORS.to_string()));
     }
     else if clustering.partitioning
         == Some(KEY_PARTITION_KMEANS.to_string())
@@ -1773,8 +1782,8 @@ impl Config{
           = Some(PartitionTableConfig::from_toml_value(p_table)?); 
     }
 
-    if clustering.connect_exchange_groups.is_some(){
-      self.connect_exchange_groups = clustering.connect_exchange_groups;
+    if clustering.connect_rotors.is_some(){
+      self.connect_exchange_groups = clustering.connect_rotors;
     }
 
     if let Some(pair_cutoffs) = &clustering.pair_cutoffs{
@@ -1826,8 +1835,8 @@ impl Config{
       (output.bath_spins, &mut self.write_bath_spins_pdb),
       (output.cluster_signals, &mut self.write_cluster_signals),
       (output.clusters, &mut self.write_clusters),
-      (output.detected_spin, &mut self.write_detected_spin),
-      (output.exchange_groups, &mut self.write_exchange_groups),
+      (output.central_spin, &mut self.write_central_spin),
+      (output.rotors, &mut self.write_exchange_groups),
       (output.methyl_partitions, &mut self.write_methyl_partitions),
       (output.orientation_grid, &mut self.write_orientation_grid),
       (output.orientation_signals, &mut self.write_orientation_signals),
@@ -1908,7 +1917,7 @@ mod tests{
       structure.clash_distance = 0.1
       structure.clash_distance_pbc = 0.1
       run.cluster_batch_size = 20000
-      cluster_expansion.clustering.connect_exchange_groups = true
+      cluster_expansion.clustering.connect_rotors = true
       cluster_expansion.method = "cce"
       cluster_expansion.clustering.file = "clusters_file.toml"
       structure.file = "../../assets/TEMPO_wat_gly_70A.pdb"
@@ -1917,7 +1926,7 @@ mod tests{
       cluster_expansion.clustering.max_spins = 8
       run.number_runs = 2
       structure.replicate_unit_cell = false    
-      cluster_expansion.clustering.partitioning = "exchange_groups"
+      cluster_expansion.clustering.partitioning = "rotors"
       cluster_expansion.clustering.partition_table = [
         1,1,
         2,1,
@@ -1945,7 +1954,7 @@ mod tests{
         grid = "lebedev"
         number = 170
 
-      [detected_spin]
+      [central_spin]
       #position = [28,29] # centroid over serials
       position = [1.0, 2.0, 3.0]
       g_matrix.values = [2.0097, 2.0064, 2.0025]
@@ -1959,7 +1968,7 @@ mod tests{
       bath_spins = true
       cluster_signals = true
       clusters = true
-      exchange_groups = true
+      rotors = true
       methyl_partitions = true
       orientation_signals = true
       sans_spin_signals = true
@@ -2008,8 +2017,7 @@ mod tests{
         
         cosubstitute = "same_molecule"
 
-        1H.abundance = 0.5
-        2H.abundance = 0.5
+        isotopes = {1H = 0.5, 2H = 0.5}
 
         [groups.require]
           elements = ["H"]
@@ -2026,7 +2034,7 @@ mod tests{
     assert_eq!(config.cluster_batch_size,Some(20000));
     assert_eq!(config.cluster_method,Some(ClusterMethod::CCE));
 
-    let g_matrix = match config.detected_spin_g_matrix.unwrap(){
+    let g_matrix = match config.central_spin_g_matrix.unwrap(){
       TensorSpecifier::Eig(eig_specifier) => eig_specifier.clone(),
       _ => panic!("Expected TensorSpecifier::Eig(eig_specifier)."),
     };
@@ -2043,12 +2051,12 @@ mod tests{
             SecondaryParticleFilter::Filter, "tempo_c19".to_string(),
             )));
 
-    assert_eq!(config.detected_spin_identity, Some(Isotope::Electron));
-    assert_eq!(config.detected_spin_multiplicity, Some(2));
-    //assert_eq!(config.detected_spin_position,
-    //    Some(DetectedSpinCoordinates::CentroidOverSerials(vec![28,29])));
-    assert_eq!(config.detected_spin_position,
-        Some(DetectedSpinCoordinates::XYZ(Vector3D { 
+    assert_eq!(config.central_spin_identity, Some(Isotope::Electron));
+    assert_eq!(config.central_spin_multiplicity, Some(2));
+    //assert_eq!(config.central_spin_position,
+    //    Some(CentralSpinCoordinates::CentroidOverSerials(vec![28,29])));
+    assert_eq!(config.central_spin_position,
+        Some(CentralSpinCoordinates::XYZ(Vector3D { 
             elements: [1.0*ANGSTROM, 2.0*ANGSTROM, 3.0*ANGSTROM] }))
     );
     assert_eq!(config.structure_files, Some(vec![StructureFileSpec{
@@ -2089,7 +2097,7 @@ mod tests{
     assert_eq!(config.write_sans_spin_signals, Some(true));
     assert_eq!(config.write_tensors, Some(false));
     // The switches that are not set take their defaults.
-    assert_eq!(config.write_detected_spin, Some(true));
+    assert_eq!(config.write_central_spin, Some(true));
     assert_eq!(config.write_orientation_grid, Some(true));
     assert_eq!(config.write_partition_table, Some(false));
     assert_eq!(config.write_primary_cell_pdb, Some(true));
@@ -2198,7 +2206,7 @@ mod tests{
         clash_distance = 0.5
         clash_distance_pbc = 0.25
 
-        [detected_spin]
+        [central_spin]
         position = [0.0, 0.0, 0.0]
         max_spherical_tensor_rank = 4
 
@@ -2226,7 +2234,7 @@ mod tests{
         kmeans_size = 4
         kmeans_iter_cap = 50
         partition_table = [1, 1, 2, 1]
-        connect_exchange_groups = true
+        connect_rotors = true
 
         [cluster_expansion.clustering.pair_cutoffs]
         distance = 1
@@ -2246,8 +2254,8 @@ mod tests{
         bath_spins = false
         cluster_signals = true
         clusters = true
-        detected_spin = false
-        exchange_groups = false
+        central_spin = false
+        rotors = false
         methyl_partitions = true
         orientation_grid = false
         orientation_signals = false
@@ -2270,7 +2278,7 @@ mod tests{
     assert!(close(config.clash_distance.unwrap(), 0.5e-9));
     assert!(close(config.clash_distance_pbc.unwrap(), 0.25e-9));
 
-    // [detected_spin] and [conditions]
+    // [central_spin] and [conditions]
     assert_eq!(config.max_spherical_tensor_rank, Some(4));
     assert!(close(config.magnetic_field.as_ref().unwrap().z(), 0.35));
     assert_eq!(config.temperature, Some(80.0));
@@ -2312,7 +2320,7 @@ mod tests{
     assert_eq!(config.output_directory, Some("out".to_string()));
     assert_eq!([config.write_auxiliary_signals, config.write_bath,
         config.write_bath_spins_pdb, config.write_cluster_signals,
-        config.write_clusters, config.write_detected_spin, 
+        config.write_clusters, config.write_central_spin, 
         config.write_exchange_groups,
         config.write_methyl_partitions, config.write_orientation_grid,
         config.write_orientation_signals, config.write_partition_table,
@@ -2382,22 +2390,8 @@ mod tests{
     assert_eq!(config.particles[0].filter, Some(
         crate::structure::particle_filter::ParticleFilter::new()));
 
-    // One entry of a group with a selection is enough.
-    let config = Config::from_toml_string(r##"
-        [[groups]]
-        name = "g"
-        cells = "primary"
-        [[groups]]
-        name = "g"
-        require.elements = "H"
-        "##).unwrap();
-    assert_eq!(config.particles[0].cell_type,
-        crate::config::particle_config::CellType::PrimaryCell);
-    assert!(config.particles[0].filter.is_some());
-
     // cells = "asymmetric": a primary cell group whose filter is restricted
-    // to the asymmetric unit, whether cells comes before or after require,
-    // in the same entry or in another one with the same name.
+    // to the asymmetric unit, whether cells comes before or after require.
     let mut expected =
       crate::structure::particle_filter::ParticleFilter::new();
     expected.elements = vec![Element::Hydrogen];
@@ -2405,10 +2399,6 @@ mod tests{
     for groups in [
       "cells = \"asymmetric\"\nrequire.elements = \"H\"",
       "require.elements = \"H\"\ncells = \"asymmetric\"",
-      "cells = \"asymmetric\"\n[[groups]]\nname = \"g\"\n\
-require.elements = \"H\"",
-      "require.elements = \"H\"\n[[groups]]\nname = \"g\"\n\
-cells = \"asymmetric\"",
     ]{
       let config = Config::from_toml_string(&format!(
             "[[groups]]\nname = \"g\"\n{}", groups)).unwrap();
@@ -2419,35 +2409,19 @@ cells = \"asymmetric\"",
       assert_eq!(config.particles[0].filter.as_ref(), Some(&expected),
           "{}", groups);
     }
-    // A later cells value of the same group lifts the restriction.
-    let config = Config::from_toml_string(r##"
-        [[groups]]
-        name = "g"
-        cells = "asymmetric"
-        require.elements = "H"
-        [[groups]]
-        name = "g"
-        cells = "primary"
-        "##).unwrap();
-    assert!(!config.particles[0].filter.as_ref().unwrap().asymmetric_unit);
-
-    // Entries with the same name add to the filter; 
-    // a later value of the same key replaces the earlier one.
-    let config = Config::from_toml_string(r##"
-        [[groups]]
-        name = "g"
-        require.elements = "H"
-        require.distance = [1.0, 5.0]
-        [[groups]]
-        name = "g"
-        forbid.residues = "SOL"
-        require.distance = [0.0, 3.0]
-        "##).unwrap();
-    let filter = config.particles[0].filter.as_ref().unwrap();
-    assert_eq!(filter.elements, vec![crate::elements::Element::Hydrogen]);
-    assert_eq!(filter.not_residues, vec!["SOL".to_string()]);
-    assert_eq!(filter.not_within_distance, None);
-    assert_eq!(filter.within_distance, Some(3e-10));
+    // Group names must be unique: entries with the same name are an error,
+    // whichever keys each entry has.
+    for (first, second) in [
+      ("cells = \"primary\"", "require.elements = \"H\""),
+      ("require.elements = \"H\"", "cells = \"primary\""),
+      ("require.elements = \"H\"", "forbid.residues = \"SOL\""),
+    ]{
+      let result = Config::from_toml_string(&format!(
+            "[[groups]]\nname = \"g\"\n{}\n[[groups]]\nname = \"h\"\n\
+require = {{}}\n[[groups]]\nname = \"g\"\n{}", first, second));
+      assert_eq!(result.err(), Some(CluEError::DuplicateGroupName(s("g"))),
+          "{} / {}", first, second);
+    }
   }
   //----------------------------------------------------------------------------
   // This function reads a config with one group "g" with the settings 
@@ -2470,7 +2444,7 @@ cells = \"asymmetric\"",
   fn test_isotope_abundances_sum_to_one(){
     // Abundances within the tolerance of one are normalized.
     let config = config_with_group(
-        "1H.abundance = 0.1\n2H.abundance = 0.2\n3H.abundance = 0.7")
+        "isotopes = {1H = 0.1, 2H = 0.2, 3H = 0.7}")
       .unwrap();
     let abundances = abundances_of_group(&config);
     let sum = 0.1 + 0.2 + 0.7;
@@ -2479,7 +2453,7 @@ cells = \"asymmetric\"",
     }
 
     // Rounded table values need a larger tolerance.
-    let settings = "12C.abundance = 0.9893\n13C.abundance = 0.0106";
+    let settings = "isotopes = {12C = 0.9893, 13C = 0.0106}";
     assert!(matches!(config_with_group(settings),
           Err(CluEError::IsotopeAbundancesDoNotSumToOne(group,_,_,tol))
           if group == "g" && tol == 1e-9));
@@ -2492,8 +2466,8 @@ cells = \"asymmetric\"",
     assert!((abundances[0].1 + abundances[1].1 - 1.0).abs() < 1e-15);
 
     // Abundances that do not sum to one are errors.
-    for settings in ["13C.abundance = 0.3", 
-        "13C.abundance = 0.8\n12C.abundance = 0.8"]
+    for settings in ["isotopes = {13C = 0.3}", 
+        "isotopes = {13C = 0.8, 12C = 0.8}"]
     {
       assert!(matches!(config_with_group(settings),
             Err(CluEError::IsotopeAbundancesDoNotSumToOne(group,_,_,_))
@@ -2515,16 +2489,16 @@ cells = \"asymmetric\"",
   #[test]
   fn test_invalid_isotope_abundances(){
     assert_eq!(config_with_group(
-          "12C.abundance = 1.2\n13C.abundance = -0.2").err(),
+          "isotopes = {12C = 1.2, 13C = -0.2}").err(),
         Some(CluEError::InvalidIsotopeAbundance("g".to_string(),
             "13C".to_string(), -0.2)));
     assert!(matches!(config_with_group(
-          "12C.abundance = nan\n13C.abundance = 0.5"),
+          "isotopes = {12C = nan, 13C = 0.5}"),
           Err(CluEError::InvalidIsotopeAbundance(..))));
 
     for tolerance in ["-1.0", "1.0", "1.5", "nan"]{
       assert!(matches!(config_with_group(&format!(
-            "12C.abundance = 1.0\nabundance_tolerance = {}", tolerance)),
+            "isotopes = {{12C = 1.0}}\nabundance_tolerance = {}", tolerance)),
             Err(CluEError::InvalidAbundanceTolerance(..))), "{}", tolerance);
     }
 
@@ -2535,17 +2509,48 @@ cells = \"asymmetric\"",
   }
   //----------------------------------------------------------------------------
   #[test]
-  fn test_detected_spin_grid_weights(){
+  fn test_isotopes_table(){
+    // The abundances are in Isotope::iter() order, whatever the order in
+    // the table, since the isotopes are sampled in this order.
+    let config = config_with_group("isotopes = {2H = 0.3, 1H = 0.7}")
+      .unwrap();
+    assert_eq!(abundances_of_group(&config),
+        vec![(Isotope::Hydrogen1, 0.7), (Isotope::Hydrogen2, 0.3)]);
+
+    // Integers are read as floats.
+    let config = config_with_group("isotopes = {13C = 1}").unwrap();
+    assert_eq!(abundances_of_group(&config), vec![(Isotope::Carbon13, 1.0)]);
+    let config = config_with_group("isotopes = {12C = 0, 13C = 1}").unwrap();
+    assert_eq!(abundances_of_group(&config),
+        vec![(Isotope::Carbon12, 0.0), (Isotope::Carbon13, 1.0)]);
+
+    // An isotope table without an abundance does not add one.
+    let config = config_with_group("isotopes = {1H = 1.0}
+2H.active = false")
+      .unwrap();
+    assert_eq!(abundances_of_group(&config), vec![(Isotope::Hydrogen1, 1.0)]);
+
+    let s = |x: &str| x.to_string();
+    assert_eq!(config_with_group("isotopes = {2H = \"0.5\"}").err(),
+        Some(CluEError::InvalidTOMLValue(s("group \"g\": isotopes.2H"),
+            s("a number"), s("string"))));
+    assert_eq!(config_with_group("isotopes = 1.0").err(),
+        Some(CluEError::InvalidTOMLValue(s("group \"g\": isotopes"),
+            s("a table of isotope abundances"), s("float"))));
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_central_spin_grid_weights(){
     let config_with_grid = |weights: [&str;2], tolerance: &str|{
       Config::from_toml_string(&format!(r##"
-          [detected_spin]
+          [central_spin]
           position = [[0.0, 0.0, 0.0, {}], [1.0, 0.0, 0.0, {}]]
           {}
           "##, weights[0], weights[1], tolerance))
     };
     let weights_of = |config: &Config| -> Vec::<f64>{
-      let Some(DetectedSpinCoordinates::ProbabilityDistribution(grid))
-        = &config.detected_spin_position else{ panic!("no grid"); };
+      let Some(CentralSpinCoordinates::ProbabilityDistribution(grid))
+        = &config.central_spin_position else{ panic!("no grid"); };
       grid.weights.clone()
     };
 
@@ -2564,7 +2569,7 @@ cells = \"asymmetric\"",
     for w in weights_of(&config){
       assert!((w - 0.5).abs() < 1e-15);
     }
-    assert_eq!(config.detected_spin_weight_tolerance, Some(0.2));
+    assert_eq!(config.central_spin_weight_tolerance, Some(0.2));
 
     for tolerance in ["-1.0", "1.0", "nan"]{
       assert!(matches!(config_with_grid(["0.5","0.5"],
@@ -2575,12 +2580,12 @@ cells = \"asymmetric\"",
 
     // Positions that are not grids ignore the tolerance.
     let config = Config::from_toml_string(r##"
-        [detected_spin]
+        [central_spin]
         position = [1.0, 2.0, 3.0]
         weight_tolerance = 1.5
         "##).unwrap();
-    assert!(matches!(config.detected_spin_position,
-          Some(DetectedSpinCoordinates::XYZ(_))));
+    assert!(matches!(config.central_spin_position,
+          Some(CentralSpinCoordinates::XYZ(_))));
   }
   //----------------------------------------------------------------------------
   #[test]
@@ -2657,22 +2662,22 @@ cells = \"asymmetric\"",
   }
   //----------------------------------------------------------------------------
   #[test]
-  fn test_detected_spin_position_unit_of_distance(){
+  fn test_central_spin_position_unit_of_distance(){
     // Coordinates are in unit_of_distance, as grid points are.
     let config = Config::from_toml_string(r##"
         units.distance = "nm"
-        detected_spin.position = [1.0, 2.0, 3.0]
+        central_spin.position = [1.0, 2.0, 3.0]
         "##).unwrap();
-    assert_eq!(config.detected_spin_position,
-        Some(DetectedSpinCoordinates::XYZ(
+    assert_eq!(config.central_spin_position,
+        Some(CentralSpinCoordinates::XYZ(
             Vector3D::from([10.0, 20.0, 30.0]).scale(ANGSTROM))));
 
     let config = Config::from_toml_string(r##"
         units.distance = "nm"
-        detected_spin.position = [[1.0, 2.0, 3.0, 1.0]]
+        central_spin.position = [[1.0, 2.0, 3.0, 1.0]]
         "##).unwrap();
-    let Some(DetectedSpinCoordinates::ProbabilityDistribution(grid))
-      = config.detected_spin_position else{ panic!("no grid"); };
+    let Some(CentralSpinCoordinates::ProbabilityDistribution(grid))
+      = config.central_spin_position else{ panic!("no grid"); };
     assert_eq!(grid.xyz(0).unwrap(),
         Vector3D::from([10.0, 20.0, 30.0]).scale(ANGSTROM));
   }
@@ -2684,9 +2689,9 @@ cells = \"asymmetric\"",
     assert!(message.contains("serial numbers 25, 25, and 25"));
     assert!(message.contains("[25.0, 25.0, 25.0]"));
     let config = Config::from_toml_string(
-        "detected_spin.position = [25, 25, 25]").unwrap();
-    assert_eq!(config.detected_spin_position,
-        Some(DetectedSpinCoordinates::CentroidOverSerials(vec![25,25,25])));
+        "central_spin.position = [25, 25, 25]").unwrap();
+    assert_eq!(config.central_spin_position,
+        Some(CentralSpinCoordinates::CentroidOverSerials(vec![25,25,25])));
 
     // Other numbers of serials get no message.
     assert_eq!(serial_position_message(&[28, 29]), None);
@@ -2764,7 +2769,8 @@ cells = \"asymmetric\"",
   #[test]
   fn test_isotope_selections_are_rejected(){
     // Groups are selected before isotopes are drawn, so selections by
-    // isotope were removed; the keys are invalid.
+    // isotope were removed; the keys are invalid. The message names the
+    // group key isotopes, which sets the abundances.
     for (table, value) in [("require", "2H"), ("forbid", "1H")]{
       let result = Config::from_toml_string(&format!(r##"
           [[groups]]
@@ -2773,7 +2779,8 @@ cells = \"asymmetric\"",
           "##, table, value));
       assert_eq!(result.err(), Some(CluEError::InvalidTOMLKeys(vec![
               format!("groups[0].{}.isotopes (group \"deuterons\"): \
-unknown key", table)])));
+not allowed in the {} table of [[groups]]; this key belongs in [[groups]]",
+                table, table)])));
     }
   }
   //----------------------------------------------------------------------------
@@ -2815,14 +2822,16 @@ unknown key", table)])));
          s("an array [x, y, z] of three floats"), s("an array of length 2"))),
       ("orientations.grid = \"spiral\"",
        CluEError::CannotParseOrientations(s("spiral"))),
-      ("detected_spin.frame = \"lab\"",
+      ("central_spin.frame = \"lab\"",
        CluEError::InvalidDetectionFrame(s("lab"))),
-      ("detected_spin.detection_operator = true",
-       CluEError::InvalidTOMLValue(s("detected_spin.detection_operator"),
+      ("central_spin.detection_operator = true",
+       CluEError::InvalidTOMLValue(s("central_spin.detection_operator"),
          s("a transition [i, j], a matrix, or a spin operator name"),
          s("boolean"))),
       ("cluster_expansion.clustering.partitioning = \"pairs\"",
        CluEError::CannotParsePartitioningMethod(s("pairs"))),
+      ("cluster_expansion.clustering.partitioning = \"exchange_groups\"",
+       CluEError::RenamedPartitioningMethod(s("exchange_groups"), s("rotors"))),
       ("cluster_expansion.clustering.partition_table = [1, 2, 3]",
        CluEError::InvalidTOMLValue(
          s("cluster_expansion.clustering.partition_table"),
@@ -2872,7 +2881,7 @@ the options are \"cce\", \"gcce\", \"appa\", and \"lce\"");
 pulse_sequence.tau2_increments has 1; they must have the same length");
   }
   //----------------------------------------------------------------------------
-  // Integer arrays in replicate_unit_cell, detected_spin.position, and
+  // Integer arrays in replicate_unit_cell, central_spin.position, and
   // partition_table are range checked instead of being cast with `as`.
   #[test]
   fn test_config_integer_arrays_are_checked(){
@@ -2896,11 +2905,11 @@ pulse_sequence.tau2_increments has 1; they must have the same length");
        CluEError::InvalidTOMLValue(s("structure.replicate_unit_cell[2]"), 
          s(rep_el),
          s("2147483648"))),
-      ("detected_spin.position = [12, -5]",
-       CluEError::InvalidTOMLValue(s("detected_spin.position[1]"),
+      ("central_spin.position = [12, -5]",
+       CluEError::InvalidTOMLValue(s("central_spin.position[1]"),
          s("a serial number 0 <= n <= 4294967295"), s("-5"))),
-      ("detected_spin.position = [4294967296]",
-       CluEError::InvalidTOMLValue(s("detected_spin.position[0]"),
+      ("central_spin.position = [4294967296]",
+       CluEError::InvalidTOMLValue(s("central_spin.position[0]"),
          s("a serial number 0 <= n <= 4294967295"), s("4294967296"))),
       ("cluster_expansion.clustering.partition_table = [10, 1, -1, 5]",
        CluEError::InvalidTOMLValue(
@@ -2922,9 +2931,9 @@ pulse_sequence.tau2_increments has 1; they must have the same length");
     assert_eq!(config.replicate_unit_cell,
         Some(ReplicateUnitCell::Specified([0, 3, 2147483647])));
     let config = Config::from_toml_string(
-        "detected_spin.position = [0, 28, 4294967295]").unwrap();
-    assert_eq!(config.detected_spin_position,
-        Some(DetectedSpinCoordinates::CentroidOverSerials(
+        "central_spin.position = [0, 28, 4294967295]").unwrap();
+    assert_eq!(config.central_spin_position,
+        Some(CentralSpinCoordinates::CentroidOverSerials(
             vec![0, 28, 4294967295])));
     let config = Config::from_toml_string(
         "cluster_expansion.clustering.partition_table = \
@@ -2944,10 +2953,10 @@ length 2");
   // The [output] switches with their defaults.
   const OUTPUT_SWITCHES: [(&str, bool); 14] = [
     ("auxiliary_signals", false), ("bath", true), ("bath_spins", false),
-    ("cluster_signals", false), ("clusters", false), ("detected_spin", true),
-    ("exchange_groups", true), ("methyl_partitions", false),
+    ("cluster_signals", false), ("clusters", false), ("central_spin", true),
+    ("methyl_partitions", false),
     ("orientation_grid", true), ("orientation_signals", true), 
-    ("partition_table", false), ("primary_cell", true), 
+    ("partition_table", false), ("primary_cell", true), ("rotors", true),
     ("sans_spin_signals", false), ("tensors", false)];
   //----------------------------------------------------------------------------
   // This function returns the value of the [output] switch `key` in 
@@ -2959,8 +2968,8 @@ length 2");
       "bath_spins" => config.write_bath_spins_pdb,
       "cluster_signals" => config.write_cluster_signals,
       "clusters" => config.write_clusters,
-      "detected_spin" => config.write_detected_spin,
-      "exchange_groups" => config.write_exchange_groups,
+      "central_spin" => config.write_central_spin,
+      "rotors" => config.write_exchange_groups,
       "methyl_partitions" => config.write_methyl_partitions,
       "orientation_grid" => config.write_orientation_grid,
       "orientation_signals" => config.write_orientation_signals,
@@ -2978,7 +2987,7 @@ length 2");
     Config::from_toml_string(&format!(r##"
       structure.file = "assets/TEMPO.pdb"
       structure.radius = 10
-      detected_spin.position = [28,29]
+      central_spin.position = [28,29]
       pulse_sequence.number_timepoints = [11]
       pulse_sequence.tau_increments = [1e-1]
       cluster_expansion.method = "cce"

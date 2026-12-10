@@ -53,7 +53,7 @@ impl Structure{
   // cosubstitution groups.
   // If no extracell filter depends on the unit cell, one assignment is 
   // shared by all unit cells; otherwise, each unit cell is assigned 
-  // separately, since for example distances from the detected spin differ.
+  // separately, since for example distances from the central spin differ.
   // Unit cells with the same assignment share it, and since the 
   // cosubstitution groups only depend on the assignment, they share 
   // those too.
@@ -840,7 +840,7 @@ Periodic boudary conditions will not be applied.");
   //----------------------------------------------------------------------------
   // This function returns the number of unit cells to add on each side of 
   // the primary cell along each cell edge.
-  // It should be called with the detected spin at the origin.
+  // It should be called with the central spin at the origin.
   fn count_extra_cells_per_dim(&self, cell_edges: &[Vector3D], 
       reciprocal_vectors: &[Vector3D;3], config: &Config) 
       -> Result<[i32;3],CluEError>
@@ -900,7 +900,7 @@ than the [{}, {}, {}] unit cells needed to fill the radius.",
   // This function returns `false` if `trim_system()` would deactivate the
   // copy of primary cell particle `idx0` displaced by `offset`, whatever
   // its isotope, and `true` otherwise.
-  // Coordinates are relative to the detected spin.
+  // Coordinates are relative to the central spin.
   // `trim_system()` measures a particle in an exchange group from the
   // centroid of the group, and any other particle from its own position.
   // A periodic copy of an exchange group only forms if all of its members
@@ -1028,7 +1028,7 @@ mod tests{
   use crate::structure::pdb;
   use crate::structure::particle_filter::*;
   use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
-  use crate::config::DetectedSpinCoordinates;
+  use crate::config::CentralSpinCoordinates;
 
   use crate::config::particle_config::{ParticleConfig,
     ParticleProperties,IsotopeAbundance,Cosubstitute};
@@ -1167,8 +1167,8 @@ mod tests{
     let r_nitrogen=Vector3D::from([36.440*1e-10, 36.900*1e-10,  37.100*1e-10]);
     let r_oxygen = Vector3D::from([35.290*1e-10, 36.430*1e-10, 37.810*1e-10]);
     let r_e = (&r_nitrogen + &r_oxygen).scale(0.5);
-    config.detected_spin_position = Some( 
-        DetectedSpinCoordinates::XYZ(r_e) );
+    config.central_spin_position = Some( 
+        CentralSpinCoordinates::XYZ(r_e) );
 
 
     config.set_defaults().unwrap();
@@ -1285,7 +1285,7 @@ mod tests{
 
     let config = Config::from_toml_string(r##"
       structure.file = "./assets/TEMPO_3gly_1npr_50A.pdb"
-      detected_spin.position = [28,29]
+      central_spin.position = [28,29]
       structure.radius = 73.5676
       structure.replicate_unit_cell = true
       
@@ -1298,16 +1298,14 @@ mod tests{
       require.elements = ["H"]
       require.bonded_to.elements = ["O"]
 
-      1H.abundance = 0.5
-      2H.abundance = 0.5
+      isotopes = {1H = 0.5, 2H = 0.5}
       
       [[groups]]
       name = "nonexchangeable_hydrogens"
       require.elements = ["H"]
       forbid.bonded_to.elements = ["O"]
       
-      1H.abundance = 0.5
-      2H.abundance = 0.5
+      isotopes = {1H = 0.5, 2H = 0.5}
       
       cosubstitute = "same_molecule"
         "##).unwrap();
@@ -1416,7 +1414,7 @@ mod tests{
   fn test_add_voidable_particles(){
     let config0 = Config::from_toml_string(r##"
       structure.file = "./assets/TEMPO_3gly_1npr_50A.pdb"
-      detected_spin.position = [28,29]
+      central_spin.position = [28,29]
       structure.radius = 70.0
       structure.replicate_unit_cell = true
       
@@ -1440,7 +1438,7 @@ mod tests{
 
     let config1 = Config::from_toml_string(r##"
       structure.file = "./assets/TEMPO_3gly_1npr_50A.pdb"
-      detected_spin.position = [28,29]
+      central_spin.position = [28,29]
       structure.radius = 70.0
       structure.replicate_unit_cell = true
       
@@ -1483,7 +1481,7 @@ mod tests{
       .unwrap();
     config.set_structure_file("./assets/water_gly_20pc_vol.pdb");
     // The toml position is in angstroms, so put the spin at the box center.
-    config.detected_spin_position = Some(DetectedSpinCoordinates::XYZ(
+    config.central_spin_position = Some(CentralSpinCoordinates::XYZ(
           Vector3D::from([25.0, 25.0, 25.0]).scale(ANGSTROM)));
     let radius = config.radius.unwrap();
 
@@ -1519,7 +1517,7 @@ mod tests{
       if particle.element == Element::Hydrogen{
         assert!(label.is_some(), "hydrogen {} has no group", idx0);
       }
-      // Distance selections are measured from the detected spin.
+      // Distance selections are measured from the central spin.
       let r = particle.coordinates.norm();
       match label{
         Some("CLOSE_H") => assert!(r <= 4e-10),
@@ -1534,7 +1532,7 @@ mod tests{
     // The groups of each cell are checked in 
     // `test_set_extracell_groups_shared_by_cells()`.
 
-    // Outside the primary cell, no copy is within 4 A of the detected spin,
+    // Outside the primary cell, no copy is within 4 A of the central spin,
     // so each hydrogen copy is in a solvent group.
     for cell in 1..n_cells{
       for (idx0, particle) in structure.bath_particles[..n_particles0].iter()
@@ -1733,7 +1731,7 @@ mod tests{
     let config = Config::from_toml_string(&format!(r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 20
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         pulse_sequence.number_timepoints = [101]
         pulse_sequence.tau_increments = [1e-1]
         cluster_expansion.method = "cce"
@@ -1762,7 +1760,7 @@ mod tests{
           structure.file = "assets/TEMPO.pdb"
           structure.radius = 80
           structure.replicate_unit_cell = true
-          detected_spin.position = [28,29]
+          central_spin.position = [28,29]
           {}
           "##, groups)).unwrap();
       let mut rng = ChaCha20Rng::seed_from_u64(0);
@@ -1858,7 +1856,7 @@ mod tests{
         name = "c_extra"
         require.elements = ["C"]
         cells = "extra"
-        13C.abundance = 1.0
+        isotopes = {13C = 1.0}
         "##;
     let n_c0 = 9;
 
@@ -1935,7 +1933,7 @@ mod tests{
     assert_hydrogen_images_within_radius_exist(cell_edges, r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 38
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         structure.replicate_unit_cell = true
         structure.clash_distance_pbc = 0.0
         "##);
@@ -1943,7 +1941,7 @@ mod tests{
   //----------------------------------------------------------------------------
   #[test]
   fn test_auto_replication_covers_radius_distant_atoms(){
-    // The detected spin is 1.5 unit cells from the molecule.
+    // The central spin is 1.5 unit cells from the molecule.
     let cell_edges = vec![
       Vector3D::from([20.0, 0.0, 0.0]).scale(ANGSTROM),
       Vector3D::from([0.0, 20.0, 0.0]).scale(ANGSTROM),
@@ -1952,7 +1950,7 @@ mod tests{
     assert_hydrogen_images_within_radius_exist(cell_edges, r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 15
-        detected_spin.position = [66.44, 36.90, 37.10]
+        central_spin.position = [66.44, 36.90, 37.10]
         structure.replicate_unit_cell = true
         structure.clash_distance_pbc = 0.0
         "##);
@@ -1960,7 +1958,7 @@ mod tests{
   //----------------------------------------------------------------------------
   #[test]
   fn test_auto_extra_cells_per_dim_cubic_cells_unchanged(){
-    // For cubic cells with the detected spin at the center, the number of 
+    // For cubic cells with the central spin at the center, the number of 
     // unit cells is the same as in earlier versions, max(1,ceil(R/L)).
     // The cases are those of the structures in assets/.
     let delta = 1.1*ANGSTROM;
@@ -2000,7 +1998,7 @@ mod tests{
       let config = Config::from_toml_string(&format!(r##"
           structure.file = "assets/TEMPO.pdb"
           structure.radius = 20
-          detected_spin.position = [28,29]
+          central_spin.position = [28,29]
           structure.replicate_unit_cell = {}
           "##,replicate)).unwrap();
       let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
@@ -2026,7 +2024,7 @@ mod tests{
       let config = Config::from_toml_string(&format!(r##"
           structure.file = "assets/TEMPO.pdb"
           structure.radius = 20
-          detected_spin.position = [28,29]
+          central_spin.position = [28,29]
           structure.replicate_unit_cell = {}
           "##,replicate)).unwrap();
       let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
@@ -2051,8 +2049,8 @@ mod tests{
     // A unit cell that is much smaller than the structure does not 
     // describe it, so it is not used.
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
 
     let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
@@ -2075,8 +2073,8 @@ mod tests{
     // whole, so a unit cell that does not describe the structure is skipped
     // and the particles stay where the structure file puts them.
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.replicate_unit_cell = Some(ReplicateUnitCell::No);
     config.set_defaults().unwrap();
 
@@ -2112,7 +2110,7 @@ mod tests{
     let config = Config::from_toml_string(&format!(r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 20
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         structure.replicate_unit_cell = true
         {}
         "##,settings)).unwrap();
@@ -2208,7 +2206,7 @@ mod tests{
     let mut config = Config::from_toml_file("./assets/solvent_box.toml")
       .unwrap();
     config.set_structure_file("./assets/water_gly_20pc_vol.pdb");
-    config.detected_spin_position = Some(DetectedSpinCoordinates::XYZ(
+    config.central_spin_position = Some(CentralSpinCoordinates::XYZ(
           Vector3D::from([25.0, 25.0, 25.0]).scale(ANGSTROM)));
     let mut rng = ChaCha20Rng::seed_from_u64(20261012);
     let structure = Structure::build_structure(&mut rng,&config).unwrap();
@@ -2228,7 +2226,7 @@ mod tests{
           cosubstitution_groups);
     }
 
-    // No copy is within 4 A of the detected spin, 
+    // No copy is within 4 A of the central spin, 
     // so all other unit cells have the same groups.
     let group_indices = (1..n_cells)
       .map(|cell| structure.extracell_group_index(cell))
@@ -2256,7 +2254,7 @@ mod tests{
       let config = Config::from_toml_string(&format!(r##"
           structure.file = "assets/TEMPO.pdb"
           structure.radius = 20
-          detected_spin.position = [28,29]
+          central_spin.position = [28,29]
           structure.replicate_unit_cell = false
           {}
           "##, groups)).unwrap();
@@ -2270,8 +2268,7 @@ mod tests{
           [[groups]]
           name = "h"
           require.elements = ["H"]
-          1H.abundance = 0.5
-          2H.abundance = 0.5
+          isotopes = {1H = 0.5, 2H = 0.5}
           "##, seed);
       for particle in structure.bath_particles.iter()
         .filter(|p| p.element == Element::Hydrogen)
@@ -2289,7 +2286,7 @@ mod tests{
         [[groups]]
         name = "c"
         require.elements = ["C"]
-        13C.abundance = 1.0
+        isotopes = {13C = 1.0}
         "##, 0);
     let carbons = structure.bath_particles.iter()
       .filter(|p| p.element == Element::Carbon).collect::<Vec::<_>>();
@@ -2378,7 +2375,7 @@ mod tests{
     // waters in the primary cell must still be dropped as whole molecules.
     let config = Config::from_toml_string(r##"
         structure.file = "./assets/water_gly_20pc_vol.pdb"
-        detected_spin.position = [25.0, 25.0, 25.0]
+        central_spin.position = [25.0, 25.0, 25.0]
         structure.radius = 60
         structure.replicate_unit_cell = false
         pulse_sequence.number_timepoints = [101]
@@ -2458,8 +2455,7 @@ mod tests{
         [[groups]]
         name = "methyl_h"
         require.serials = [3,4,5,7,8,9,21,22,23,25,26,27]
-        1H.abundance = 0.5
-        2H.abundance = 0.5
+        isotopes = {1H = 0.5, 2H = 0.5}
 
         [[groups]]
         name = "other_h"
@@ -2474,7 +2470,7 @@ mod tests{
       let config = Config::from_toml_string(&format!(r##"
           structure.file = "assets/TEMPO.pdb"
           structure.radius = {}
-          detected_spin.position = [28,29]
+          central_spin.position = [28,29]
           structure.replicate_unit_cell = true
           {}
           "##,radius,groups)).unwrap();
@@ -2532,7 +2528,7 @@ mod tests{
     let config = Config::from_toml_string(r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 20
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         structure.replicate_unit_cell = false
         "##).unwrap();
     let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();
@@ -2583,7 +2579,7 @@ mod tests{
     let config = Config::from_toml_string(r##"
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 20
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         structure.replicate_unit_cell = true
         "##).unwrap();
     let mut structure = pdb::parse_pdb("./assets/TEMPO.pdb",0).unwrap();

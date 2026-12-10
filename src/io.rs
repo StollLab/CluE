@@ -294,7 +294,7 @@ rng_seed = 5\n",toml);
         product = &product * signal;
       }
     }
-    // The empty cluster's auxiliary signal (the bare detected-spin signal
+    // The empty cluster's auxiliary signal (the bare central-spin signal
     // in gCCE) is now saved and loaded.
     assert!(std::path::Path::new(&format!("{}/{}/cluster_size_0_batch_0.csv",
         ori_dir,SAVE_DIR_AUXILIARY_SIGNALS)).exists());

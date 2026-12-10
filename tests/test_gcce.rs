@@ -8,7 +8,7 @@ fn int_test_gcce(){
      "assets/1omp_K26R1_0.003228966616048703_gcce.toml").unwrap();
  
  config.cluster_method = Some(ClusterMethod::GCCE);
- config.detected_spin_multiplicity = Some(2);
+ config.central_spin_multiplicity = Some(2);
 
  // A fresh output directory, so that the run computes the signal.
  let out_dir = std::env::temp_dir().join(format!(

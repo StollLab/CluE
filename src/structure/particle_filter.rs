@@ -421,7 +421,7 @@ impl ParticleFilter{
         } 
       }
 
-      // Distance from the detected spin, which is at the origin.
+      // Distance from the central spin, which is at the origin.
       let distance = || -> f64 {
         match cell{
           Some(cell_id) => (&particle.coordinates
@@ -971,7 +971,7 @@ mod tests{
   use crate::config::particle_config::ParticleConfig;
   use crate::structure::pdb;
   use crate::Config;
-  use crate::config::DetectedSpinCoordinates;
+  use crate::config::CentralSpinCoordinates;
   use crate::io::FromTOMLString;
 
   use rand::SeedableRng;
@@ -984,8 +984,8 @@ mod tests{
     let filename = "./assets/TEMPO.pdb";
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
     structure.build_primary_structure(&mut rng, &config).unwrap();
 
@@ -1028,8 +1028,8 @@ mod tests{
     let filename = "./assets/a_TEMPO_a_water_a_glycerol.pdb";
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
     structure.build_primary_structure(&mut rng, &config).unwrap();
 
@@ -1065,8 +1065,8 @@ mod tests{
     let filename = "./assets/a_TEMPO_a_water_a_glycerol.pdb";
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
 
     let mut rng = ChaCha20Rng::seed_from_u64(0);
@@ -1162,7 +1162,7 @@ mod tests{
         structure.file = "assets/TEMPO.pdb"
         structure.radius = 20
         structure.replicate_unit_cell = true
-        detected_spin.position = [28,29]
+        central_spin.position = [28,29]
         pulse_sequence.number_timepoints = [101]
         pulse_sequence.tau_increments = [1e-1]
         cluster_expansion.method = "cce"
@@ -1635,8 +1635,8 @@ array of them, but got table");
     let filename = "./assets/a_TEMPO_a_water_a_glycerol.pdb";
     let mut structure = pdb::parse_pdb(filename,0).unwrap();
     let mut config = Config::new();
-    config.detected_spin_position = Some(
-        DetectedSpinCoordinates::CentroidOverSerials(vec![28,29]) );
+    config.central_spin_position = Some(
+        CentralSpinCoordinates::CentroidOverSerials(vec![28,29]) );
     config.set_defaults().unwrap();
     let mut rng = ChaCha20Rng::seed_from_u64(0);
     structure.build_primary_structure(&mut rng, &config).unwrap();

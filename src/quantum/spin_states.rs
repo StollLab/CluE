@@ -18,7 +18,7 @@ use rand_distr::Distribution;
 type CxMat = Array2::<Complex64>;
 
 /// `SpinStates` holds one pure state per spin, as a column vector in the
-/// Zeeman basis (index i is m = S - i). `states[0]` belongs to the detected
+/// Zeeman basis (index i is m = S - i). `states[0]` belongs to the central
 /// spin; it is the first basis vector and is not used (P4 in
 /// plan_populations.md).
 pub struct SpinStates{
@@ -48,7 +48,7 @@ impl SpinStates{
   /// | CCE    | true     | exp(-βH_C⁰)/Z, or 1/d without T                |
   /// | gCCE   | false    | ρ_S ⊗ (⊗ |k_n⟩⟨k_n|)                           |
   /// | gCCE   | true     | ρ_S ⊗ exp(-βH_C⁰)/Z (or 1/d without T) if
-  ///                       detected_spin.density_matrix is set,
+  ///                       central_spin.density_matrix is set,
   ///                       else exp(-βH_{S+C})/Z                          |
   ///
   /// One uniform random number is drawn per bath spin, whatever the method
@@ -77,7 +77,7 @@ impl SpinStates{
       .enumerate()
     {
       if index == 0{
-        // The detected spin: not sampled (P4).
+        // The central spin: not sampled (P4).
         let mut psi = CxMat::zeros((multiplicity,1));
         if multiplicity > 0{ psi[[0,0]] = ONE; }
         states.push(psi);
@@ -254,7 +254,7 @@ mod tests{
     assert!((p[2] - (-2.0f64).exp()/z).abs() < 1e-15);
   }
   //----------------------------------------------------------------------------
-  // Tensors for the detected electron (index 0) and one bath spin (index 1)
+  // Tensors for the central electron (index 0) and one bath spin (index 1)
   // with Zeeman vector `nu` and, if multiplicity 3, the axial tensor
   // Q = d(n n^T - 1/3), n at angle theta from z in the xz-plane.
   fn one_bath_spin_tensors(multiplicity: usize, nu: Vector3D, d: f64,
@@ -279,7 +279,7 @@ mod tests{
       spin2_tensors,
       spin_spherical_tensors: SpinSphericalTensors::new(),
       max_spherical_tensor_rank: 0,
-      detected_gamma_matrix: SymmetricTensor3D::eye(),
+      central_spin_gamma_matrix: SymmetricTensor3D::eye(),
       magnetic_field: Vector3D::from([0.0,0.0,1.2]),
       mean_field_couplings: None,
     }
