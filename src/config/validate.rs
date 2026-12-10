@@ -41,9 +41,10 @@ const UNITS_KEYS: [&str; 4] = [
   "time",
 ];
 
-const STRUCTURE_KEYS: [&str; 7] = [
+const STRUCTURE_KEYS: [&str; 8] = [
   "file",
   "pdb_model_index",
+  KEY_RESIDUE_NUMBERS,
   "radius",
   "replicate_unit_cell",
   "clash_distance",

@@ -1134,8 +1134,9 @@ cluster_expansion.clustering.partition_table must be 1, 2, ..., k"),
 
       CluEError::ResidueNumberAboveMaxInPDB(filename,line,max) => write!(f,
           "\"{}\" has a residue sequence number that is not a decimal \
-number, as written for numbers above {}, in line \"{}\"", 
-          filename, max, line),
+number, as written for numbers above {}, in line \"{}\"; with \
+structure.residue_numbers = \"sequential\", residues are numbered in file \
+order instead", filename, max, line),
 
       CluEError::SecondaryFilterRequiresAnIndex(group) => write!(f,
           "secondary particle group, \"{}\", requires a particle index",
@@ -1184,7 +1185,8 @@ which the PDB format cannot number with unique serial numbers",
       CluEError::TooManyResiduesInPDB(filename,chain_id,max) => write!(f,
           "chain \"{}\" of \"{}\" has more than {} residues in the \
 selected model, which the PDB format cannot number with unique residue \
-sequence numbers", chain_id, filename, max),
+sequence numbers; with structure.residue_numbers = \"sequential\", residues \
+are numbered in file order instead", chain_id, filename, max),
 
       CluEError::TOMLArrayContainsMultipleTypes => write!(f,
           "TOML array contains data of different types"),

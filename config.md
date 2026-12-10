@@ -6,11 +6,12 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `b8e6b66a5055b24827c6e013610d3197e0567f6a` (`b8e6b66`, "rm gro", branch
-> `dev`, crate version `1.0.0-dev`), with the uncommitted changes of
-> `plan_toml.md` (`central_spin`, `rotors`, the group key `isotopes`, and
-> unique group names) included. Keys, defaults, or behavior added or
-> changed after that are not covered.
+> `f5536ada29015abb3a449aeb25688c3dab404af7` (`f5536ad`, "detected_spin ->
+> central_spin", branch `dev`, crate version `1.0.0-dev`), which committed
+> the changes of `plan_toml.md` (`central_spin`, `rotors`, the group key
+> `isotopes`, and unique group names), with the uncommitted changes of
+> `plan_seq_res.md` (the key `structure.residue_numbers`) included. Keys,
+> defaults, or behavior added or changed after that are not covered.
 
 The sources of truth are:
 
@@ -24,6 +25,7 @@ The sources of truth are:
 | `pulse_sequence.sequence` | `src/config/pulse_sequence.rs` |
 | `structure.file` | `src/config/structure_files.rs` |
 | `structure.infer_bonds` | `src/config/infer_bonds.rs`, `src/structure/infer_bonds.rs`, `src/structure/atomic_radii.rs` |
+| `structure.residue_numbers` | `ResidueNumbering` in `src/config.rs`, `SequentialResidues` in `src/structure/pdb.rs`, `read_atoms` in `src/structure/cif/mmcif.rs`, `src/structure/residue_numbering.rs` |
 
 ## Contents
 
@@ -145,6 +147,7 @@ time unit is also used for the time column of the output signal files.
 | `file` | string or array | **required** | Structure file(s); see below. |
 | `radius` | number (distance) | **required** | Bath radius around the central spin. A particle (or, for an exchange group such as a methyl, the group's centroid) farther than this from the central spin is inactive. |
 | `pdb_model_index` | non-negative integer | `0` | Model to read: the n-th `MODEL`/`ENDMDL` block of a PDB file, or the n-th distinct `_atom_site.pdbx_PDB_model_num` (in order of first appearance) of a PDBx/mmCIF file. A core CIF file has one model. |
+| `residue_numbers` | `"file"` or `"sequential"` | `"file"` | Where the residue sequence numbers of the atoms come from. `"file"`: the numbers of the file; a PDB chain with more than 9 999 residues, or a PDB residue number that is not a decimal number (hybrid-36, hexadecimal, `****`), is an error. `"sequential"`: residues are numbered 1, 2, … in file order through the model, and these limits do not apply; see below. |
 | `replicate_unit_cell` | `true`, `false`, or `[n1, n2, n3]` | `true` | Periodic replication of the unit cell. `true`: as many cells as needed to fill `radius`. `false`: no replication. `[n1, n2, n3]`: that many extra cells on each side along each cell edge (integers 0 ≤ n ≤ 2147483647); a message is printed if fewer than needed to fill `radius`. Without cell information, nothing is replicated. A structure whose file is not in space group P 1 is first expanded to P 1 with its symmetry operators or space group symbol (see "Unit cell and crystal symmetry" below); replicating a structure that was not expanded and whose space group is not P 1 (a CIF file that gives only the space group number) is an error. |
 | `clash_distance` | number (distance) | `0.01` Å (1e-12 m) | If two active particles of the primary cell are closer than this, the run stops with an error naming them. A non-positive value disables the check. |
 | `infer_bonds` | `true`, `false`, or a table | `true` (the table with its defaults) | Bonds inferred from interatomic distances, added to the bonds of the structure file; see below. `false`: bonds of the file only. |
@@ -262,6 +265,72 @@ the like also select every image. `cells = "asymmetric"` in a group
 restricts it to the atoms of the file (section 14). The images of a spin
 label are bath atoms: their nuclei are bath spins, but their unpaired
 electrons are not modelled.
+
+### `structure.residue_numbers`
+
+The residue sequence number of an atom is what `require.residue_numbers`,
+`forbid.residue_numbers`, and `bonded_to.residue_numbers` select (section
+14); `structure.residue_numbers` (a different key from those) sets where it
+comes from.
+
+- **`"file"`** (default): PDB columns 23-26, read as a non-negative
+  decimal number (blank and negative numbers give no number); PDBx/mmCIF
+  `_atom_site.auth_seq_id`, else `_atom_site.label_seq_id`. The PDB format
+  has four columns, so programs write larger systems with numbers that wrap
+  (`resSeq % 10000`) or that are not decimal; such PDB files stop with an
+  error that names this key: a chain with more than 9 999 residues in the
+  selected model, or a residue number that is not a decimal number.
+- **`"sequential"`**: residues are numbered from 1 in file order, through
+  the whole selected model (numbers do not restart in each chain), so each
+  number names one residue of the file. Every atom record takes part,
+  including those whose element cannot be read and that are left out (such
+  as the virtual site `MW` of 4-site water); a residue of only such records
+  leaves a gap in the numbers of the atoms that are read. The 9 999-residue
+  limit does not apply, and non-decimal, blank, and negative numbers are
+  allowed.
+  - **PDB**: a new residue starts at an `ATOM`/`HETATM` record if its
+    columns 18-27 (residue name, chain ID, residue number, insertion code)
+    differ from those of the previous record, or if a `TER` record came
+    after the previous record. Residues 27 and 27A are therefore two
+    residues (with `"file"` both are 27).
+  - **PDB, residue number `****`**: some programs write `****` for numbers
+    that do not fit, so neighboring residues have the same columns 18-27.
+    For records whose columns 23-26 are `****`, a new residue also starts
+    when the atom name together with its alternate location (column 17)
+    already occurs in the current residue; alternate locations of one atom
+    stay in one residue. A message gives the number of such records and of
+    the residues formed from them: a residue that lists an atom name twice
+    is split, and adjacent residues of one type that share no atom name
+    (incomplete residues) are merged.
+  - **PDBx/mmCIF**: a new residue starts at a row whose residue instance
+    (`label_asym_id`; `label_seq_id`, or `auth_seq_id` if that is `.`;
+    `pdbx_PDB_ins_code`) differs from that of the previous row of the model.
+  - **Core CIF** files have no residue numbers; the key has no effect.
+  - A message names the number of residues whose number in file order
+    differs from the number in the file (blank, negative, non-decimal, and
+    wrapped numbers count as differing) and the first of them, since a
+    `require.residue_numbers` written for the numbers of the file then
+    selects other atoms. For example, in `assets/a_TEMPO_a_water_a_glycerol.pdb`
+    the water `SOL 1502` is residue 3.
+  - In PDB files without element columns (77-78), an atom whose element is
+    read from its name (`"CL"` chlorine rather than carbon) is the only atom
+    of its residue by these residues; with `"file"`, by its columns 18-27
+    anywhere in the file.
+
+Symmetry images (expansion to P 1) and replicated cells keep the residue
+number of their atom, so with either value a number is unique only among
+the atoms of the file. Written PDB files (`output.primary_cell`,
+`output.bath_spins`) have four columns for residue numbers and write
+numbers above 9 999 modulo 10 000; such a file reads back with
+`"sequential"`. The setting enters the physics fingerprint: an output
+directory of a run with the other value is not resumed.
+
+```toml
+[structure]
+file = "glass_70A.pdb"         # 30 000 waters in chain A, numbers wrap
+radius = 30
+residue_numbers = "sequential"
+```
 
 ### `structure.infer_bonds`
 
@@ -532,12 +601,12 @@ the same Zeeman frequency is connected.
 |-----|------|---------|--------|
 | `directory` | string | unset → `CluE-<16 hex digits>` (a hash of the physics settings and seed) | Output directory. `""` saves nothing. An existing directory with the output of a different simulation stops the run; one with the same simulation is resumed or extended. |
 | `bath` | bool | `true` | `bath.csv` in each instance directory. |
-| `bath_spins` | bool | `false` | `bath_spins.pdb` in each instance directory: the central spin (serial 0) and the active bath particles of the instance (they depend on the drawn isotopes and voids), without `CONECT` records. |
+| `bath_spins` | bool | `false` | `bath_spins.pdb` in each instance directory: the central spin (serial 0) and the active bath particles of the instance (they depend on the drawn isotopes and voids), without `CONECT` records. Residue numbers above 9 999 are written modulo 10 000 (`structure.residue_numbers`). |
 | `central_spin` | bool | `true` | `central_spin.xyzw` in each instance directory. |
 | `rotors` | bool | `true` | `rotors.csv` in each instance directory, if the structure has rotors (methyl or NH₃⁺; one line per rotor, first column `rotor`). |
 | `tensors` | bool | `false` | `tensors.txt` in each instance directory. |
 | `orientation_grid` | bool | `true` | `orientation_grid.xyzw` and `orientation_grid_polar.csv` in each instance directory. |
-| `primary_cell` | bool | `true` | `primary_cell.pdb`, once per structure in its structure directory: a `CRYST1` record of the unit cell (if the structure has one), the central spin (`HETATM`, serial 0, residue `CEN`, no `CONECT` record), every particle of the primary cell, active or not, in the frame of the structure file, and `CONECT` records for the bonds of the structure (read and inferred), each listed from both atoms. The `CRYST1` record gives the cell of the input file with space group `P 1` (Z = 1), whatever the space group of the input file, and the file has no `REMARK 290` records, so reading it again gives the particles of the simulation without an expansion (the central spin is skipped by the PDB reader, with a message, since its element `e` is not an atom). For a structure expanded to P 1, the primary cell holds every symmetry image, so the file is the P 1 unit cell; for a structure that was not expanded (only possible with `replicate_unit_cell = false` if its space group is not P 1), it holds the atoms of the input file. With more than 99 999 particles (the five-digit PDB serials), the `CONECT` records are left out and a message is printed; the run goes on. |
+| `primary_cell` | bool | `true` | `primary_cell.pdb`, once per structure in its structure directory: a `CRYST1` record of the unit cell (if the structure has one), the central spin (`HETATM`, serial 0, residue `CEN`, no `CONECT` record), every particle of the primary cell, active or not, in the frame of the structure file, and `CONECT` records for the bonds of the structure (read and inferred), each listed from both atoms. The `CRYST1` record gives the cell of the input file with space group `P 1` (Z = 1), whatever the space group of the input file, and the file has no `REMARK 290` records, so reading it again gives the particles of the simulation without an expansion (the central spin is skipped by the PDB reader, with a message, since its element `e` is not an atom). For a structure expanded to P 1, the primary cell holds every symmetry image, so the file is the P 1 unit cell; for a structure that was not expanded (only possible with `replicate_unit_cell = false` if its space group is not P 1), it holds the atoms of the input file. With more than 99 999 particles (the five-digit PDB serials), the `CONECT` records are left out and a message is printed; the run goes on. Residue numbers above 9 999 are written modulo 10 000, so that the columns stay in place; the file then reads back with `structure.residue_numbers = "sequential"`. |
 | `orientation_signals` | bool | `true` | `signal.csv` in each orientation directory `ori_theta_<θ>deg_phi_<φ>deg/`. An orientation is recorded as complete only with this file, so only then does an interrupted instance resume from its finished orientations. The switches below create the orientation directories they write into and do not need `orientation_signals`. |
 | `auxiliary_signals` | bool | `false` | `auxiliary_signals/` in each orientation directory: the auxiliary signal of each cluster (its cluster signal divided by the signal of the empty cluster and by the auxiliary signals of its subclusters in the cluster set), one file `cluster_size_<n>_batch_<b>.csv` per batch of `run.cluster_batch_size` clusters. A resumed run reads the saved batches back instead of computing them. |
 | `cluster_signals` | bool | `false` | `cluster_signals/` in each orientation directory: the signal of each cluster before the empty-cluster and subcluster signals are divided out, one file per batch, as for `auxiliary_signals`. Not read back. |
@@ -628,7 +697,7 @@ attribute if its field is one of the listed values.
 | `elements` | element symbols, case sensitive (`"H"`, `"C"`, `"Fe"`, …); `"D"` and `"T"` are read as hydrogen (a message is printed) | element |
 | `names` | strings | atom name |
 | `residues` | strings | residue name |
-| `residue_numbers` | non-negative integers | residue sequence number |
+| `residue_numbers` | non-negative integers | residue sequence number: that of the file, or the number in file order with `structure.residue_numbers = "sequential"` (section 4) |
 | `chain_ids` | strings | chain ID |
 | `serials` | integers 0…4294967295 | atom serial number |
 | `indices` | non-negative integers | the atom's 0-based position in the internal particle list of the structure (prefer `serials`) |

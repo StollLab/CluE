@@ -1,6 +1,7 @@
 use crate::{clue_print,clue_println};
 use crate::clue_errors::CluEError;
 use crate::cluster::adjacency::AdjacencyList;
+use crate::config::ResidueNumbering;
 use crate::elements::Element;
 use crate::physical_constants::ANGSTROM;
 use crate::structure::cell::cell_edges_from_parameters;
@@ -8,13 +9,15 @@ use crate::isotopes::Isotope;
 use crate::structure::{Structure, particle::Particle, reciprocal_vectors};
 use crate::structure::raw_structure::{DEFAULT_SITE_TOLERANCE, RawBond,
   RawStructure};
+use crate::structure::residue_numbering::{RenumberedResidue,
+  ResidueRenumbering};
 use crate::structure::space_group::{SpaceGroupMatch, operators_from_symbol};
 use crate::structure::symmetry::{SymmetryCode, SymmetryOperation};
 use crate::space_3d::Vector3D;
 
 use std::io::BufRead;
 use std::io::BufWriter;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use substring::Substring;
 use std::fs::File;
 use std::io::prelude::*;
@@ -52,10 +55,13 @@ const MTRIX_IDENTITY_TOLERANCE: f64 = 1e-4;
 /// that an error) with the default site tolerance
 /// `DEFAULT_SITE_TOLERANCE`; runs read files with `read_structure_file()`,
 /// which uses `structure.clash_distance_pbc`.
+/// The residue sequence numbers are those of the file 
+/// (`ResidueNumbering::File`).
 pub fn parse_pdb(filename: &str,target_model: usize) 
   -> Result< Structure, CluEError>
 {
-  read_pdb(filename, target_model)?.into_structure(DEFAULT_SITE_TOLERANCE)
+  read_pdb(filename, target_model, ResidueNumbering::File)?
+    .into_structure(DEFAULT_SITE_TOLERANCE)
 }
 //------------------------------------------------------------------------------
 /// This function reads model `target_model` (0 for the first) of the PDB 
@@ -74,14 +80,19 @@ pub fn parse_pdb(filename: &str,target_model: usize)
 /// `RawStructure::cell_frame_error`: the expansion to P 1, an error in
 /// building the symmetry operators, which act in the frame of the cell,
 /// and later uses of the cell are then that error.
+/// The residue sequence numbers follow `residue_numbering`: those of the
+/// file, where a chain with more than 9999 residues is an error, or numbers
+/// in file order from 1 through the model (see `SequentialResidues`).
 /// If it cannot it will err.
-pub fn read_pdb(filename: &str,target_model: usize)
+pub fn read_pdb(filename: &str,target_model: usize,
+    residue_numbering: ResidueNumbering)
   -> Result<RawStructure, CluEError>
 {
 
    let (n_atoms, _n_models) = count_pdb_atoms(filename)?;
 
-   let particle_map = parse_atoms(filename, n_atoms, target_model)?;
+   let particle_map = parse_atoms(filename, n_atoms, target_model,
+       residue_numbering)?;
    let ParticleMap{ particles: bath_particles, map : serial_to_index,
      hydrogen_symbol_counts} = particle_map;
 
@@ -689,20 +700,147 @@ struct ParticleMap{
 // `AtomNameContext` holds what is needed to read elements from atom names
 // (see `element_symbol_from_atom_name()`): whether any atom name in the model
 // follows the PDB layout, in which a blank column 13 is followed by a 
-// non-blank column 14, and the number of atoms in each residue 
-// (see `residue_key()`).
+// non-blank column 14, and the residues, to tell whether an atom is the only
+// one in its residue. With residue numbers from the file, `residue_sizes` is
+// the number of atoms of each residue key (see `residue_key()`), and 
+// `sequential` is `None`; with residue numbers in file order 
+// (`ResidueNumbering::Sequential`), `sequential` holds the residues and the
+// number of each ATOM/HETATM record, and `residue_sizes` is empty.
 struct AtomNameContext{
   names_follow_layout: bool,
   residue_sizes: HashMap::<String,usize>,
+  sequential: Option<SequentialResidues>,
 }
 //------------------------------------------------------------------------------
-// This function reads the `AtomNameContext` of model `target_model`.
+// `SequentialResidues` holds the residues of a model numbered in file order
+// (`ResidueNumbering::Sequential`), from 1 through the model. A new residue
+// starts at an ATOM or HETATM record (see `add_record()`) if
+// - it is the first record, or
+// - its residue key (columns 18-27, see `residue_key()`) differs from that of
+//   the previous record, or
+// - a TER record came after the previous record (see `add_ter()`), or
+// - its residue sequence number is the placeholder "****", written for 
+//   numbers that do not fit, and its atom name and alternate location are
+//   already in the current residue: residues with the same placeholder 
+//   number would otherwise merge.
+// Every record takes part, including those whose element cannot be read.
+#[derive(Debug,Default)]
+struct SequentialResidues{
+  // The residue number of each ATOM/HETATM record, in file order.
+  record_residues: Vec::<u32>,
+  // The number of records of each residue, indexed by its number - 1.
+  residue_sizes: Vec::<usize>,
+  // The residue key of the previous record, and whether a TER record 
+  // followed it.
+  previous_key: Option<String>,
+  ter_after_previous: bool,
+  // The atom names and alternate locations of the current residue, if its
+  // residue sequence number is "****".
+  current_atoms: HashSet::<(String,String)>,
+  // The number of records with the residue sequence number "****", and the
+  // number of residues they form.
+  n_placeholder_records: usize,
+  n_placeholder_residues: usize,
+  renumbering: ResidueRenumbering,
+}
+
+impl SequentialResidues{
+  //----------------------------------------------------------------------------
+  // This function adds the ATOM or HETATM record `line` to its residue,
+  // which is a new residue in the cases listed at `SequentialResidues`.
+  // If it cannot read the line, it will err.
+  fn add_record(&mut self, line: &str) -> Result<(),CluEError>{
+    let column = |first: usize, last: usize| -> Result<String,CluEError>{
+      Ok(pdb_columns(line, first, last)?.unwrap_or("").trim().to_string())
+    };
+    let key = residue_key(line)?;
+    let written_number = column(23,26)?;
+    let atom = if written_number == "****"{
+      Some((column(13,16)?, column(17,17)?))
+    }else{
+      None
+    };
+
+    let is_new = self.ter_after_previous
+      || self.previous_key.as_ref() != Some(&key)
+      || atom.as_ref().is_some_and(|atom| self.current_atoms.contains(atom));
+    if is_new{
+      self.residue_sizes.push(0);
+      self.current_atoms.clear();
+      if atom.is_some(){
+        self.n_placeholder_residues += 1;
+      }
+      // The number as it is read with residue numbers from the file
+      // (see `parse_atom_line()`).
+      let file_number = written_number.parse::<u32>().ok();
+      self.renumbering.add(RenumberedResidue{name: column(18,20)?,
+        chain_id: column(22,22)?, 
+        written_number: format!("{}{}", written_number, column(27,27)?),
+        sequential_number: self.residue_sizes.len() as u32}, file_number);
+    }
+    if let Some(atom) = atom{
+      self.n_placeholder_records += 1;
+      self.current_atoms.insert(atom);
+    }
+    if let Some(size) = self.residue_sizes.last_mut(){
+      *size += 1;
+    }
+    self.record_residues.push(self.residue_sizes.len() as u32);
+    self.previous_key = Some(key);
+    self.ter_after_previous = false;
+    Ok(())
+  }
+  //----------------------------------------------------------------------------
+  // This function records a TER record: the next ATOM or HETATM record 
+  // starts a new residue.
+  fn add_ter(&mut self){
+    self.ter_after_previous = true;
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the residue number of the ATOM/HETATM record 
+  // `record` (counted from 0 in file order), or `None` if there is no such
+  // record.
+  fn number(&self, record: usize) -> Option<u32>{
+    self.record_residues.get(record).copied()
+  }
+  //----------------------------------------------------------------------------
+  // This function returns whether the ATOM/HETATM record `record` (counted 
+  // from 0 in file order) is the only record of its residue.
+  fn is_single_atom(&self, record: usize) -> bool{
+    self.number(record)
+      .and_then(|number| self.residue_sizes.get(number as usize - 1))
+      == Some(&1)
+  }
+  //----------------------------------------------------------------------------
+  // This function returns a message about the records of `filename` with
+  // the residue sequence number "****" and the residues formed from them, 
+  // or `None` if there are none.
+  fn placeholder_message(&self, filename: &str) -> Option<String>{
+    if self.n_placeholder_records == 0{
+      return None;
+    }
+    Some(format!("{} atoms of \"{}\" have the residue sequence number \
+\"****\", written for numbers that do not fit the PDB format; with \
+structure.residue_numbers = \"sequential\" they form {} residues, a new \
+residue starting where an atom name with its alternate location repeats. \
+Check these residues if residues of one type have different atom names.",
+      self.n_placeholder_records, filename, self.n_placeholder_residues))
+  }
+}
+//------------------------------------------------------------------------------
+// This function reads the `AtomNameContext` of model `target_model`, with
+// the residues of `residue_numbering`.
 // If it cannot it will err.
-fn scan_atom_names(filename: &str, target_model: usize) 
+fn scan_atom_names(filename: &str, target_model: usize,
+    residue_numbering: ResidueNumbering) 
   -> Result<AtomNameContext,CluEError>
 {
+   let sequential = match residue_numbering{
+     ResidueNumbering::File => None,
+     ResidueNumbering::Sequential => Some(SequentialResidues::default()),
+   };
    let mut context = AtomNameContext{names_follow_layout: false,
-     residue_sizes: HashMap::<String,usize>::new()};
+     residue_sizes: HashMap::<String,usize>::new(), sequential};
 
    let mut model_idx = 0;
 
@@ -730,8 +868,16 @@ fn scan_atom_names(filename: &str, target_model: usize)
        continue;
      }
 
-     if model_idx != target_model
-       || !(line.starts_with("ATOM") || line.starts_with("HETATM")) {
+     if model_idx != target_model{
+       continue;
+     }
+     if line.starts_with("TER"){
+       if let Some(sequential) = context.sequential.as_mut(){
+         sequential.add_ter();
+       }
+       continue;
+     }
+     if !(line.starts_with("ATOM") || line.starts_with("HETATM")) {
        continue;
      }
 
@@ -742,8 +888,11 @@ fn scan_atom_names(filename: &str, target_model: usize)
        context.names_follow_layout = true;
      }
 
-     *context.residue_sizes.entry(residue_key(&line).map_err(locate)?)
-       .or_insert(0) += 1;
+     match context.sequential.as_mut(){
+       Some(sequential) => sequential.add_record(&line).map_err(locate)?,
+       None => *context.residue_sizes
+         .entry(residue_key(&line).map_err(locate)?).or_insert(0) += 1,
+     }
    }
    Ok(context)
 }
@@ -804,9 +953,13 @@ the PDB file if an element is wrong:\n");
   Some(message)
 }
 //------------------------------------------------------------------------------
-// This function tries to parse the atom data.
+// This function tries to parse the atom data, with the residue sequence 
+// numbers of `residue_numbering`: from the file, where a chain with more 
+// than PDB_MAX_RESIDUE_SEQUENCE_NUMBER residues is an error 
+// (`check_residue_number()`), or in file order (see `SequentialResidues`).
 // If it cannot it will err.
-fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize) 
+fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize,
+    residue_numbering: ResidueNumbering) 
   -> Result<ParticleMap,CluEError>
 {
    let mut serial_to_index = HashMap::<u32,Option<usize>>::new(); 
@@ -821,7 +974,7 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize)
    let mut bath_particles = Vec::<Particle>::with_capacity(
        usize::min(n_atoms, PDB_MAX_ATOMS));
 
-   let context = scan_atom_names(filename, target_model)?;
+   let context = scan_atom_names(filename, target_model, residue_numbering)?;
 
    let mut model_idx = 0;
 
@@ -860,9 +1013,14 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize)
        return Err(CluEError::TooManyAtomsInPDB(filename.to_string(),
            PDB_MAX_ATOMS));
      }
-     check_residue_number(&line, filename, &mut residues_per_chain)?;
+     // The index of the record among the ATOM/HETATM records of the model.
+     let record = n_atom_records - 1;
+     if context.sequential.is_none(){
+       check_residue_number(&line, filename, &mut residues_per_chain)?;
+     }
 
-     let particle: Particle = match parse_atom_line(&line, &context){
+     let mut particle: Particle 
+       = match parse_atom_line(&line, &context, record){
        Ok(p) => p,
 
        Err((CluEError::CannotParseElement(unk_el),serial)) => {
@@ -884,7 +1042,7 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize)
 
      // Count the elements read from atom names, and the symbols D and T.
      if let Ok(ElementSymbol{symbol, from_name, other}) 
-       = element_symbol_of_atom_line(&line, &context)
+       = element_symbol_of_atom_line(&line, &context, record)
      {
        if let (true, Some(symbol)) = (from_name, &symbol){
          let key = (particle.residue.clone().unwrap_or_default(),
@@ -898,6 +1056,10 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize)
        }
      }
 
+     if let Some(sequential) = &context.sequential{
+       particle.residue_sequence_number = sequential.number(record);
+     }
+
      if let Some(serial) = particle.serial{
        if serial_to_index.contains_key(&serial) {
          return Err(CluEError::DuplicateSerial(serial));
@@ -906,6 +1068,16 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize)
      }
 
      bath_particles.push(particle);
+   }
+
+   if let Some(sequential) = &context.sequential{
+     // Both passes read the same records.
+     debug_assert_eq!(n_atom_records, sequential.record_residues.len());
+     for message in [sequential.renumbering.message(filename),
+       sequential.placeholder_message(filename)].into_iter().flatten()
+     {
+       clue_println!("{}", message);
+     }
    }
 
    for (unk_el, unk_count) in unknown_elements.iter(){
@@ -1022,7 +1194,10 @@ fn parse_crystal_line(line: &str)
 }
 
 //------------------------------------------------------------------------------
-// This function tries to parse an atom data line.
+// This function tries to parse an atom data line, the ATOM/HETATM record 
+// `record` (counted from 0 in file order) of the model of `context`. The 
+// residue sequence number is that of the file; `parse_atoms()` replaces it
+// with residue numbers in file order.
 // If it cannot it will err.
 // https://www.wwpdb.org/documentation/file-format-content/format33/sect9.html
 /*
@@ -1044,7 +1219,7 @@ COLUMNS        DATA  TYPE    FIELD        DEFINITION
 77 - 78        LString(2)    element      Element symbol, right-justified.
 79 - 80        LString(2)    charge       Charge  on the atom.
 */
-fn parse_atom_line(line: &str, context: &AtomNameContext) 
+fn parse_atom_line(line: &str, context: &AtomNameContext, record: usize) 
   -> Result<Particle,(CluEError,u32)>
 {
 
@@ -1088,7 +1263,7 @@ fn parse_atom_line(line: &str, context: &AtomNameContext)
   // The element is in columns 77-78; if those are missing or blank,
   // it is read from the atom name.
   let ElementSymbol{symbol, from_name, ..} 
-    = element_symbol_of_atom_line(line, context)
+    = element_symbol_of_atom_line(line, context, record)
     .map_err(|_| cannot_parse())?;
   let Some(Ok(element)) = symbol.as_deref().map(Element::from) else{
     // Report the symbol as written.
@@ -1248,12 +1423,15 @@ struct ElementSymbol{
   other: Option<String>,
 }
 //------------------------------------------------------------------------------
-// This function returns the element symbol of an ATOM or HETATM line.
+// This function returns the element symbol of an ATOM or HETATM line, the
+// record `record` (counted from 0 in file order) of the model of `context`.
 // The symbol is read from columns 77-78, or from the atom name (columns 
 // 13-16) if those are missing or blank; it is `None` if the atom name gives 
 // no element.  A symbol from columns 77-78 is returned even if it is not an 
-// element.
-fn element_symbol_of_atom_line(line: &str, context: &AtomNameContext) 
+// element. Whether the atom is the only one of its residue follows the
+// residues of `context` (see `AtomNameContext`).
+fn element_symbol_of_atom_line(line: &str, context: &AtomNameContext,
+    record: usize) 
   -> Result<ElementSymbol,CluEError>
 {
   if let Some(symbol) = pdb_columns(line,77,78)?.map(|s| s.trim())
@@ -1263,8 +1441,10 @@ fn element_symbol_of_atom_line(line: &str, context: &AtomNameContext)
         from_name: false, other: None});
   }
   let name = pdb_columns(line,13,16)?.unwrap_or("");
-  let single_atom_residue 
-    = context.residue_sizes.get(&residue_key(line)?) == Some(&1);
+  let single_atom_residue = match &context.sequential{
+    Some(sequential) => sequential.is_single_atom(record),
+    None => context.residue_sizes.get(&residue_key(line)?) == Some(&1),
+  };
   let (symbol, other) = element_symbol_from_atom_name(name, 
       single_atom_residue, context.names_follow_layout);
   Ok(ElementSymbol{symbol, from_name: true, other})
@@ -1597,6 +1777,7 @@ fn get_central_particle_pdb_string(&self)
 }  
 //------------------------------------------------------------------------------
 // This function sets 'line' and a PDB formated line for a `Particle`.
+// Residue sequence numbers above 9999 are written modulo 10000.
 fn set_bath_particle_pdb_string(&self, line: &mut String, particle: &Particle, 
     serial_num: &mut usize) 
   -> Result<(),CluEError>
@@ -1614,7 +1795,10 @@ fn set_bath_particle_pdb_string(&self, line: &mut String, particle: &Particle,
   let chain_id = "  ".to_string();
   let res_seq: String;
   if let Some(res_seq_num) = particle.residue_sequence_number{
-    res_seq = format!("{: >4}",res_seq_num);
+    // Four columns: larger numbers wrap, as other programs write them, so 
+    // that the later columns stay in place.
+    res_seq = format!("{: >4}",
+        res_seq_num as usize % (PDB_MAX_RESIDUE_SEQUENCE_NUMBER + 1));
   }else{
     res_seq = "   0".to_string();
   }
@@ -1690,20 +1874,58 @@ mod tests {
   fn parse_pdb_lines(lines: &[String], label: &str, target_model: usize)
     -> Result<Structure,CluEError>
   {
+    read_pdb_lines(lines, label, target_model, ResidueNumbering::File)
+  }
+  //----------------------------------------------------------------------------
+  // This function reads `lines` as `parse_pdb_lines()` does, with the 
+  // residue numbers of `residue_numbering`.
+  fn read_pdb_lines(lines: &[String], label: &str, target_model: usize,
+      residue_numbering: ResidueNumbering) -> Result<Structure,CluEError>
+  {
+    let filename = write_temporary_pdb(lines, label);
+    let result = read_pdb(&filename, target_model, residue_numbering)
+      .and_then(|raw| raw.into_structure(DEFAULT_SITE_TOLERANCE));
+    std::fs::remove_file(&filename).unwrap();
+    result
+  }
+  //----------------------------------------------------------------------------
+  // This function writes `lines` to a temporary PDB file named after `label`
+  // and returns its name.
+  fn write_temporary_pdb(lines: &[String], label: &str) -> String{
     let filename = std::env::temp_dir().join(format!(
           "clue_oxide_test_{}_{}.pdb", label, std::process::id()));
     std::fs::write(&filename, lines.join("\n")).unwrap();
-    let filename = filename.to_str().unwrap().to_string();
-    let result = parse_pdb(&filename, target_model);
-    std::fs::remove_file(&filename).unwrap();
-    result
+    filename.to_str().unwrap().to_string()
+  }
+  //----------------------------------------------------------------------------
+  // This function returns a HETATM line with the serial `serial`, the atom
+  // name `name` (columns 13-16), the alternate location `alt_loc`, the 
+  // residue name `residue`, the chain ID `chain_id`, the residue sequence 
+  // number `number` (columns 23-26), and the element `element`; without
+  // element columns if `element` is empty.
+  fn residue_atom_line(serial: usize, name: &str, alt_loc: &str, 
+      residue: &str, chain_id: &str, number: &str, element: &str) -> String
+  {
+    assert_eq!(name.len(), 4);
+    assert_eq!(number.len(), 4);
+    let line = format!("HETATM{:>5} {}{:1}{:>3} {:1}{}    {:>8.3}{:>8.3}\
+{:>8.3}{:>6.2}{:>6.2}          {:>2}", serial, name, alt_loc, residue,
+        chain_id, number, serial as f64, 0.0, 0.0, 1.0, 0.0, element);
+    if element.is_empty(){ line[..66].to_string() }else{ line }
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the residue sequence numbers of the particles of
+  // `structure`.
+  fn residue_numbers(structure: &Structure) -> Vec::<Option<u32>>{
+    structure.bath_particles.iter().map(|p| p.residue_sequence_number)
+      .collect()
   }
   //----------------------------------------------------------------------------
   // This function returns an `AtomNameContext` for files whose atom names
   // follow the PDB layout, without single-atom residues.
   fn layout_context() -> AtomNameContext{
     AtomNameContext{names_follow_layout: true, 
-      residue_sizes: HashMap::<String,usize>::new()}
+      residue_sizes: HashMap::<String,usize>::new(), sequential: None}
   }
   //----------------------------------------------------------------------------
   // This function writes an ATOM line without element columns, with the
@@ -1722,7 +1944,7 @@ mod tests {
   fn test_parse_atom_line_columns(){
     let line = atom_line(" OW ", " O");
     assert_eq!(line.len(),78);
-    let particle = parse_atom_line(&line, &layout_context()).unwrap();
+    let particle = parse_atom_line(&line, &layout_context(), 0).unwrap();
     assert_eq!(particle.element, Element::Oxygen);
     assert_eq!(particle.serial, Some(7));
     assert_eq!(particle.name, Some("OW".to_string()));
@@ -1736,7 +1958,8 @@ mod tests {
     assert_eq!(particle.alt_loc, None);
     let mut with_alt_loc = line.clone();
     with_alt_loc.replace_range(16..17, "B");
-    let particle = parse_atom_line(&with_alt_loc, &layout_context()).unwrap();
+    let particle = parse_atom_line(&with_alt_loc, &layout_context(), 0)
+      .unwrap();
     assert_eq!(particle.alt_loc, Some("B".to_string()));
     assert_eq!(particle.residue, Some("SOL".to_string()));
 
@@ -1744,7 +1967,7 @@ mod tests {
     let line = atom_line(" CA ", "C ");
     let line = line.trim_end();
     assert_eq!(line.len(),77);
-    assert_eq!(parse_atom_line(line, &layout_context()).unwrap().element, 
+    assert_eq!(parse_atom_line(line, &layout_context(), 0).unwrap().element, 
         Element::Carbon);
   }
   //----------------------------------------------------------------------------
@@ -1753,7 +1976,7 @@ mod tests {
     // Lines that are too short are errors rather than panics.
     let line = atom_line(" OW ", " O");
     for n in [10, 30, 50]{
-      assert!(matches!(parse_atom_line(&line[..n], &layout_context()),
+      assert!(matches!(parse_atom_line(&line[..n], &layout_context(), 0),
             Err((CluEError::CannotParseLine(_),_))));
     }
     let line = cryst1_line([50.0, 60.0, 70.0], [90.0, 90.0, 90.0], "P 1");
@@ -1768,7 +1991,7 @@ mod tests {
     // (columns 13-16) starts in the middle of it.
     let line = atom_line(" OW ", " O");
     let line = format!("{}Å{}",&line[..11],&line[12..]);
-    assert!(parse_atom_line(&line, &layout_context()).is_err());
+    assert!(parse_atom_line(&line, &layout_context(), 0).is_err());
     // Å replaces column 15, so that the edge a (columns 7-15) ends in the 
     // middle of it.
     let line = cryst1_line([50.0, 60.0, 70.0], [90.0, 90.0, 90.0], "P 1");
@@ -1786,13 +2009,13 @@ mod tests {
         ("ZN", Element::Zinc), ("Fe", Element::Iron)]
     {
       let line = atom_line(" X  ", symbol);
-      assert_eq!(parse_atom_line(&line, &layout_context()).unwrap().element,
+      assert_eq!(parse_atom_line(&line, &layout_context(), 0).unwrap().element,
           element);
     }
     // Virtual sites are not elements.
     for symbol in ["Mw","MW"," M"]{
       let line = atom_line("MW  ", symbol);
-      assert!(matches!(parse_atom_line(&line, &layout_context()),
+      assert!(matches!(parse_atom_line(&line, &layout_context(), 0),
             Err((CluEError::CannotParseElement(_),7))));
     }
   }
@@ -1809,12 +2032,12 @@ mod tests {
     {
       let line = atom_line(name, "  ");
       for line in [&line[..66], line.as_str()]{
-        assert_eq!(parse_atom_line(line, &layout_context()).unwrap().element,
+        assert_eq!(parse_atom_line(line, &layout_context(), 0).unwrap().element,
             element, "{}", name);
       }
     }
     let line = atom_line("MW  ", "  ");
-    assert!(matches!(parse_atom_line(&line[..66], &layout_context()),
+    assert!(matches!(parse_atom_line(&line[..66], &layout_context(), 0),
           Err((CluEError::CannotParseElement(_),7))));
   }
   //----------------------------------------------------------------------------
@@ -1996,7 +2219,8 @@ mod tests {
     std::fs::write(&filename, lines.join("\n")).unwrap();
     let filename = filename.to_str().unwrap().to_string();
 
-    let particle_map = parse_atoms(&filename, 29, 0).unwrap();
+    let particle_map = parse_atoms(&filename, 29, 0, ResidueNumbering::File)
+      .unwrap();
     assert_eq!(particle_map.hydrogen_symbol_counts, [17,1]);
     let structure = parse_pdb(&filename,0).unwrap();
     std::fs::remove_file(&filename).unwrap();
@@ -2007,10 +2231,11 @@ mod tests {
 
     // A deuteron named in the atom name, without element columns.
     let line = atom_line(" D1 ", "  ");
-    assert_eq!(element_symbol_of_atom_line(&line[..66], &layout_context()),
+    assert_eq!(element_symbol_of_atom_line(&line[..66], &layout_context(), 0),
         Ok(ElementSymbol{symbol: Some("D".to_string()), from_name: true,
           other: None}));
-    assert_eq!(parse_atom_line(&line[..66], &layout_context()).unwrap().element, 
+    assert_eq!(parse_atom_line(&line[..66], &layout_context(), 0).unwrap()
+      .element, 
         Element::Hydrogen);
   }
   //----------------------------------------------------------------------------
@@ -2023,7 +2248,7 @@ mod tests {
     use crate::structure::particle_filter::ParticleFilter;
     let line = atom_line(" OW ", " O");
     let line = format!("{}A000{}", &line[..22], &line[26..]);
-    let particle = parse_atom_line(&line, &layout_context()).unwrap();
+    let particle = parse_atom_line(&line, &layout_context(), 0).unwrap();
     assert_eq!(particle.residue_sequence_number, None);
 
     let mut structure = Structure::new(vec![particle], 
@@ -2231,6 +2456,178 @@ mod tests {
     let structure = parse_pdb_lines(&lines, "residue_limit_chains", 0)
       .unwrap();
     assert_eq!(structure.bath_particles.len(), 4*5000);
+  }
+  //----------------------------------------------------------------------------
+  // With structure.residue_numbers = "sequential", a chain with more than
+  // 9999 residues (wrapped numbers) is read, residues are numbered from 1
+  // through the model (across chains), and the numbers are written modulo
+  // 10000 in the fixed columns, so the written file reads back with the 
+  // same numbers.
+  #[test]
+  fn test_sequential_residue_numbers_wrapped(){
+    // 10000 residues of two atoms in chain A, numbered 1-9999 and then 0,
+    // and two residues of chain B, numbered 1 and 2.
+    let mut lines = (1..=10000)
+      .flat_map(|n| std::iter::repeat_n(format!("{:>4}", n % 10000), 2))
+      .enumerate()
+      .map(|(ii, residue)| numbered_atom_line(ii + 1, "A", &residue))
+      .collect::<Vec::<String>>();
+    let n_lines = lines.len();
+    lines.push(numbered_atom_line(n_lines + 1, "B", "   1"));
+    lines.push(numbered_atom_line(n_lines + 2, "B", "   2"));
+    let expected = (1..=10000).flat_map(|n| [Some(n), Some(n)])
+      .chain([Some(10001), Some(10002)])
+      .collect::<Vec::<Option<u32>>>();
+
+    assert!(matches!(parse_pdb_lines(&lines, "sequential_wrap_file", 0),
+          Err(CluEError::TooManyResiduesInPDB(..))));
+    let structure = read_pdb_lines(&lines, "sequential_wrap", 0, 
+        ResidueNumbering::Sequential).unwrap();
+    assert_eq!(residue_numbers(&structure), expected);
+
+    // Written: four columns, modulo 10000, every line the same length.
+    let mut written = Vec::<String>::new();
+    let mut serial = 1;
+    let mut line = String::new();
+    for particle in structure.bath_particles.iter(){
+      structure.set_bath_particle_pdb_string(&mut line, particle, &mut serial)
+        .unwrap();
+      let number = particle.residue_sequence_number.unwrap() % 10000;
+      assert_eq!(&line[22..26], format!("{:>4}", number));
+      // 78 columns and the newline.
+      assert_eq!(line.len(), 79);
+      written.push(line.trim_end().to_string());
+    }
+    let read_back = read_pdb_lines(&written, "sequential_wrap_written", 0,
+        ResidueNumbering::Sequential).unwrap();
+    assert_eq!(residue_numbers(&read_back), expected);
+  }
+  //----------------------------------------------------------------------------
+  // With structure.residue_numbers = "sequential", every ATOM/HETATM record
+  // takes part in the numbering, also one whose element cannot be read;
+  // insertion codes and TER records start new residues; residue numbers 
+  // that are not decimal, blank, or negative get numbers.
+  #[test]
+  fn test_sequential_residue_numbers_rules(){
+    let lines = vec![
+      residue_atom_line(1, " OW ", "", "SOL", "A", "   1", "O"),
+      residue_atom_line(2, " HW1", "", "SOL", "A", "   1", "H"),
+      // A virtual site, left out, alone in residue 2.
+      residue_atom_line(3, " MW ", "", "VS", "A", "   2", "MW"),
+      residue_atom_line(4, " O  ", "", "ALA", "A", "  27", "O"),
+      residue_atom_line(5, " O  ", "", "ALA", "A", "  27", "O"),
+      residue_atom_line(6, "NA  ", "", "NA", "A", "  30", "NA"),
+      "TER".to_string(),
+      residue_atom_line(7, "NA  ", "", "NA", "A", "  30", "NA"),
+      residue_atom_line(8, "CL  ", "", "CL", "A", "  31", "CL"),
+      residue_atom_line(9, "CL  ", "", "CL", "A", "  31", "CL"),
+      residue_atom_line(10, " O  ", "", "HOH", "A", "A000", "O"),
+      residue_atom_line(11, " O  ", "", "HOH", "A", "270f", "O"),
+      residue_atom_line(12, " O  ", "", "HOH", "A", "    ", "O"),
+      residue_atom_line(13, " O  ", "", "HOH", "A", "  -5", "O"),
+    ];
+    // Residue 27A: the insertion code in column 27.
+    let mut lines = lines;
+    lines[4].replace_range(26..27, "A");
+
+    let structure = read_pdb_lines(&lines, "sequential_rules", 0, 
+        ResidueNumbering::Sequential).unwrap();
+    assert_eq!(structure.bath_particles.iter()
+        .map(|p| p.serial.unwrap()).collect::<Vec::<u32>>(),
+        vec![1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    assert_eq!(residue_numbers(&structure), [1, 1, 3, 4, 5, 6, 7, 7, 8, 9, 
+        10, 11].into_iter().map(Some).collect::<Vec::<Option<u32>>>());
+  }
+  //----------------------------------------------------------------------------
+  // With structure.residue_numbers = "sequential", consecutive residues 
+  // with the residue sequence number "****" are split where an atom name
+  // with its alternate location repeats; alternate locations of one atom 
+  // stay in one residue.
+  #[test]
+  fn test_sequential_residue_numbers_placeholder(){
+    let lines = [(" OW ", "", "SOL"), (" HW1", "", "SOL"), (" HW2", "", "SOL"),
+      (" OW ", "", "SOL"), (" HW1", "", "SOL"), (" HW2", "", "SOL"),
+      (" CB ", "A", "ALA"), (" CB ", "B", "ALA"), (" CA ", "", "ALA"),
+      (" CB ", "A", "ALA")].iter().enumerate()
+      .map(|(ii, (name, alt_loc, residue))| residue_atom_line(ii + 1, name,
+            alt_loc, residue, "A", "****", "C"))
+      .collect::<Vec::<String>>();
+
+    let structure = read_pdb_lines(&lines, "sequential_placeholder", 0, 
+        ResidueNumbering::Sequential).unwrap();
+    assert_eq!(residue_numbers(&structure), [1, 1, 1, 2, 2, 2, 3, 3, 3, 4]
+        .into_iter().map(Some).collect::<Vec::<Option<u32>>>());
+
+    let filename = write_temporary_pdb(&lines, "sequential_placeholder_scan");
+    let context = scan_atom_names(&filename, 0, ResidueNumbering::Sequential);
+    std::fs::remove_file(&filename).unwrap();
+    let sequential = context.unwrap().sequential.unwrap();
+    assert_eq!(sequential.n_placeholder_records, 10);
+    assert_eq!(sequential.n_placeholder_residues, 4);
+    assert!(sequential.placeholder_message("a.pdb").unwrap()
+        .starts_with("10 atoms of \"a.pdb\""));
+
+    // With residue numbers from the file, "****" is an error.
+    assert!(matches!(parse_pdb_lines(&lines, "placeholder_file", 0),
+          Err(CluEError::ResidueNumberAboveMaxInPDB(..))));
+  }
+  //----------------------------------------------------------------------------
+  // With structure.residue_numbers = "sequential", an ion whose residue key
+  // (columns 18-27) occurs again later in the file, as when residue numbers
+  // wrap, is still a single-atom residue, so "CL" without element columns 
+  // is chlorine, whether or not the atom names follow the PDB layout; also
+  // for consecutive ions with the residue sequence number "****".
+  #[test]
+  fn test_sequential_residue_numbers_single_atom_residues(){
+    for (water_names, label) in [(["OW  ", "HW1 "], "no_layout"), 
+      ([" OW ", " HW1"], "layout")]
+    {
+      let chloride = |serial: usize, number: &str| residue_atom_line(serial,
+          "CL  ", "", "CL", "A", number, "");
+      let mut lines = vec![chloride(1, "1234")];
+      for (ii, name) in water_names.iter().enumerate(){
+        lines.push(residue_atom_line(2 + ii, name, "", "SOL", "A", "   1", 
+              ""));
+      }
+      lines.push(chloride(4, "1234"));
+      lines.push(chloride(5, "****"));
+      lines.push(chloride(6, "****"));
+
+      let structure = read_pdb_lines(&lines, 
+          &format!("sequential_chlorine_{}", label), 0, 
+          ResidueNumbering::Sequential).unwrap();
+      let elements = structure.bath_particles.iter().map(|p| p.element)
+        .collect::<Vec::<Element>>();
+      assert_eq!(elements, vec![Element::Chlorine, Element::Oxygen,
+          Element::Hydrogen, Element::Chlorine, Element::Chlorine,
+          Element::Chlorine], "{}", label);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // The residues of the asset files numbered in file order, and the 
+  // residues whose number differs from the file.
+  #[test]
+  fn test_sequential_residue_numbers_assets(){
+    let renumbering = |filename: &str| scan_atom_names(filename, 0, 
+        ResidueNumbering::Sequential).unwrap().sequential.unwrap()
+      .renumbering;
+
+    // TEM 1, a second residue numbered 2, and SOL 1502, which becomes 3.
+    let filename = "assets/a_TEMPO_a_water_a_glycerol.pdb";
+    let report = renumbering(filename);
+    assert_eq!((report.n_residues, report.n_differing), (3, 1));
+    assert_eq!(report.first_differing, Some(RenumberedResidue{
+      name: "SOL".to_string(), chain_id: String::new(),
+      written_number: "1502".to_string(), sequential_number: 3}));
+    let structure = read_pdb(filename, 0, ResidueNumbering::Sequential)
+      .unwrap();
+    assert!(structure.particles.iter()
+        .filter(|p| p.residue.as_deref() == Some("SOL"))
+        .all(|p| p.residue_sequence_number == Some(3)));
+
+    let report = renumbering("assets/TEMPO_3gly_1npr_50A.pdb");
+    assert_eq!((report.n_residues, report.n_differing), (1027, 0));
+    assert_eq!(report.message("x.pdb"), None);
   }
   //----------------------------------------------------------------------------
   #[test]
@@ -3063,7 +3460,7 @@ of 1"),
       // The PDB reader reads the atoms and bonds back. It skips the 
       // central spin (element "e", with a message), so particle `idx` is 
       // the atom with serial idx + 1.
-      let raw = read_pdb(&filename, 0).unwrap();
+      let raw = read_pdb(&filename, 0, ResidueNumbering::File).unwrap();
       assert_eq!(raw.particles.len(), n_primary);
       let read_bonds = raw.bonds.iter()
         .map(|b| (usize::min(b.i, b.j), usize::max(b.i, b.j)))

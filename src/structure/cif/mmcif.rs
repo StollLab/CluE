@@ -1,5 +1,6 @@
 use crate::{clue_print, clue_println};
 use crate::clue_errors::CluEError;
+use crate::config::ResidueNumbering;
 use crate::elements::Element;
 use crate::physical_constants::ANGSTROM;
 use crate::space_3d::Vector3D;
@@ -13,6 +14,8 @@ use crate::structure::particle::Particle;
 use crate::structure::pdb::{capitalize_element_symbol,
   element_symbol_from_atom_name, report_hydrogen_symbols};
 use crate::structure::raw_structure::{RawBond, RawStructure};
+use crate::structure::residue_numbering::{RenumberedResidue,
+  ResidueRenumbering};
 use crate::structure::reciprocal_vectors;
 
 use std::collections::{BTreeMap, HashMap};
@@ -61,6 +64,11 @@ pub fn is_mmcif(block: &DataBlock) -> bool{
 /// from 1 in file order. The element is `_atom_site.type_symbol`, or else it is read from the
 /// atom name with the rules for PDB files. Atoms with unknown elements are
 /// left out, with their bonds.
+/// With `ResidueNumbering::Sequential`, the residue sequence numbers are
+/// numbered from 1 in file order through the model instead: a new residue
+/// starts at a row whose residue instance (`label_asym_id`, `label_seq_id` or
+/// else `auth_seq_id`, and `pdbx_PDB_ins_code`) differs from that of the 
+/// previous row; a message reports residues whose number changes.
 ///
 /// Bonds are those of the file:
 /// `_chem_comp_bond` rows apply to every residue instance of their
@@ -77,7 +85,8 @@ pub fn is_mmcif(block: &DataBlock) -> bool{
 /// Without an operator loop, the symmetry operators come from the space
 /// group symbol (`cif::space_group_operators()`), and bonds with codes of
 /// other operators than the first are left out.
-pub fn read_mmcif(block: &DataBlock, filename: &str, model_idx: usize)
+pub fn read_mmcif(block: &DataBlock, filename: &str, model_idx: usize,
+    residue_numbering: ResidueNumbering)
   -> Result<RawStructure,CluEError>
 {
   let cell_edges = read_cell(block, filename)?;
@@ -90,7 +99,7 @@ pub fn read_mmcif(block: &DataBlock, filename: &str, model_idx: usize)
     clue_println!("{}", message);
   }
 
-  let atoms = read_atoms(block, filename, model_idx)?;
+  let atoms = read_atoms(block, filename, model_idx, residue_numbering)?;
 
   // Bonds.
   let identity = identity_code(&operators);
@@ -206,7 +215,8 @@ struct ResidueInstance{
 }
 //------------------------------------------------------------------------------
 // This function reads the atoms of model `model_idx`.
-fn read_atoms(block: &DataBlock, filename: &str, model_idx: usize)
+fn read_atoms(block: &DataBlock, filename: &str, model_idx: usize,
+    residue_numbering: ResidueNumbering)
   -> Result<MmcifAtoms,CluEError>
 {
   let column = |tags: &[&'static str]| optional_column(block, tags, filename);
@@ -276,6 +286,40 @@ fn read_atoms(block: &DataBlock, filename: &str, model_idx: usize)
     *residue_sizes.entry(residue_key(row)).or_insert(0) += 1;
   }
 
+  // Residue numbers in file order, for each row of the model: a new residue
+  // starts where the residue key changes. Rows with unknown elements take
+  // part too.
+  let sequential_numbers = match residue_numbering{
+    ResidueNumbering::File => None,
+    ResidueNumbering::Sequential => {
+      let mut numbers = Vec::<u32>::with_capacity(rows.len());
+      let mut renumbering = ResidueRenumbering::default();
+      let mut previous_key: Option<ResidueKey> = None;
+      let mut number = 0;
+      for &row in rows.iter(){
+        let key = residue_key(row);
+        if previous_key.as_ref() != Some(&key){
+          number += 1;
+          let written = text(&sequence_numbers, row).unwrap_or_default();
+          let written = written.trim();
+          renumbering.add(RenumberedResidue{
+              name: text(&residues, row).unwrap_or_default(),
+              chain_id: text(&chains, row).unwrap_or_default(),
+              written_number: format!("{}{}", written, 
+                text(&insertion_codes, row).unwrap_or_default()),
+              sequential_number: number},
+            written.parse::<u32>().ok());
+          previous_key = Some(key);
+        }
+        numbers.push(number);
+      }
+      if let Some(message) = renumbering.message(filename){
+        clue_println!("{}", message);
+      }
+      Some(numbers)
+    },
+  };
+
   // Serials: `_atom_site.id`, or row numbers if an ID is not a number.
   let serials = rows.iter()
     .map(|&row| text(&ids, row).and_then(|id| id.trim().parse::<u32>().ok()))
@@ -299,7 +343,9 @@ a number, so the atoms are numbered from 1 in file order.", filename);
   let mut hydrogen_symbol_counts = [0,0];
   let mut n_alternates = 0;
 
-  for (&row, &serial) in rows.iter().zip(serials.iter()){
+  for (row_idx, (&row, &serial)) in rows.iter().zip(serials.iter())
+    .enumerate()
+  {
     let name = text(&names, row);
     let key = residue_key(row);
     let label_name = text(&label_names, row).unwrap_or_default();
@@ -354,8 +400,11 @@ a number, so the atoms are numbered from 1 in file order.", filename);
     particle.serial = Some(serial);
     particle.name = name;
     particle.residue = text(&residues, row);
-    particle.residue_sequence_number = text(&sequence_numbers, row)
-      .and_then(|s| s.trim().parse::<u32>().ok());
+    particle.residue_sequence_number = match &sequential_numbers{
+      Some(numbers) => numbers.get(row_idx).copied(),
+      None => text(&sequence_numbers, row)
+        .and_then(|s| s.trim().parse::<u32>().ok()),
+    };
     particle.chain_id = text(&chains, row);
     if !alternate.is_empty(){
       particle.alt_loc = Some(alternate.clone());
@@ -583,7 +632,7 @@ mod tests{
   use crate::structure::Structure;
   use crate::structure::cif::{atom_block, parse_cif};
   use crate::structure::cif::syntax::Document;
-  use crate::structure::pdb::parse_pdb;
+  use crate::structure::pdb::{parse_pdb, read_pdb};
   use crate::structure::raw_structure::site_tolerance;
   use crate::structure::symmetry::SymmetryCode;
   //----------------------------------------------------------------------------
@@ -592,7 +641,7 @@ mod tests{
     let document = Document::parse(text, "test.cif")?;
     let block = atom_block(&document, "test.cif")?;
     assert!(is_mmcif(block));
-    read_mmcif(block, "test.cif", model_idx)
+    read_mmcif(block, "test.cif", model_idx, ResidueNumbering::File)
   }
   //----------------------------------------------------------------------------
   // This function returns an mmCIF file with the atom rows `atoms` (one 
@@ -652,6 +701,44 @@ _atom_site.auth_asym_id\n{}{}\n", atoms, other)
   }
   //----------------------------------------------------------------------------
   #[test]
+  fn test_mmcif_sequential_residue_numbers(){
+    // Rows 6 and 7 are one residue instance (label_asym_id B, auth_seq_id 
+    // 13, since label_seq_id is "."); row 8 is another.
+    let atoms = format!("{}{}", ATOMS, "\
+7 O O2 . HOH B . 9.0 9.0 12.0 13 Y\n\
+8 O O . HOH B . 9.0 12.0 9.0 14 Y\n");
+    let text = mmcif(&atoms, "");
+    let document = Document::parse(&text, "test.cif").unwrap();
+    let block = atom_block(&document, "test.cif").unwrap();
+    let numbers = |residue_numbering: ResidueNumbering| 
+      read_mmcif(block, "test.cif", 0, residue_numbering).unwrap()
+      .particles.iter().map(|p| p.residue_sequence_number.unwrap())
+      .collect::<Vec::<u32>>();
+    assert_eq!(numbers(ResidueNumbering::File), 
+        vec![11, 11, 11, 12, 12, 13, 13, 14]);
+    assert_eq!(numbers(ResidueNumbering::Sequential), 
+        vec![1, 1, 1, 2, 2, 3, 3, 4]);
+  }
+  //----------------------------------------------------------------------------
+  // The mmCIF copies of the PDB files give the same residue numbers in file
+  // order as the PDB files.
+  #[test]
+  fn test_mmcif_sequential_residue_numbers_equal_pdb(){
+    for (pdb, cif) in [("assets/TEMPO.pdb", "assets/TEMPO.cif"),
+      ("assets/1omp_K26R1_0.003228966616048703.pdb",
+       "assets/1omp_K26R1_0.003228966616048703.cif")]
+    {
+      let numbers = |structure: Structure| structure.bath_particles.iter()
+        .map(|p| p.residue_sequence_number).collect::<Vec::<Option<u32>>>();
+      let expected = read_pdb(pdb, 0, ResidueNumbering::Sequential).unwrap()
+        .into_structure(site_tolerance(None)).unwrap();
+      let structure = parse_cif(cif, 0, site_tolerance(None),
+          ResidueNumbering::Sequential).unwrap();
+      assert_eq!(numbers(structure), numbers(expected), "{}", cif);
+    }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
   fn test_mmcif_files_equal_pdb_files(){
     // The mmCIF files were written from the PDB files, with every CONECT 
     // bond in _chem_comp_bond or _struct_conn.
@@ -660,13 +747,15 @@ _atom_site.auth_asym_id\n{}{}\n", atoms, other)
        "assets/1omp_K26R1_0.003228966616048703.cif")]
     {
       let expected = parse_pdb(pdb, 0).unwrap();
-      let structure = parse_cif(cif, 0, site_tolerance(None)).unwrap();
+      let structure = parse_cif(cif, 0, site_tolerance(None),
+          ResidueNumbering::File).unwrap();
       assert_same_structure(&structure, &expected);
     }
 
     // Independent checks of the TEMPO file: 29 atoms, 29 bonds, the cell
     // of CRYST1, a blank chain ID, and C1 at (37.700, 36.150, 37.340).
-    let structure = parse_cif("assets/TEMPO.cif", 0, site_tolerance(None))
+    let structure = parse_cif("assets/TEMPO.cif", 0, site_tolerance(None),
+        ResidueNumbering::File)
       .unwrap();
     assert_eq!(structure.bath_particles.len(), 29);
     let n_bonds = (0..29).filter_map(|idx| 

@@ -109,6 +109,8 @@ src/
     atomic_radii.rs  van der Waals (Mantina 2009, Alvarez 2013) and covalent
                      (Cordero 2008) radii, free cations
     bins.rs          cubic binning of particles (neighbor search)
+    residue_numbering.rs  report of residues renumbered in file order
+                     (structure.residue_numbers = "sequential")
   cluster/           adjacency lists, cluster finding, partitioning
                      (partition.rs, methyl_clusters.rs), cluster TOML I/O
   quantum/           spin Hamiltonian construction and coupling tensors

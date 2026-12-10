@@ -608,7 +608,8 @@ mod tests{
   //----------------------------------------------------------------------------
   // This function reads the structure file `filename`.
   fn read(filename: &str) -> Structure{
-    read_structure_file(filename, 0, site_tolerance(None)).unwrap()
+    read_structure_file(filename, 0, site_tolerance(None),
+      crate::config::ResidueNumbering::File).unwrap()
   }
   //----------------------------------------------------------------------------
   // This function returns the settings `where`, `radii` with their defaults.

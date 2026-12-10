@@ -19,6 +19,23 @@ NOTE:
   names.
 
 ADDED:
+  The key structure.residue_numbers = "file" (default) or "sequential"
+  (plan_seq_res.md). With "sequential", residues are numbered 1, 2, ... in
+  file order through the selected model, and PDB files with more than 9999
+  residues in a chain, or with residue numbers that are not decimal
+  (written by programs such as GROMACS for large systems), are read instead
+  of stopping with an error. In PDB files a new residue starts where
+  columns 18-27 change or after a TER record; for the residue number
+  "****", also where an atom name with its alternate location repeats (with
+  a message). PDBx/mmCIF files are numbered by residue instance; core CIF
+  files have no residue numbers. A message reports residues whose number
+  differs from the file, since require.residue_numbers and
+  bonded_to.residue_numbers select by the new numbers. Elements read from
+  atom names use these residues to find single-atom residues (ions such as
+  CL), so wrapped residue numbers do not turn chloride into carbon. The
+  setting enters the physics fingerprint. The errors for too many residues
+  and for non-decimal residue numbers name the key.
+
   Expansion to space group P 1 from a space group symbol 
   (plan_pdb_symmetry.md). A PDB file without REMARK 290 SMTRY records whose
   CRYST1 space group is not P 1, and a CIF block without an operator loop
@@ -359,6 +376,10 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  Written PDB files (output.primary_cell, output.bath_spins) write residue
+  numbers above 9999 modulo 10000 in their four columns; before, a fifth
+  digit shifted every later column of the line.
+
   detected_spin is renamed central_spin (plan_toml.md): the table 
   [central_spin], the output switch output.central_spin, its file 
   central_spin.xyzw (was detected_spin.xyzw), and the manifest key 

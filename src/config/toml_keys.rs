@@ -39,6 +39,11 @@ pub const KEY_PARTITION_PARTICLE: &str = "singles";
 pub const KEY_PARTITION_KMEANS: &str = "kmeans";
 pub const KEY_PARTITION_RESTRICTED_KMEANS: &str = "restricted_kmeans";
 
+// structure.residue_numbers and its values.
+pub const KEY_RESIDUE_NUMBERS: &str = "residue_numbers";
+pub const KEY_RESIDUE_NUMBERS_FILE: &str = "file";
+pub const KEY_RESIDUE_NUMBERS_SEQUENTIAL: &str = "sequential";
+
 // structure.infer_bonds and the keys and values of its table.
 pub const KEY_INFER_BONDS: &str = "infer_bonds";
 pub const KEY_INFER_WHERE: &str = "where";

@@ -83,6 +83,7 @@ pub const SAVE_FILE_TENSORS: &str = "tensors";
 const PATH_PARTITION_TABLE: &str 
   = "cluster_expansion.clustering.partition_table";
 const PATH_REPLICATE_UNIT_CELL: &str = "structure.replicate_unit_cell";
+const PATH_RESIDUE_NUMBERS: &str = "structure.residue_numbers";
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// Config contains all the setting for CluE.
@@ -131,6 +132,9 @@ pub struct Config{
   /// `_atom_site.pdbx_PDB_model_num` of a PDBx/mmCIF file in the order of
   /// first appearance; a core CIF file has one model.
   pub pdb_model_index: Option<usize>,
+  /// `structure.residue_numbers`: where the residue sequence numbers of the
+  /// particles come from (see `ResidueNumbering`).
+  pub residue_numbering: Option<ResidueNumbering>,
   pub replicate_unit_cell: Option<ReplicateUnitCell>,
   pub radius: Option<f64>,
   pub temperature: Option<f64>,
@@ -341,6 +345,9 @@ impl Config{
 
     if self.pdb_model_index.is_none(){
       self.pdb_model_index = Some(0);
+    }
+    if self.residue_numbering.is_none(){
+      self.residue_numbering = Some(ResidueNumbering::File);
     }
     if self.run_in_parallel.is_none(){
       self.run_in_parallel = Some(true);
@@ -1064,6 +1071,37 @@ pub enum CentralSpinFrame{
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+/// `ResidueNumbering` is the value of `structure.residue_numbers`: where the
+/// residue sequence numbers of the particles come from.
+/// - `File`: the numbers of the structure file (PDB columns 23-26; mmCIF
+///   `auth_seq_id`, else `label_seq_id`). A PDB chain with more than 9999
+///   residues is an error.
+/// - `Sequential`: residues are numbered from 1 in the order of the file,
+///   through the whole model; the 9999-residue limit of PDB files does not
+///   apply (see `pdb::read_pdb()` and `mmcif::read_mmcif()`).
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub enum ResidueNumbering{
+  File,
+  Sequential,
+}
+
+impl ResidueNumbering{
+  /// This function reads a `ResidueNumbering` from the value of 
+  /// `structure.residue_numbers`: "file" or "sequential".
+  pub fn from_toml_str(value: &str) -> Result<Self,CluEError>{
+    match value{
+      KEY_RESIDUE_NUMBERS_FILE => Ok(Self::File),
+      KEY_RESIDUE_NUMBERS_SEQUENTIAL => Ok(Self::Sequential),
+      other => Err(CluEError::InvalidTOMLValue(
+            PATH_RESIDUE_NUMBERS.to_string(),
+            format!("\"{}\" or \"{}\"", KEY_RESIDUE_NUMBERS_FILE,
+              KEY_RESIDUE_NUMBERS_SEQUENTIAL),
+            format!("\"{}\"", other))),
+    }
+  }
+}
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 #[derive(Debug,Clone,PartialEq)]
 pub enum ReplicateUnitCell{
   No,
@@ -1500,6 +1538,11 @@ impl Config{
 
     if structure.pdb_model_index.is_some(){
       self.pdb_model_index = structure.pdb_model_index;
+    }
+
+    if let Some(residue_numbers) = structure.residue_numbers{
+      self.residue_numbering 
+        = Some(ResidueNumbering::from_toml_str(&residue_numbers)?);
     }
 
     if let Some(radius) = structure.radius{
@@ -3036,6 +3079,32 @@ set the switches instead".to_string()]));
     assert_eq!(err, CluEError::InvalidTOMLKeys(vec![
         "output.structure_pdb: removed; renamed to bath_spins, which is off \
 by default".to_string()]));
+  }
+  //----------------------------------------------------------------------------
+  // structure.residue_numbers: "file" (the default) or "sequential"; other 
+  // values are errors; the setting enters the physics fingerprint.
+  #[test]
+  fn test_residue_numbers(){
+    let config_with = |lines: &str| Config::from_toml_string(
+        &format!("[structure]\n{}\n", lines));
+
+    let default = config_with("").unwrap();
+    assert_eq!(default.residue_numbering, Some(ResidueNumbering::File));
+    let file = config_with("residue_numbers = \"file\"").unwrap();
+    assert_eq!(file.residue_numbering, Some(ResidueNumbering::File));
+    let sequential = config_with("residue_numbers = \"sequential\"").unwrap();
+    assert_eq!(sequential.residue_numbering, 
+        Some(ResidueNumbering::Sequential));
+
+    assert_eq!(file.physics_fingerprint(), default.physics_fingerprint());
+    assert_ne!(sequential.physics_fingerprint(), 
+        default.physics_fingerprint());
+
+    assert_eq!(config_with("residue_numbers = \"Sequential\"").unwrap_err(),
+        CluEError::InvalidTOMLValue("structure.residue_numbers".to_string(),
+          "\"file\" or \"sequential\"".to_string(), 
+          "\"Sequential\"".to_string()));
+    assert!(config_with("residue_numbers = 1").is_err());
   }
 
 }

@@ -12,10 +12,11 @@ pub mod primary_structure;
 pub mod exchange_groups;
 pub mod particle;
 pub mod particle_filter;
+pub mod residue_numbering;
 
 //use crate::config::particle_config;
 use crate::config::{
-  Config, 
+  Config, ResidueNumbering,
   particle_config::{ParticleConfig,ParticleProperties,IsotopeProperties,
     TensorSpecifier},
 };
@@ -238,8 +239,12 @@ impl Structure{
 
     let site_tolerance = raw_structure::site_tolerance(
         config.clash_distance_pbc);
+    // `set_defaults()` sets the residue numbering; without it, the numbers
+    // are those of the file, its default.
+    let residue_numbering = config.residue_numbering
+      .unwrap_or(ResidueNumbering::File);
     let mut structure = read_structure_file(filename, model_idx,
-        site_tolerance)?;
+        site_tolerance, residue_numbering)?;
 
     // Bonds from distances, before molecules, exchange groups, and groups
     // are built from the bonds.
@@ -787,17 +792,22 @@ impl Structure{
 /// is expanded to space group P 1 (`RawStructure::into_structure()`).
 /// Symmetry images of one atom closer than `site_tolerance` (meters) are one
 /// site (`raw_structure::site_tolerance()`).
+/// The residue sequence numbers follow `residue_numbering` 
+/// (`structure.residue_numbers`): those of the file, or numbers in file
+/// order; core CIF files have no residue numbers.
 /// Compressed files (".gz") are not read.
 pub(crate) fn read_structure_file(filename: &str, model_idx: usize,
-    site_tolerance: f64) -> Result<Structure,CluEError>
+    site_tolerance: f64, residue_numbering: ResidueNumbering) 
+  -> Result<Structure,CluEError>
 {
   if filename.to_lowercase().ends_with(".gz"){
     return Err(CluEError::CompressedStructureFile(filename.to_string()));
   }
   if is_cif_file(filename)?{
-    cif::parse_cif(filename, model_idx, site_tolerance)
+    cif::parse_cif(filename, model_idx, site_tolerance, residue_numbering)
   }else{
-    pdb::read_pdb(filename, model_idx)?.into_structure(site_tolerance)
+    pdb::read_pdb(filename, model_idx, residue_numbering)?
+      .into_structure(site_tolerance)
   }
 }
 //------------------------------------------------------------------------------
@@ -991,14 +1001,16 @@ mod tests{
     for name in ["tempo.structure", "TEMPO.CIF", "tempo.ent"]{
       assert!(is_cif_file(&path(name)).unwrap() == (name != "tempo.ent"),
           "{}", name);
-      let structure = read_structure_file(&path(name), 0, tolerance).unwrap();
+      let structure = read_structure_file(&path(name), 0, tolerance,
+          ResidueNumbering::File).unwrap();
       assert_eq!(structure.bath_particles.len(), 29);
     }
     assert!(is_cif_file("assets/TEMPO.pdb").map(|b| !b).unwrap());
 
     // Compressed files are not read.
     for name in ["tempo.cif.gz", "tempo.pdb.GZ"]{
-      assert_eq!(read_structure_file(&path(name), 0, tolerance).unwrap_err(),
+      assert_eq!(read_structure_file(&path(name), 0, tolerance,
+          ResidueNumbering::File).unwrap_err(),
           CluEError::CompressedStructureFile(path(name)));
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1027,7 +1039,8 @@ mod tests{
     ];
     std::fs::write(filename, lines.join("\n")).unwrap();
     for (tolerance, n_atoms) in [(0.02*ANGSTROM, 1), (0.001*ANGSTROM, 2)]{
-      let structure = read_structure_file(filename, 0, tolerance).unwrap();
+      let structure = read_structure_file(filename, 0, tolerance,
+          ResidueNumbering::File).unwrap();
       assert_eq!(structure.bath_particles.len(), n_atoms, "{}", tolerance);
       assert_eq!(structure.space_group, Some("P 1".to_string()));
     }

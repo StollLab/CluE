@@ -64,6 +64,8 @@ pub struct StructureTOML{
   /// The model to read: a PDB MODEL, or an mmCIF
   /// `_atom_site.pdbx_PDB_model_num` (see `Config::pdb_model_index`).
   pub pdb_model_index: Option<usize>,
+  /// "file" or "sequential"; converted by `ResidueNumbering::from_toml_str()`.
+  pub residue_numbers: Option<String>,
   pub radius: Option<f64>,
   pub replicate_unit_cell: Option<toml::Value>,
   pub clash_distance: Option<f64>,
