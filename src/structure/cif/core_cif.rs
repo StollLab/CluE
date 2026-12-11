@@ -600,10 +600,10 @@ _cell_angle_gamma 90\n{}\n", body)
 
     let tolerance = site_tolerance(None);
     let structure_2 = crate::structure::cif::parse_cif(cif_2, 0, tolerance,
-      crate::config::ResidueNumbering::File)
+      crate::structure::ReaderSettings::default())
       .unwrap();
     let structure_1 = crate::structure::cif::parse_cif(VO_FILE, 0, tolerance,
-      crate::config::ResidueNumbering::File)
+      crate::structure::ReaderSettings::default())
       .unwrap();
     assert_eq!(structure_2.bath_particles.len(), 126);
     assert_eq!(structure_1.bath_particles.len(), 126);

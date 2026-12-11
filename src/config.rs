@@ -84,6 +84,7 @@ const PATH_PARTITION_TABLE: &str
   = "cluster_expansion.clustering.partition_table";
 const PATH_REPLICATE_UNIT_CELL: &str = "structure.replicate_unit_cell";
 const PATH_RESIDUE_NUMBERS: &str = "structure.residue_numbers";
+const PATH_SERIALS: &str = "structure.serials";
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// Config contains all the setting for CluE.
@@ -135,6 +136,9 @@ pub struct Config{
   /// `structure.residue_numbers`: where the residue sequence numbers of the
   /// particles come from (see `ResidueNumbering`).
   pub residue_numbering: Option<ResidueNumbering>,
+  /// `structure.serials`: where the serial numbers of the particles come
+  /// from (see `SerialNumbering`).
+  pub serial_numbering: Option<SerialNumbering>,
   pub replicate_unit_cell: Option<ReplicateUnitCell>,
   pub radius: Option<f64>,
   pub temperature: Option<f64>,
@@ -348,6 +352,9 @@ impl Config{
     }
     if self.residue_numbering.is_none(){
       self.residue_numbering = Some(ResidueNumbering::File);
+    }
+    if self.serial_numbering.is_none(){
+      self.serial_numbering = Some(SerialNumbering::File);
     }
     if self.run_in_parallel.is_none(){
       self.run_in_parallel = Some(true);
@@ -1177,6 +1184,43 @@ impl ResidueNumbering{
 }
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+/// `SerialNumbering` is the value of `structure.serials`: where the serial
+/// numbers of the particles come from, which `serials` selections,
+/// `central_spin.position`, and `partition_table` name.
+/// - `File`: the serials of the structure file (PDB columns 7-11, mmCIF
+///   `_atom_site.id`); a serial that occurs twice is an error, as is a PDB
+///   model with more than 100 000 ATOM/HETATM records or a PDB serial that
+///   is not a decimal number.
+/// - `Sequential`: the ATOM/HETATM records of a PDB file, or the
+///   `_atom_site` rows of an mmCIF file, are numbered from 1 in file order
+///   through the model; serials of the file may repeat, and PDB files have
+///   no limit on the number of atoms. PDB CONECT records still name atoms by
+///   the serials of the file (see `pdb::read_pdb()`).
+///
+/// Core CIF files number their atoms in file order with either value.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub enum SerialNumbering{
+  File,
+  Sequential,
+}
+
+impl SerialNumbering{
+  /// This function reads a `SerialNumbering` from the value of 
+  /// `structure.serials`: "file" or "sequential".
+  pub fn from_toml_str(value: &str) -> Result<Self,CluEError>{
+    match value{
+      KEY_SERIALS_FILE => Ok(Self::File),
+      KEY_SERIALS_SEQUENTIAL => Ok(Self::Sequential),
+      other => Err(CluEError::InvalidTOMLValue(
+            PATH_SERIALS.to_string(),
+            format!("\"{}\" or \"{}\"", KEY_SERIALS_FILE,
+              KEY_SERIALS_SEQUENTIAL),
+            format!("\"{}\"", other))),
+    }
+  }
+}
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 #[derive(Debug,Clone,PartialEq)]
 pub enum ReplicateUnitCell{
   No,
@@ -1618,6 +1662,10 @@ impl Config{
     if let Some(residue_numbers) = structure.residue_numbers{
       self.residue_numbering 
         = Some(ResidueNumbering::from_toml_str(&residue_numbers)?);
+    }
+
+    if let Some(serials) = structure.serials{
+      self.serial_numbering = Some(SerialNumbering::from_toml_str(&serials)?);
     }
 
     if let Some(radius) = structure.radius{
@@ -3238,6 +3286,36 @@ by default".to_string()]));
           "\"file\" or \"sequential\"".to_string(), 
           "\"Sequential\"".to_string()));
     assert!(config_with("residue_numbers = 1").is_err());
+  }
+  //----------------------------------------------------------------------------
+  // structure.serials: "file" (the default) or "sequential"; other values 
+  // are errors; the setting enters the physics fingerprint.
+  #[test]
+  fn test_serials(){
+    let config_with = |lines: &str| Config::from_toml_string(
+        &format!("[structure]\n{}\n", lines));
+
+    let default = config_with("").unwrap();
+    assert_eq!(default.serial_numbering, Some(SerialNumbering::File));
+    let file = config_with("serials = \"file\"").unwrap();
+    assert_eq!(file.serial_numbering, Some(SerialNumbering::File));
+    let sequential = config_with("serials = \"sequential\"").unwrap();
+    assert_eq!(sequential.serial_numbering, 
+        Some(SerialNumbering::Sequential));
+    // Independent of structure.residue_numbers.
+    assert_eq!(sequential.residue_numbering, Some(ResidueNumbering::File));
+
+    assert_eq!(file.physics_fingerprint(), default.physics_fingerprint());
+    assert_ne!(sequential.physics_fingerprint(), 
+        default.physics_fingerprint());
+
+    assert_eq!(config_with("serials = \"unwrap\"").unwrap_err(),
+        CluEError::InvalidTOMLValue("structure.serials".to_string(),
+          "\"file\" or \"sequential\"".to_string(), 
+          "\"unwrap\"".to_string()));
+    assert!(config_with("serials = 1").is_err());
+    // The selection key serials of [[groups]] is another key.
+    assert!(Config::from_toml_string("serials = \"file\"\n").is_err());
   }
 
 }

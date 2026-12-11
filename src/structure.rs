@@ -13,10 +13,11 @@ pub mod exchange_groups;
 pub mod particle;
 pub mod particle_filter;
 pub mod residue_numbering;
+pub mod serial_numbering;
 
 //use crate::config::particle_config;
 use crate::config::{
-  Config, ResidueNumbering,
+  BondSelection, Config, InferBondsSetting, ResidueNumbering, SerialNumbering,
   particle_config::{ParticleConfig,ParticleProperties,IsotopeProperties,
     TensorSpecifier},
 };
@@ -239,12 +240,9 @@ impl Structure{
 
     let site_tolerance = raw_structure::site_tolerance(
         config.clash_distance_pbc);
-    // `set_defaults()` sets the residue numbering; without it, the numbers
-    // are those of the file, its default.
-    let residue_numbering = config.residue_numbering
-      .unwrap_or(ResidueNumbering::File);
+    let settings = ReaderSettings::from_config(config);
     let mut structure = read_structure_file(filename, model_idx,
-        site_tolerance, residue_numbering)?;
+        site_tolerance, settings)?;
 
     // Bonds from distances, before molecules, exchange groups, and groups
     // are built from the bonds.
@@ -792,22 +790,65 @@ impl Structure{
 /// is expanded to space group P 1 (`RawStructure::into_structure()`).
 /// Symmetry images of one atom closer than `site_tolerance` (meters) are one
 /// site (`raw_structure::site_tolerance()`).
-/// The residue sequence numbers follow `residue_numbering` 
-/// (`structure.residue_numbers`): those of the file, or numbers in file
-/// order; core CIF files have no residue numbers.
+/// The residue sequence numbers and the serials follow `settings` 
+/// (`structure.residue_numbers`, `structure.serials`): those of the file, 
+/// or numbers in file order; core CIF files have no residue numbers and 
+/// number their atoms in file order.
 /// Compressed files (".gz") are not read.
 pub(crate) fn read_structure_file(filename: &str, model_idx: usize,
-    site_tolerance: f64, residue_numbering: ResidueNumbering) 
+    site_tolerance: f64, settings: ReaderSettings) 
   -> Result<Structure,CluEError>
 {
   if filename.to_lowercase().ends_with(".gz"){
     return Err(CluEError::CompressedStructureFile(filename.to_string()));
   }
   if is_cif_file(filename)?{
-    cif::parse_cif(filename, model_idx, site_tolerance, residue_numbering)
+    cif::parse_cif(filename, model_idx, site_tolerance, settings)
   }else{
-    pdb::read_pdb(filename, model_idx, residue_numbering)?
+    pdb::read_pdb(filename, model_idx, settings)?
       .into_structure(site_tolerance)
+  }
+}
+//------------------------------------------------------------------------------
+/// `ReaderSettings` holds the settings of the structure file readers:
+/// - `residue_numbering`: `structure.residue_numbers`;
+/// - `serial_numbering`: `structure.serials`;
+/// - `replace_file_bonds`: whether `structure.infer_bonds` replaces the 
+///   bonds of the file (`where = "replace"`), so that a PDB reader with
+///   `SerialNumbering::Sequential` skips CONECT records that name a serial
+///   that occurs more than once (see `pdb::read_pdb()`).
+///
+/// The default is the numbers of the file, with the bonds of the file kept.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub struct ReaderSettings{
+  pub residue_numbering: ResidueNumbering,
+  pub serial_numbering: SerialNumbering,
+  pub replace_file_bonds: bool,
+}
+
+impl Default for ReaderSettings{
+  fn default() -> Self{
+    ReaderSettings{residue_numbering: ResidueNumbering::File,
+      serial_numbering: SerialNumbering::File, replace_file_bonds: false}
+  }
+}
+
+impl ReaderSettings{
+  //----------------------------------------------------------------------------
+  /// This function returns the `ReaderSettings` of `config`. 
+  /// `set_defaults()` sets the residue and serial numbering; without it,
+  /// the numbers are those of the file, the default.
+  pub fn from_config(config: &Config) -> Self{
+    let replace_file_bonds = matches!(&config.infer_bonds,
+        Some(InferBondsSetting::On(infer_bonds))
+        if infer_bonds.selection == Some(BondSelection::Replace));
+    ReaderSettings{
+      residue_numbering: config.residue_numbering
+        .unwrap_or(ResidueNumbering::File),
+      serial_numbering: config.serial_numbering
+        .unwrap_or(SerialNumbering::File),
+      replace_file_bonds,
+    }
   }
 }
 //------------------------------------------------------------------------------
@@ -982,6 +1023,32 @@ mod tests{
     std::fs::remove_file(path).unwrap();
   }
   //----------------------------------------------------------------------------
+  // The reader settings follow structure.residue_numbers, 
+  // structure.serials, and structure.infer_bonds.where = "replace".
+  #[test]
+  fn test_reader_settings_from_config(){
+    let settings = |lines: &str| {
+      let mut config = Config::from_toml_string(
+          &format!("[structure]\n{}\n", lines)).unwrap();
+      config.set_defaults().unwrap();
+      ReaderSettings::from_config(&config)
+    };
+    assert_eq!(settings(""), ReaderSettings::default());
+    assert_eq!(ReaderSettings::from_config(&Config::default()), 
+        ReaderSettings::default());
+    assert_eq!(settings("residue_numbers = \"sequential\"\n\
+serials = \"sequential\"\ninfer_bonds = {where = \"replace\"}"),
+      ReaderSettings{residue_numbering: ResidueNumbering::Sequential,
+        serial_numbering: SerialNumbering::Sequential,
+        replace_file_bonds: true});
+    for infer_bonds in ["false", "true", "{where = \"add\"}", 
+      "{where = \"missing\"}"]
+    {
+      assert!(!settings(&format!("infer_bonds = {}", infer_bonds))
+          .replace_file_bonds, "{}", infer_bonds);
+    }
+  }
+  //----------------------------------------------------------------------------
   #[test]
   fn test_read_structure_file_detects_the_format(){
     let dir = std::env::temp_dir().join(format!(
@@ -1002,7 +1069,7 @@ mod tests{
       assert!(is_cif_file(&path(name)).unwrap() == (name != "tempo.ent"),
           "{}", name);
       let structure = read_structure_file(&path(name), 0, tolerance,
-          ResidueNumbering::File).unwrap();
+          ReaderSettings::default()).unwrap();
       assert_eq!(structure.bath_particles.len(), 29);
     }
     assert!(is_cif_file("assets/TEMPO.pdb").map(|b| !b).unwrap());
@@ -1010,7 +1077,7 @@ mod tests{
     // Compressed files are not read.
     for name in ["tempo.cif.gz", "tempo.pdb.GZ"]{
       assert_eq!(read_structure_file(&path(name), 0, tolerance,
-          ResidueNumbering::File).unwrap_err(),
+          ReaderSettings::default()).unwrap_err(),
           CluEError::CompressedStructureFile(path(name)));
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1040,7 +1107,7 @@ mod tests{
     std::fs::write(filename, lines.join("\n")).unwrap();
     for (tolerance, n_atoms) in [(0.02*ANGSTROM, 1), (0.001*ANGSTROM, 2)]{
       let structure = read_structure_file(filename, 0, tolerance,
-          ResidueNumbering::File).unwrap();
+          ReaderSettings::default()).unwrap();
       assert_eq!(structure.bath_particles.len(), n_atoms, "{}", tolerance);
       assert_eq!(structure.space_group, Some("P 1".to_string()));
     }

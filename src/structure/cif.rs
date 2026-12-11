@@ -9,9 +9,8 @@ pub mod mmcif;
 
 use crate::clue_println;
 use crate::clue_errors::CluEError;
-use crate::config::ResidueNumbering;
 use crate::space_3d::Vector3D;
-use crate::structure::Structure;
+use crate::structure::{ReaderSettings, Structure};
 use crate::structure::infer_bonds::{count_with_noun, singular_or_plural};
 use crate::structure::cif::syntax::{Column, DataBlock, Document, Value,
   read_cif_text};
@@ -53,17 +52,17 @@ const SPACE_GROUP_NUMBER: [&str;4] = ["_space_group_IT_number",
 /// Symmetry operators, listed in the file or generated from its space group
 /// symbol (`space_group_operators()`), are applied with
 /// `RawStructure::into_structure()`, with the site tolerance `site_tolerance` (meters).
-/// The residue sequence numbers of mmCIF files follow `residue_numbering`
-/// (see `mmcif::read_mmcif()`); core CIF files have none.
+/// The residue sequence numbers and the serials of mmCIF files follow 
+/// `settings` (see `mmcif::read_mmcif()`); core CIF files have no residue
+/// numbers and number their atoms in file order.
 pub fn parse_cif(filename: &str, model_idx: usize, site_tolerance: f64,
-    residue_numbering: ResidueNumbering)
+    settings: ReaderSettings)
   -> Result<Structure,CluEError>
 {
   let text = read_cif_text(filename)?;
   let document = Document::parse(&text, filename)?;
   let block = atom_block(&document, filename)?;
-  let raw_structure = read_block(block, filename, model_idx,
-      residue_numbering)?;
+  let raw_structure = read_block(block, filename, model_idx, settings)?;
   raw_structure.into_structure(site_tolerance)
 }
 //------------------------------------------------------------------------------
@@ -74,11 +73,11 @@ pub fn parse_cif(filename: &str, model_idx: usize, site_tolerance: f64,
 // not have (`mmcif::is_mmcif()`), since DDLm core CIF files may have
 // Cartesian coordinates named `_atom_site.Cartn_x` next to fractional ones.
 fn read_block(block: &DataBlock, filename: &str, model_idx: usize,
-    residue_numbering: ResidueNumbering)
+    settings: ReaderSettings)
   -> Result<RawStructure,CluEError>
 {
   if mmcif::is_mmcif(block){
-    mmcif::read_mmcif(block, filename, model_idx, residue_numbering)
+    mmcif::read_mmcif(block, filename, model_idx, settings)
   }else if core_cif::is_core_cif(block){
     core_cif::read_core_cif(block, filename, model_idx)
   }else if block.contains("_atom_site.cartn_x"){
@@ -503,7 +502,7 @@ mod tests{
   fn read_text(cif: &str) -> Result<RawStructure,CluEError>{
     let document = Document::parse(cif, "test.cif")?;
     let block = atom_block(&document, "test.cif")?;
-    read_block(block, "test.cif", 0, ResidueNumbering::File)
+    read_block(block, "test.cif", 0, ReaderSettings::default())
   }
   //----------------------------------------------------------------------------
   #[test]
@@ -788,7 +787,7 @@ covale1 covale A LIG 1 C1 1_555 A LIG 1 C2 1_555\n", symmetry);
       let cif = text(symmetry);
       let document = Document::parse(&cif, "test.cif").unwrap();
       let block = atom_block(&document, "test.cif").unwrap();
-      let raw = read_block(block, "test.cif", 0, ResidueNumbering::File)
+      let raw = read_block(block, "test.cif", 0, ReaderSettings::default())
         .unwrap();
       let from_symbol = raw.operators_from_symbol;
       (raw.into_structure(DEFAULT_SITE_TOLERANCE).unwrap(), from_symbol)

@@ -1,16 +1,18 @@
 use crate::{clue_print,clue_println};
 use crate::clue_errors::CluEError;
 use crate::cluster::adjacency::AdjacencyList;
-use crate::config::ResidueNumbering;
+use crate::config::{ResidueNumbering, SerialNumbering};
 use crate::elements::Element;
 use crate::physical_constants::ANGSTROM;
 use crate::structure::cell::cell_edges_from_parameters;
 use crate::isotopes::Isotope;
-use crate::structure::{Structure, particle::Particle, reciprocal_vectors};
+use crate::structure::{ReaderSettings, Structure, particle::Particle,
+  reciprocal_vectors};
 use crate::structure::raw_structure::{DEFAULT_SITE_TOLERANCE, RawBond,
   RawStructure};
 use crate::structure::residue_numbering::{RenumberedResidue,
   ResidueRenumbering};
+use crate::structure::serial_numbering::SerialRenumbering;
 use crate::structure::space_group::{SpaceGroupMatch, operators_from_symbol};
 use crate::structure::symmetry::{SymmetryCode, SymmetryOperation};
 use crate::space_3d::Vector3D;
@@ -24,7 +26,13 @@ use std::io::prelude::*;
 
 // The PDB format has five columns for atom serial numbers and four for
 // residue sequence numbers.
+// `PDB_MAX_ATOMS` is the largest serial of a written particle, since the
+// central spin is written with serial 0.
 const PDB_MAX_ATOMS: usize = 99_999;
+// The number of distinct serials 0...99 999, the most ATOM/HETATM records
+// of a model that are read with the serials of the file 
+// (`SerialNumbering::File`).
+const PDB_MAX_RECORDS: usize = 100_000;
 const PDB_MAX_RESIDUE_SEQUENCE_NUMBER: usize = 9_999;
 // The tolerance for comparing the SCALE records with the CRYST1 cell, in
 // fractional coordinates: each SCALEn row applied to the cell edges must give
@@ -55,12 +63,12 @@ const MTRIX_IDENTITY_TOLERANCE: f64 = 1e-4;
 /// that an error) with the default site tolerance
 /// `DEFAULT_SITE_TOLERANCE`; runs read files with `read_structure_file()`,
 /// which uses `structure.clash_distance_pbc`.
-/// The residue sequence numbers are those of the file 
-/// (`ResidueNumbering::File`).
+/// The residue sequence numbers and the serials are those of the file 
+/// (`ReaderSettings::default()`).
 pub fn parse_pdb(filename: &str,target_model: usize) 
   -> Result< Structure, CluEError>
 {
-  read_pdb(filename, target_model, ResidueNumbering::File)?
+  read_pdb(filename, target_model, ReaderSettings::default())?
     .into_structure(DEFAULT_SITE_TOLERANCE)
 }
 //------------------------------------------------------------------------------
@@ -80,25 +88,42 @@ pub fn parse_pdb(filename: &str,target_model: usize)
 /// `RawStructure::cell_frame_error`: the expansion to P 1, an error in
 /// building the symmetry operators, which act in the frame of the cell,
 /// and later uses of the cell are then that error.
-/// The residue sequence numbers follow `residue_numbering`: those of the
-/// file, where a chain with more than 9999 residues is an error, or numbers
-/// in file order from 1 through the model (see `SequentialResidues`).
+/// The residue sequence numbers follow `settings.residue_numbering`: those
+/// of the file, where a chain with more than 9999 residues is an error, or
+/// numbers in file order from 1 through the model (see 
+/// `SequentialResidues`).
+/// The serials follow `settings.serial_numbering` (see `parse_atoms()`): 
+/// those of the file (columns 7-11), which must be unique decimal numbers, 
+/// in a model of at most 100 000 ATOM/HETATM records; or numbers in file
+/// order from 1 through the model, where the serials of the file may repeat
+/// or be missing. CONECT records name atoms by the serials of the file;
+/// with numbers in file order, a CONECT record that names a serial that
+/// occurs more than once, or has a field that is not a decimal number, is 
+/// an error, unless `settings.replace_file_bonds` (see 
+/// `parse_connections()`).
 /// If it cannot it will err.
-pub fn read_pdb(filename: &str,target_model: usize,
-    residue_numbering: ResidueNumbering)
+pub fn read_pdb(filename: &str,target_model: usize, settings: ReaderSettings)
   -> Result<RawStructure, CluEError>
 {
 
    let (n_atoms, _n_models) = count_pdb_atoms(filename)?;
 
    let particle_map = parse_atoms(filename, n_atoms, target_model,
-       residue_numbering)?;
+       settings)?;
    let ParticleMap{ particles: bath_particles, map : serial_to_index,
-     hydrogen_symbol_counts} = particle_map;
+     hydrogen_symbol_counts, serial_renumbering} = particle_map;
 
    report_hydrogen_symbols(hydrogen_symbol_counts);
+   if let Some(renumbering) = serial_renumbering{
+     for message in [renumbering.repeated_message(filename),
+       renumbering.renumbering_message(filename)].into_iter().flatten()
+     {
+       clue_println!("{}", message);
+     }
+   }
 
-   let connections = parse_connections(filename,serial_to_index)?;
+   let connections = parse_connections(filename, &serial_to_index, 
+       settings)?;
 
    let (cell_offsets, space_group) = parse_cell(filename)?;
 
@@ -630,16 +655,38 @@ fn parse_cell(filename: &str)
   Ok((cell_offsets, space_group))
 }
 //------------------------------------------------------------------------------
-// This function tries to parse the connections data.
+// This function tries to parse the connections data: the CONECT records,
+// which name atoms by the serials of the file. `serial_to_index` lists, for
+// each serial of the file, the bath index of every ATOM/HETATM record with 
+// that serial, in file order (`None` for atoms that were left out); bonds to
+// atoms that were left out are dropped, and a record whose first atom was 
+// left out is skipped.
+// With `SerialNumbering::File`, every serial occurs once (see 
+// `parse_atoms()`), and a field that is not a decimal number is an error.
+// With `SerialNumbering::Sequential`, a record with a field that is not a 
+// decimal number or that names a serial that occurs more than once does not
+// say which atoms are bonded: such records are an error
+// (`AmbiguousConectSerial`), unless `settings.replace_file_bonds`, in which
+// case they are skipped, since `structure.infer_bonds` then replaces the 
+// bonds of the file. Records that name only serials that occur once are 
+// read in both cases.
+// A serial that occurs nowhere is an error.
 // If it cannot it will err.
-fn parse_connections(filename: &str ,
-    serial_to_index: HashMap::<u32,Option<usize>>) 
+fn parse_connections(filename: &str,
+    serial_to_index: &HashMap::<u32,Vec::<Option<usize>>>,
+    settings: ReaderSettings) 
   -> Result<AdjacencyList,CluEError>
 {
-   let n_atoms: usize = serial_to_index.values().filter_map(|val| if val.is_some(){Some(1)}else{None})
-     .sum();
+   let n_atoms = serial_to_index.values().flatten()
+     .filter(|idx| idx.is_some()).count();
+   let sequential = settings.serial_numbering == SerialNumbering::Sequential;
 
    let mut connections = AdjacencyList::with_capacity(n_atoms);
+   // The number of ambiguous records, and the line number, the field, and
+   // whether the field is a repeated serial (else not a decimal number) of
+   // the first.
+   let mut n_ambiguous = 0;
+   let mut first_ambiguous: Option<(usize,String,bool)> = None;
 
    let file = match std::fs::File::open(filename){
      Ok(file) => file,
@@ -657,44 +704,81 @@ fn parse_connections(filename: &str ,
            filename.to_string(), err.to_string())),
      };
 
-     if line.starts_with("CONECT"){
-       let bonds_serial = parse_connections_line(&line)
-         .map_err(|err| locate_line_error(err, filename, line_idx + 1))?;
+     if !line.starts_with("CONECT"){
+       continue;
+     }
+     let locate = |err| locate_line_error(err, filename, line_idx + 1);
+     let fields = conect_fields(&line).map_err(locate)?;
+     let serials = fields.iter().map(|field| field.parse::<u32>().ok())
+       .collect::<Vec::<Option<u32>>>();
+     if !sequential && serials.iter().any(|serial| serial.is_none()){
+       return Err(locate(CluEError::CannotParseLine(line.clone())));
+     }
 
-       let mut bonds_index =  Vec::<usize>::with_capacity(bonds_serial.len());
-       
-       for serial in bonds_serial.iter(){
-         
-         let Some(idx_opt) = serial_to_index.get(serial) else{
-           return Err(CluEError::CannotConvertSerialToIndex(*serial));
-         };
+     let mut bonds_index = Vec::<usize>::with_capacity(serials.len());
+     let mut ambiguous: Option<(String,bool)> = None;
+     for (field, serial) in fields.iter().zip(serials.iter()){
+       let Some(serial) = serial else{
+         ambiguous = Some((field.to_string(), false));
+         break;
+       };
+       let Some(indices) = serial_to_index.get(serial) else{
+         return Err(CluEError::CannotConvertSerialToIndex(*serial));
+       };
+       let [idx_opt] = indices.as_slice() else{
+         ambiguous = Some((field.to_string(), true));
+         break;
+       };
 
-         if let Some(idx) = idx_opt{
-           bonds_index.push(*idx);
-         }else if bonds_index.is_empty(){
-           // If the first index correspond to an invalid atom, 
-           // all the connections that would be to the invalid atom can be 
-           // dropped.
-           continue 'line_loop;
-         }
-       }
-
-       for idx in 1..bonds_index.len(){
-         connections.connect(bonds_index[0],bonds_index[idx]);
+       if let Some(idx) = idx_opt{
+         bonds_index.push(*idx);
+       }else if bonds_index.is_empty(){
+         // If the first index correspond to an invalid atom, 
+         // all the connections that would be to the invalid atom can be 
+         // dropped.
+         continue 'line_loop;
        }
      }
+     if let Some((field, repeated)) = ambiguous{
+       n_ambiguous += 1;
+       if first_ambiguous.is_none(){
+         first_ambiguous = Some((line_idx + 1, field, repeated));
+       }
+       continue;
+     }
+
+     for idx in 1..bonds_index.len(){
+       connections.connect(bonds_index[0],bonds_index[idx]);
+     }
+   }
+
+   if let Some((line_number, field, repeated)) = first_ambiguous{
+     if !settings.replace_file_bonds{
+       return Err(CluEError::AmbiguousConectSerial(filename.to_string(),
+           n_ambiguous, line_number, field, repeated));
+     }
+     clue_println!("{} CONECT {} of \"{}\" that {} atoms by serial numbers \
+that occur more than once or are not decimal numbers {} skipped; \
+structure.infer_bonds.where = \"replace\" infers every bond from distances.",
+         n_ambiguous, if n_ambiguous == 1 {"record"} else {"records"},
+         filename, if n_ambiguous == 1 {"names"} else {"name"},
+         if n_ambiguous == 1 {"was"} else {"were"});
    }
    Ok(connections)
 }
 //------------------------------------------------------------------------------
-// `ParticleMap` contains a list of particles and a map from the PDB ID to 
-// the list index.
+// `ParticleMap` contains a list of particles and a map from each serial of
+// the file (columns 7-11) to the list index of every ATOM/HETATM record with
+// that serial, in file order (`None` for atoms that were left out).
 // `hydrogen_symbol_counts` counts the atoms with element symbol "D" and "T",
 // which are read as hydrogen.
+// `serial_renumbering` reports the serials of the file with serials in file
+// order (`SerialNumbering::Sequential`), and is `None` otherwise.
 struct ParticleMap{
   particles: Vec::<Particle>,
-  map: HashMap::<u32,Option<usize>>,
+  map: HashMap::<u32,Vec::<Option<usize>>>,
   hydrogen_symbol_counts: [usize;2],
+  serial_renumbering: Option<SerialRenumbering>,
 }
 //------------------------------------------------------------------------------
 // `AtomNameContext` holds what is needed to read elements from atom names
@@ -954,15 +1038,32 @@ the PDB file if an element is wrong:\n");
 }
 //------------------------------------------------------------------------------
 // This function tries to parse the atom data, with the residue sequence 
-// numbers of `residue_numbering`: from the file, where a chain with more 
-// than PDB_MAX_RESIDUE_SEQUENCE_NUMBER residues is an error 
-// (`check_residue_number()`), or in file order (see `SequentialResidues`).
+// numbers of `settings.residue_numbering`: from the file, where a chain with
+// more than PDB_MAX_RESIDUE_SEQUENCE_NUMBER residues is an error 
+// (`check_residue_number()`), or in file order (see `SequentialResidues`);
+// and the serials of `settings.serial_numbering`:
+// - `SerialNumbering::File`: the serials of the file (columns 7-11). A 
+//   serial that is not a decimal number (`SerialNotANumberInPDB`), a serial
+//   that occurs twice, also for an atom that is left out such as a virtual
+//   site (`DuplicateSerial`), and a model with more than PDB_MAX_RECORDS
+//   ATOM/HETATM records (`TooManyAtomsInPDB`) are errors.
+// - `SerialNumbering::Sequential`: every ATOM/HETATM record of the model, 
+//   also one that is left out, is numbered from 1 in file order; the
+//   serials of the file may repeat or be missing, which a message reports
+//   (`SerialRenumbering`, printed by `read_pdb()`), as well as atoms whose
+//   number differs from the file.
+// The map of `ParticleMap` holds the serials of the file in both cases, 
+// since CONECT records name atoms by them.
 // If it cannot it will err.
 fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize,
-    residue_numbering: ResidueNumbering) 
+    settings: ReaderSettings) 
   -> Result<ParticleMap,CluEError>
 {
-   let mut serial_to_index = HashMap::<u32,Option<usize>>::new(); 
+   let sequential_serials 
+     = settings.serial_numbering == SerialNumbering::Sequential;
+   let mut serial_to_index = HashMap::<u32,Vec::<Option<usize>>>::new(); 
+   let mut serial_renumbering = SerialRenumbering::new("ATOM/HETATM records",
+       "columns 7-11");
    let mut unknown_elements = HashMap::<String,usize>::new(); 
    let mut elements_from_names = ElementsFromNames::new();
    let mut hydrogen_symbol_counts = [0,0];
@@ -971,10 +1072,15 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize,
    // code) and the number of residues.
    let mut residues_per_chain = HashMap::<String,(String,usize)>::new();
 
-   let mut bath_particles = Vec::<Particle>::with_capacity(
-       usize::min(n_atoms, PDB_MAX_ATOMS));
+   let capacity = if sequential_serials{
+     n_atoms
+   }else{
+     usize::min(n_atoms, PDB_MAX_RECORDS)
+   };
+   let mut bath_particles = Vec::<Particle>::with_capacity(capacity);
 
-   let context = scan_atom_names(filename, target_model, residue_numbering)?;
+   let context = scan_atom_names(filename, target_model,
+       settings.residue_numbering)?;
 
    let mut model_idx = 0;
 
@@ -1008,10 +1114,12 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize,
      }
 
      // Atoms with unknown elements are counted too, since they use serials.
+     // The limit is checked before the serial of the record is, so that a
+     // model whose serials wrap after 99 999 gets this error.
      n_atom_records += 1;
-     if n_atom_records > PDB_MAX_ATOMS{
+     if !sequential_serials && n_atom_records > PDB_MAX_RECORDS{
        return Err(CluEError::TooManyAtomsInPDB(filename.to_string(),
-           PDB_MAX_ATOMS));
+           PDB_MAX_RECORDS));
      }
      // The index of the record among the ATOM/HETATM records of the model.
      let record = n_atom_records - 1;
@@ -1019,25 +1127,46 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize,
        check_residue_number(&line, filename, &mut residues_per_chain)?;
      }
 
-     let mut particle: Particle 
+     let (particle, file_serial) 
        = match parse_atom_line(&line, &context, record){
-       Ok(p) => p,
+       Ok(p) => {
+         let serial = p.serial;
+         (Some(p), serial)
+       },
 
        Err((CluEError::CannotParseElement(unk_el),serial)) => {
-         
-         serial_to_index.insert(serial,None);
-
-         if let Some(value) = unknown_elements.get_mut(&unk_el){
-           *value += 1;
-         }else{
-           unknown_elements.insert(unk_el,1);
-         }
-
-         continue;
-       }
+         *unknown_elements.entry(unk_el).or_insert(0) += 1;
+         (None, serial)
+       },
 
        Err((err,_)) 
          => return Err(locate_line_error(err, filename, line_idx + 1)),
+     };
+
+     // The serial of the file, by which CONECT records name the atom.
+     if !sequential_serials{
+       match file_serial{
+         None => return Err(CluEError::SerialNotANumberInPDB(
+               filename.to_string(), line_idx + 1, line)),
+         Some(serial) if serial_to_index.contains_key(&serial) => 
+           return Err(CluEError::DuplicateSerial(filename.to_string(), 
+                 serial)),
+         Some(_) => (),
+       }
+     }
+     let index = particle.as_ref().map(|_| bath_particles.len());
+     if let Some(serial) = file_serial{
+       serial_to_index.entry(serial).or_default().push(index);
+     }
+     // The serial in file order.
+     let sequential_serial = n_atom_records as u32;
+     if sequential_serials{
+       let written = pdb_columns(&line,7,11).ok().flatten().unwrap_or("");
+       serial_renumbering.add(written, file_serial, sequential_serial);
+     }
+
+     let Some(mut particle) = particle else{
+       continue;
      };
 
      // Count the elements read from atom names, and the symbols D and T.
@@ -1059,12 +1188,8 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize,
      if let Some(sequential) = &context.sequential{
        particle.residue_sequence_number = sequential.number(record);
      }
-
-     if let Some(serial) = particle.serial{
-       if serial_to_index.contains_key(&serial) {
-         return Err(CluEError::DuplicateSerial(serial));
-       }
-       serial_to_index.insert(serial, Some(bath_particles.len()));
+     if sequential_serials{
+       particle.serial = Some(sequential_serial);
      }
 
      bath_particles.push(particle);
@@ -1079,7 +1204,6 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize,
        clue_println!("{}", message);
      }
    }
-
    for (unk_el, unk_count) in unknown_elements.iter(){
      clue_println!("Could not parse {} instances of element \"{}\".",
          unk_count, unk_el);
@@ -1090,7 +1214,8 @@ fn parse_atoms(filename: &str,n_atoms: usize, target_model:usize,
    Ok( ParticleMap{
      particles: bath_particles,
      map: serial_to_index,
-     hydrogen_symbol_counts})
+     hydrogen_symbol_counts,
+     serial_renumbering: sequential_serials.then_some(serial_renumbering)})
 }
 //------------------------------------------------------------------------------
 // This function errs if the residue sequence number of an ATOM or HETATM line
@@ -1196,9 +1321,12 @@ fn parse_crystal_line(line: &str)
 //------------------------------------------------------------------------------
 // This function tries to parse an atom data line, the ATOM/HETATM record 
 // `record` (counted from 0 in file order) of the model of `context`. The 
-// residue sequence number is that of the file; `parse_atoms()` replaces it
-// with residue numbers in file order.
-// If it cannot it will err.
+// residue sequence number and the serial are those of the file; 
+// `parse_atoms()` replaces them with numbers in file order. The serial is
+// `None` if columns 7-11 are not a decimal number (hybrid-36, "*****", or
+// blank), which `parse_atoms()` reports with the serials of the file.
+// If it cannot it will err; for an element that cannot be read, the error
+// comes with the serial.
 // https://www.wwpdb.org/documentation/file-format-content/format33/sect9.html
 /*
 COLUMNS        DATA  TYPE    FIELD        DEFINITION
@@ -1220,10 +1348,10 @@ COLUMNS        DATA  TYPE    FIELD        DEFINITION
 79 - 80        LString(2)    charge       Charge  on the atom.
 */
 fn parse_atom_line(line: &str, context: &AtomNameContext, record: usize) 
-  -> Result<Particle,(CluEError,u32)>
+  -> Result<Particle,(CluEError,Option<u32>)>
 {
 
-  let cannot_parse = || (CluEError::CannotParseLine(line.to_string()),0);
+  let cannot_parse = || (CluEError::CannotParseLine(line.to_string()),None);
   let columns = |first: usize, last: usize| -> Result<Option<&str>,_>{
     pdb_columns(line, first, last).map_err(|_| cannot_parse())
   };
@@ -1246,9 +1374,7 @@ fn parse_atom_line(line: &str, context: &AtomNameContext, record: usize)
   }
   let coordinates = Vector3D::from(xyz).scale(ANGSTROM);
 
-  let Ok(serial) = required_columns(7,11)?.trim().parse::<u32>() else{
-    return Err(cannot_parse());
-  };
+  let serial = columns(7,11)?.and_then(|s| s.trim().parse::<u32>().ok());
 
   // Optional fields.
   let name_columns = columns(13,16)?;
@@ -1280,7 +1406,7 @@ fn parse_atom_line(line: &str, context: &AtomNameContext, record: usize)
       isotope: Isotope::most_common_for(&element),
       coordinates,
       active: true,
-      serial: Some(serial),
+      serial,
       name,
       residue,
       residue_sequence_number,
@@ -1457,8 +1583,11 @@ fn residue_key(line: &str) -> Result<String,CluEError>{
   Ok(pdb_columns(line,18,27)?.unwrap_or("").to_string())
 }
 //------------------------------------------------------------------------------
-// This function tries to parse a connections data line.
-// If it cannot it will err.
+// This function returns the five-column fields of a connections data line
+// from column 7 to the last character that is not blank, trimmed: the 
+// serials of the file of an atom and of the atoms bonded to it, which 
+// `parse_connections()` reads.
+// If a field does not fall on character boundaries, it will err.
 // https://www.wwpdb.org/documentation/file-format-content/format33/sect10.html
 /*
 COLUMNS       DATA  TYPE      FIELD        DEFINITION
@@ -1470,7 +1599,7 @@ COLUMNS       DATA  TYPE      FIELD        DEFINITION
 22 - 26        Integer        serial       Serial number of bonded atom
 27 - 31        Integer        serial       Serial number of bonded atom
 */
-fn parse_connections_line(conect_line: &str) -> Result<Vec::<u32>,CluEError>{
+fn conect_fields(conect_line: &str) -> Result<Vec::<&str>,CluEError>{
   let Some(line) = conect_line.get(6..) else{
     return Err(CluEError::CannotParseLine(conect_line.to_string() ));
   };
@@ -1478,28 +1607,18 @@ fn parse_connections_line(conect_line: &str) -> Result<Vec::<u32>,CluEError>{
 
   let num = line.len();
   let n = 5;
-  let mut serials = Vec::<u32>::with_capacity(num/n);
+  let mut fields = Vec::<&str>::with_capacity(num/n + 1);
   let mut idx = 0;
   while idx < num {
-
     let idx_end = usize::min(idx+n,num);
-    
-    let connect: u32;
-    
-    if let Some(Ok(serial)) = line.get(idx .. idx_end)
-      .map(|s| s.trim().parse::<u32>()){
-      connect = serial;
-    }else{
+    let Some(field) = line.get(idx .. idx_end) else{
       return Err(CluEError::CannotParseLine(conect_line.to_string() ));
-    }
-    
-    serials.push(connect);
-    
+    };
+    fields.push(field.trim());
     idx += n;
   }
 
-  Ok(serials)
-
+  Ok(fields)
 }
 //------------------------------------------------------------------------------
 // This function tries to count the number of atoms in the PDB.
@@ -1777,13 +1896,16 @@ fn get_central_particle_pdb_string(&self)
 }  
 //------------------------------------------------------------------------------
 // This function sets 'line' and a PDB formated line for a `Particle`.
-// Residue sequence numbers above 9999 are written modulo 10000.
+// Serials above 99 999 are written modulo 100 000, and residue sequence
+// numbers above 9999 modulo 10000.
 fn set_bath_particle_pdb_string(&self, line: &mut String, particle: &Particle, 
     serial_num: &mut usize) 
   -> Result<(),CluEError>
 {
 
-  let serial = format!("{: >5}", serial_num.to_string());
+  // Five columns: larger serials wrap, as other programs write them, so 
+  // that the later columns stay in place.
+  let serial = format!("{: >5}", *serial_num % (PDB_MAX_ATOMS + 1));
   let name = format!(" {: <4}",particle.element.to_string());
   let alt_loc = " ".to_string();
   let res_name: String;
@@ -1833,6 +1955,26 @@ fn set_bath_particle_pdb_string(&self, line: &mut String, particle: &Particle,
 #[cfg(test)]
 mod tests {
   use super::*;
+  // Residue numbers in file order, serials of the file.
+  const SEQUENTIAL_RESIDUES: ReaderSettings = ReaderSettings{
+    residue_numbering: ResidueNumbering::Sequential,
+    serial_numbering: SerialNumbering::File, replace_file_bonds: false};
+  // Serials in file order, residue numbers of the file, bonds of the file 
+  // kept.
+  const SEQUENTIAL_SERIALS: ReaderSettings = ReaderSettings{
+    residue_numbering: ResidueNumbering::File,
+    serial_numbering: SerialNumbering::Sequential, replace_file_bonds: false};
+  //----------------------------------------------------------------------------
+  // This function parses a connections data line, whose fields must all be
+  // decimal numbers.
+  fn parse_connections_line(conect_line: &str) 
+    -> Result<Vec::<u32>,CluEError>
+  {
+    conect_fields(conect_line)?.iter()
+      .map(|field| field.parse::<u32>()
+          .map_err(|_| CluEError::CannotParseLine(conect_line.to_string())))
+      .collect()
+  }
   //----------------------------------------------------------------------------
   // This function writes a CRYST1 line in the PDB format.
   fn cryst1_line(edges: [f64;3], angles: [f64;3], space_group: &str) 
@@ -1874,16 +2016,16 @@ mod tests {
   fn parse_pdb_lines(lines: &[String], label: &str, target_model: usize)
     -> Result<Structure,CluEError>
   {
-    read_pdb_lines(lines, label, target_model, ResidueNumbering::File)
+    read_pdb_lines(lines, label, target_model, ReaderSettings::default())
   }
   //----------------------------------------------------------------------------
   // This function reads `lines` as `parse_pdb_lines()` does, with the 
-  // residue numbers of `residue_numbering`.
+  // reader settings `settings`.
   fn read_pdb_lines(lines: &[String], label: &str, target_model: usize,
-      residue_numbering: ResidueNumbering) -> Result<Structure,CluEError>
+      settings: ReaderSettings) -> Result<Structure,CluEError>
   {
     let filename = write_temporary_pdb(lines, label);
-    let result = read_pdb(&filename, target_model, residue_numbering)
+    let result = read_pdb(&filename, target_model, settings)
       .and_then(|raw| raw.into_structure(DEFAULT_SITE_TOLERANCE));
     std::fs::remove_file(&filename).unwrap();
     result
@@ -2016,7 +2158,7 @@ mod tests {
     for symbol in ["Mw","MW"," M"]{
       let line = atom_line("MW  ", symbol);
       assert!(matches!(parse_atom_line(&line, &layout_context(), 0),
-            Err((CluEError::CannotParseElement(_),7))));
+            Err((CluEError::CannotParseElement(_),Some(7)))));
     }
   }
   //----------------------------------------------------------------------------
@@ -2038,7 +2180,7 @@ mod tests {
     }
     let line = atom_line("MW  ", "  ");
     assert!(matches!(parse_atom_line(&line[..66], &layout_context(), 0),
-          Err((CluEError::CannotParseElement(_),7))));
+          Err((CluEError::CannotParseElement(_),Some(7)))));
   }
   //----------------------------------------------------------------------------
   #[test]
@@ -2219,7 +2361,7 @@ mod tests {
     std::fs::write(&filename, lines.join("\n")).unwrap();
     let filename = filename.to_str().unwrap().to_string();
 
-    let particle_map = parse_atoms(&filename, 29, 0, ResidueNumbering::File)
+    let particle_map = parse_atoms(&filename, 29, 0, ReaderSettings::default())
       .unwrap();
     assert_eq!(particle_map.hydrogen_symbol_counts, [17,1]);
     let structure = parse_pdb(&filename,0).unwrap();
@@ -2356,20 +2498,31 @@ mod tests {
   //----------------------------------------------------------------------------
   #[test]
   fn test_parse_pdb_atom_limit(){
-    // 99999 atoms in 5000 residues can be read.
-    let mut lines = (1..=PDB_MAX_ATOMS)
+    // 100000 atoms in 5001 residues can be read with the serials of the 
+    // file: 1, ..., 99999, and 0, where the serial wraps.
+    let mut lines = (1..=PDB_MAX_RECORDS)
       .map(|ii| numbered_atom_line(ii, "A", &format!("{:>4}", ii/20 + 1)))
       .collect::<Vec::<String>>();
     let structure = parse_pdb_lines(&lines, "atom_limit_ok", 0).unwrap();
-    assert_eq!(structure.bath_particles.len(), PDB_MAX_ATOMS);
+    assert_eq!(structure.bath_particles.len(), PDB_MAX_RECORDS);
     assert_eq!(structure.bath_particles[PDB_MAX_ATOMS - 1].serial,
         Some(PDB_MAX_ATOMS as u32));
+    assert_eq!(structure.bath_particles[PDB_MAX_RECORDS - 1].serial, Some(0));
 
-    // One more atom is an error; its serial wraps to 0.
-    lines.push(numbered_atom_line(PDB_MAX_ATOMS + 1, "A", "5000"));
+    // One more atom is an error, not a repeated serial, although its serial
+    // is 1 again.
+    lines.push(numbered_atom_line(PDB_MAX_RECORDS + 1, "A", "5001"));
     let result = parse_pdb_lines(&lines, "atom_limit_err", 0);
     assert!(matches!(result, Err(CluEError::TooManyAtomsInPDB(_, max))
-          if max == PDB_MAX_ATOMS));
+          if max == PDB_MAX_RECORDS));
+
+    // With serials in file order, there is no limit: the atoms are numbered
+    // 1, ..., 100001.
+    let structure = read_pdb_lines(&lines, "atom_limit_sequential", 0, 
+        SEQUENTIAL_SERIALS).unwrap();
+    assert!(structure.bath_particles.iter().enumerate()
+        .all(|(ii, p)| p.serial == Some(ii as u32 + 1)));
+    assert_eq!(structure.bath_particles.len(), PDB_MAX_RECORDS + 1);
 
     // The limit applies to the selected model.
     let mut models = vec!["MODEL        1".to_string(), 
@@ -2382,6 +2535,224 @@ mod tests {
     assert_eq!(structure.bath_particles.len(), 1);
     let result = parse_pdb_lines(&models, "atom_limit_model_1", 1);
     assert!(matches!(result, Err(CluEError::TooManyAtomsInPDB(_, _))));
+  }
+  //----------------------------------------------------------------------------
+  // This function returns `line` with the serial columns 7-11 replaced by
+  // `serial` (five characters).
+  fn with_serial(line: &str, serial: &str) -> String{
+    assert_eq!(serial.len(), 5);
+    format!("{}{}{}", &line[..6], serial, &line[11..])
+  }
+  //----------------------------------------------------------------------------
+  // This function reads the `ParticleMap` of `lines` with the reader 
+  // settings `settings`.
+  fn particle_map_of_lines(lines: &[String], label: &str, 
+      settings: ReaderSettings) -> Result<ParticleMap,CluEError>
+  {
+    let filename = write_temporary_pdb(lines, label);
+    let result = parse_atoms(&filename, lines.len(), 0, settings);
+    std::fs::remove_file(&filename).unwrap();
+    result
+  }
+  //----------------------------------------------------------------------------
+  // Serials of the file that repeat, a virtual site that shares a serial, 
+  // and serials that are not decimal numbers: with the serials of the file,
+  // these are errors that name structure.serials; with serials in file 
+  // order, every ATOM/HETATM record is numbered 1, 2, ..., the virtual site
+  // too, and the serials of the file are counted for the message.
+  #[test]
+  fn test_sequential_serials(){
+    let line = |serial: usize, name: &str, element: &str| residue_atom_line(
+        serial, name, "", "SOL", "A", "   1", element);
+    let mut lines = vec![line(1, " OW ", "O"), line(2, " HW1", "H"),
+      line(3, " HW2", "H"), line(1, " OW ", "O"), line(2, " HW1", "H"),
+      line(3, " MW ", "MW")];
+    for serial in ["A0000", "*****", "     "]{
+      lines.push(with_serial(&line(4, " OW ", "O"), serial));
+    }
+
+    assert!(matches!(parse_pdb_lines(&lines, "serials_repeated_file", 0),
+          Err(CluEError::DuplicateSerial(_, 1))));
+
+    let structure = read_pdb_lines(&lines, "serials_repeated", 0, 
+        SEQUENTIAL_SERIALS).unwrap();
+    assert_eq!(structure.bath_particles.iter().map(|p| p.serial.unwrap())
+        .collect::<Vec::<u32>>(), vec![1, 2, 3, 4, 5, 7, 8, 9]);
+    // The residue numbers are not changed.
+    assert!(structure.bath_particles.iter()
+        .all(|p| p.residue_sequence_number == Some(1)));
+
+    let renumbering = particle_map_of_lines(&lines, "serials_report", 
+        SEQUENTIAL_SERIALS).unwrap().serial_renumbering.unwrap();
+    // Serials 1, 2, and 3 repeat (3 by the virtual site); records 4-9 
+    // differ from the file.
+    assert_eq!((renumbering.n_records, renumbering.n_repeated, 
+          renumbering.first_repeated, renumbering.n_without_file_serial,
+          renumbering.n_differing, renumbering.first_differing),
+        (9, 3, Some(1), 3, 6, Some(("1".to_string(), 4))));
+    assert!(particle_map_of_lines(&lines[..3], "serials_report_file", 
+        ReaderSettings::default()).unwrap().serial_renumbering.is_none());
+
+    // With the serials of the file, a serial that is not a decimal number 
+    // is an error that names the line.
+    for serial in ["A0000", "*****", "     "]{
+      let lines = vec![line(1, " OW ", "O"), 
+        with_serial(&line(2, " HW1", "H"), serial)];
+      let result = parse_pdb_lines(&lines, "serial_not_decimal", 0);
+      assert!(matches!(result, Err(CluEError::SerialNotANumberInPDB(_, 2,
+              ref written)) if *written == lines[1]), "{}", serial);
+    }
+
+    // A virtual site that shares a serial with an atom, before or after it:
+    // an error with the serials of the file, read with serials in file 
+    // order.
+    for (lines, sequential_serial) in [
+      (vec![line(1, " OW ", "O"), line(1, " MW ", "MW")], 1),
+      (vec![line(1, " MW ", "MW"), line(1, " OW ", "O")], 2)]
+    {
+      assert!(matches!(parse_pdb_lines(&lines, "virtual_site_file", 0),
+            Err(CluEError::DuplicateSerial(_, 1))));
+      let structure = read_pdb_lines(&lines, "virtual_site", 0, 
+          SEQUENTIAL_SERIALS).unwrap();
+      assert_eq!(structure.bath_particles.len(), 1);
+      assert_eq!(structure.bath_particles[0].serial, Some(sequential_serial));
+    }
+  }
+  //----------------------------------------------------------------------------
+  // In these asset files, the serials of the file are 1, 2, ... in file 
+  // order, so structure.serials = "sequential" selects the same atoms; in 
+  // water.pdb they start at 21030.
+  #[test]
+  fn test_sequential_serials_assets(){
+    let renumbering = |filename: &str| {
+      let (n_atoms, _) = count_pdb_atoms(filename).unwrap();
+      parse_atoms(filename, n_atoms, 0, SEQUENTIAL_SERIALS).unwrap()
+        .serial_renumbering.unwrap()
+    };
+    for filename in ["assets/1omp_K26R1_0.003228966616048703.pdb",
+      "assets/TEMPO_3gly_1npr_50A.pdb", "assets/water_gly_20pc_vol.pdb"]
+    {
+      let report = renumbering(filename);
+      assert!(report.n_records > 0, "{}", filename);
+      assert_eq!((report.n_repeated, report.n_without_file_serial, 
+            report.n_differing), (0, 0, 0), "{}", filename);
+    }
+    let report = renumbering("assets/water.pdb");
+    assert_eq!((report.n_records, report.n_differing), (4, 4));
+    assert_eq!(report.first_differing, Some(("21030".to_string(), 1)));
+  }
+  //----------------------------------------------------------------------------
+  // With serials in file order, CONECT records that name only serials that
+  // occur once are read; one that names a repeated serial, or has a field 
+  // that is not a decimal number, is an error unless the bonds of the file
+  // are replaced, and then it is skipped.
+  #[test]
+  fn test_sequential_serials_conect(){
+    let atoms = vec![carbon_line(1, " C1 ", [0.0, 0.0, 0.0]),
+      carbon_line(2, " C2 ", [1.5, 0.0, 0.0]),
+      carbon_line(3, " C3 ", [3.0, 0.0, 0.0]),
+      carbon_line(1, " C4 ", [4.5, 0.0, 0.0])];
+    let replace = ReaderSettings{replace_file_bonds: true,
+      ..SEQUENTIAL_SERIALS};
+    let with_conect = |conect: &str| {
+      let mut lines = atoms.clone();
+      lines.push("CONECT    2    3".to_string());
+      lines.push(conect.to_string());
+      lines
+    };
+
+    // Unique serials: the bond 2-3 is read in both cases.
+    let lines = with_conect("CONECT    3    2");
+    let structure = read_pdb_lines(&lines, "conect_unique", 0, 
+        SEQUENTIAL_SERIALS).unwrap();
+    assert!(structure.connections.are_connected(1, 2));
+    assert!(!structure.connections.are_connected(0, 1));
+
+    for (conect, field, repeated) in [("CONECT    1    2", "1", true),
+      ("CONECT    2    1", "1", true), ("CONECTA0000    2", "A0000", false),
+      ("CONECT    2*****", "*****", false)]
+    {
+      let lines = with_conect(conect);
+      let result = read_pdb_lines(&lines, "conect_ambiguous", 0, 
+          SEQUENTIAL_SERIALS);
+      assert!(matches!(result, Err(CluEError::AmbiguousConectSerial(_, 1, 6,
+              ref f, r)) if f == field && r == repeated), "{}", conect);
+
+      let structure = read_pdb_lines(&lines, "conect_ambiguous_replace", 0,
+          replace).unwrap();
+      assert_eq!(structure.bath_particles.len(), 4);
+      assert!(structure.connections.are_connected(1, 2), "{}", conect);
+      for (ii, jj) in [(0, 1), (1, 3)]{
+        assert!(!structure.connections.are_connected(ii, jj), "{}", conect);
+      }
+    }
+    // With the serials of the file, a field that is not a number is an 
+    // error that names the line.
+    let mut lines = atoms[..3].to_vec();
+    lines.push("CONECTA0000    2".to_string());
+    assert!(matches!(parse_pdb_lines(&lines, "conect_not_decimal_file", 0),
+          Err(CluEError::CannotParseLineInFile(_, 4, _))));
+  }
+  //----------------------------------------------------------------------------
+  // A model of 100 000 argon atoms on a grid, without bonds, followed by a
+  // chloromethane whose serials wrap to 1-5. With serials in file order,
+  // its CONECT record names repeated serials: an error with the default 
+  // bonds, and skipped with structure.infer_bonds.where = "replace", which
+  // finds the methyl group from distances; without CONECT records, the file
+  // is read with the default where = "missing", which finds it too.
+  #[test]
+  fn test_sequential_serials_methyl_after_wrapped_serials(){
+    use crate::config::{BondSelection, InferBonds};
+    let atom = |serial: usize, name: &str, element: &str, r: [f64;3]|
+      format!("HETATM{:>5} {} {:>3} A{:>4}    {:>8.3}{:>8.3}{:>8.3}\
+{:>6.2}{:>6.2}          {:>2}", serial % 100_000, name, "LIG", 1, r[0], r[1],
+        r[2], 1.0, 0.0, element);
+    let n_grid = 47;
+    let mut lines = (0..PDB_MAX_RECORDS).map(|ii| {
+      let r = [ii % n_grid, (ii/n_grid) % n_grid, ii/(n_grid*n_grid)]
+        .map(|n| 4.0*n as f64);
+      atom(ii + 1, " AR ", "AR", r)
+    }).collect::<Vec::<String>>();
+    // C-H 1.09 A, C-Cl 1.78 A, H-C-Cl 108.5 degrees.
+    let x_h = -20.0 + 1.09*(71.5_f64).to_radians().cos();
+    let rho_h = 1.09*(71.5_f64).to_radians().sin();
+    let first = PDB_MAX_RECORDS + 1;
+    lines.push(atom(first, " C1 ", " C", [-20.0, 0.0, 0.0]));
+    lines.push(atom(first + 1, "CL1 ", "CL", [-21.78, 0.0, 0.0]));
+    for ii in 0..3{
+      let phi = (120.0*ii as f64).to_radians();
+      lines.push(atom(first + 2 + ii, &format!(" H{} ", ii + 1), " H", 
+            [x_h, rho_h*phi.cos(), rho_h*phi.sin()]));
+    }
+    let n_atoms = lines.len();
+    let infer = |structure: &mut Structure, selection: BondSelection| {
+      let mut settings = InferBonds{selection: Some(selection), 
+        ..InferBonds::default()};
+      settings.set_defaults();
+      structure.infer_bonds_with(&settings, "test.pdb").unwrap();
+      structure.find_exchange_groups().len()
+    };
+
+    let mut structure = read_pdb_lines(&lines, "methyl_no_conect", 0, 
+        SEQUENTIAL_SERIALS).unwrap();
+    assert_eq!(structure.bath_particles.len(), n_atoms);
+    assert_eq!(structure.bath_particles[n_atoms - 1].serial, 
+        Some(n_atoms as u32));
+    assert_eq!(infer(&mut structure, BondSelection::Missing), 1);
+
+    lines.push("CONECT    1    2    3    4    5".to_string());
+    let result = read_pdb_lines(&lines, "methyl_conect", 0, 
+        SEQUENTIAL_SERIALS);
+    assert!(matches!(result, Err(CluEError::AmbiguousConectSerial(_, 1, 
+            line_number, ref field, true)) 
+          if line_number == n_atoms + 1 && field == "1"));
+
+    let replace = ReaderSettings{replace_file_bonds: true,
+      ..SEQUENTIAL_SERIALS};
+    let mut structure = read_pdb_lines(&lines, "methyl_conect_replace", 0, 
+        replace).unwrap();
+    assert_eq!(structure.connections.get_neighbors(n_atoms - 5), None);
+    assert_eq!(infer(&mut structure, BondSelection::Replace), 1);
   }
   //----------------------------------------------------------------------------
   #[test]
@@ -2482,7 +2853,7 @@ mod tests {
     assert!(matches!(parse_pdb_lines(&lines, "sequential_wrap_file", 0),
           Err(CluEError::TooManyResiduesInPDB(..))));
     let structure = read_pdb_lines(&lines, "sequential_wrap", 0, 
-        ResidueNumbering::Sequential).unwrap();
+        SEQUENTIAL_RESIDUES).unwrap();
     assert_eq!(residue_numbers(&structure), expected);
 
     // Written: four columns, modulo 10000, every line the same length.
@@ -2499,7 +2870,7 @@ mod tests {
       written.push(line.trim_end().to_string());
     }
     let read_back = read_pdb_lines(&written, "sequential_wrap_written", 0,
-        ResidueNumbering::Sequential).unwrap();
+        SEQUENTIAL_RESIDUES).unwrap();
     assert_eq!(residue_numbers(&read_back), expected);
   }
   //----------------------------------------------------------------------------
@@ -2531,7 +2902,7 @@ mod tests {
     lines[4].replace_range(26..27, "A");
 
     let structure = read_pdb_lines(&lines, "sequential_rules", 0, 
-        ResidueNumbering::Sequential).unwrap();
+        SEQUENTIAL_RESIDUES).unwrap();
     assert_eq!(structure.bath_particles.iter()
         .map(|p| p.serial.unwrap()).collect::<Vec::<u32>>(),
         vec![1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
@@ -2554,7 +2925,7 @@ mod tests {
       .collect::<Vec::<String>>();
 
     let structure = read_pdb_lines(&lines, "sequential_placeholder", 0, 
-        ResidueNumbering::Sequential).unwrap();
+        SEQUENTIAL_RESIDUES).unwrap();
     assert_eq!(residue_numbers(&structure), [1, 1, 1, 2, 2, 2, 3, 3, 3, 4]
         .into_iter().map(Some).collect::<Vec::<Option<u32>>>());
 
@@ -2595,7 +2966,7 @@ mod tests {
 
       let structure = read_pdb_lines(&lines, 
           &format!("sequential_chlorine_{}", label), 0, 
-          ResidueNumbering::Sequential).unwrap();
+          SEQUENTIAL_RESIDUES).unwrap();
       let elements = structure.bath_particles.iter().map(|p| p.element)
         .collect::<Vec::<Element>>();
       assert_eq!(elements, vec![Element::Chlorine, Element::Oxygen,
@@ -2619,7 +2990,7 @@ mod tests {
     assert_eq!(report.first_differing, Some(RenumberedResidue{
       name: "SOL".to_string(), chain_id: String::new(),
       written_number: "1502".to_string(), sequential_number: 3}));
-    let structure = read_pdb(filename, 0, ResidueNumbering::Sequential)
+    let structure = read_pdb(filename, 0, SEQUENTIAL_RESIDUES)
       .unwrap();
     assert!(structure.particles.iter()
         .filter(|p| p.residue.as_deref() == Some("SOL"))
@@ -2634,19 +3005,51 @@ mod tests {
   fn test_parse_connections(){
 
     let filename = "./assets/water.pdb";
-    let mut serial_to_index = HashMap::<u32,Option<usize>>::new();
-    serial_to_index.insert(21030,Some(0));
-    serial_to_index.insert(21031,Some(1));
-    serial_to_index.insert(21032,Some(2));
-    serial_to_index.insert(21033,None);
-    let adjacency = parse_connections(filename,serial_to_index).unwrap();
+    let mut serial_to_index = HashMap::<u32,Vec::<Option<usize>>>::new();
+    serial_to_index.insert(21030,vec![Some(0)]);
+    serial_to_index.insert(21031,vec![Some(1)]);
+    serial_to_index.insert(21032,vec![Some(2)]);
+    serial_to_index.insert(21033,vec![None]);
+    for settings in [ReaderSettings::default(), SEQUENTIAL_SERIALS]{
+      let adjacency = parse_connections(filename, &serial_to_index, settings)
+        .unwrap();
 
-    assert!(adjacency.are_connected(0,1));
+      assert!(adjacency.are_connected(0,1));
+      assert!(adjacency.are_connected(0,2));
+      assert!(!adjacency.are_connected(0,3));
+      assert!(!adjacency.are_connected(1,3));
+      assert!(!adjacency.are_connected(1,2));
+      assert!(!adjacency.are_connected(2,3));
+    }
+
+    // A serial that two records have: with serials in file order, the 
+    // CONECT records that name it are an error, unless the bonds of the file
+    // are replaced; then they are skipped, and the others are read.
+    // The records in lines 5 and 6 name 21031; the record of the virtual 
+    // site in line 8 is skipped before 21031, since its first atom was left
+    // out.
+    serial_to_index.insert(21031,vec![Some(1), Some(4)]);
+    let err = parse_connections(filename, &serial_to_index, 
+        SEQUENTIAL_SERIALS).unwrap_err();
+    assert_eq!(err, CluEError::AmbiguousConectSerial(filename.to_string(), 2,
+          5, "21031".to_string(), true));
+    let replace = ReaderSettings{replace_file_bonds: true, 
+      ..SEQUENTIAL_SERIALS};
+    let adjacency = parse_connections(filename, &serial_to_index, replace)
+      .unwrap();
+    // Only "CONECT210322103021033" is read: 2-0, and the virtual site is
+    // dropped.
     assert!(adjacency.are_connected(0,2));
-    assert!(!adjacency.are_connected(0,3));
-    assert!(!adjacency.are_connected(1,3));
-    assert!(!adjacency.are_connected(1,2));
-    assert!(!adjacency.are_connected(2,3));
+    assert!(!adjacency.are_connected(0,1));
+    assert!(!adjacency.are_connected(1,4));
+
+    // A serial that occurs nowhere is an error in both cases.
+    serial_to_index.remove(&21032);
+    serial_to_index.insert(21031,vec![Some(1)]);
+    for settings in [ReaderSettings::default(), SEQUENTIAL_SERIALS, replace]{
+      assert_eq!(parse_connections(filename, &serial_to_index, settings)
+          .unwrap_err(), CluEError::CannotConvertSerialToIndex(21032));
+    }
   }
   //----------------------------------------------------------------------------
   #[test]
@@ -3460,7 +3863,7 @@ of 1"),
       // The PDB reader reads the atoms and bonds back. It skips the 
       // central spin (element "e", with a message), so particle `idx` is 
       // the atom with serial idx + 1.
-      let raw = read_pdb(&filename, 0, ResidueNumbering::File).unwrap();
+      let raw = read_pdb(&filename, 0, ReaderSettings::default()).unwrap();
       assert_eq!(raw.particles.len(), n_primary);
       let read_bonds = raw.bonds.iter()
         .map(|b| (usize::min(b.i, b.j), usize::max(b.i, b.j)))
@@ -3649,6 +4052,96 @@ of 1"),
     assert_eq!(record(&structure), Ok(None));
   }
   //----------------------------------------------------------------------------
+  // This function returns a `Structure` of `n_atoms` hydrogens on the x 
+  // axis, 1 angstrom apart, with the bonds 0-1 and (n_atoms - 2)-(n_atoms - 1)
+  // and a central spin (an electron) at the origin.
+  fn hydrogen_chain_with_central_spin(n_atoms: usize) -> Structure{
+    use crate::integration_grid::IntegrationGrid;
+    use crate::space_3d::SymmetricTensor3D;
+    use crate::structure::CentralSpin;
+    let particles = (0..n_atoms)
+      .map(|ii| Particle::new(Element::Hydrogen, (ii as f64)*1e-10, 0.0, 0.0))
+      .collect::<Vec::<Particle>>();
+    let mut connections = AdjacencyList::with_capacity(n_atoms);
+    connections.connect(0, 1);
+    connections.connect(n_atoms - 2, n_atoms - 1);
+    let mut structure = Structure::new(particles, connections, 
+        Vec::<Vector3D>::new());
+    let mut weighted_coordinates = IntegrationGrid::new(3);
+    weighted_coordinates.push(vec![0.0, 0.0, 0.0], 1.0).unwrap();
+    structure.central_particle = Some(CentralSpin{
+      gamma_matrix: SymmetricTensor3D::zeros(), isotope: Isotope::Electron,
+      weighted_coordinates, spin_multiplicity: 2, zerofield_tensor: None,
+      zerofield_spherical_coefficients: Vec::new()});
+    structure
+  }
+  //----------------------------------------------------------------------------
+  // primary_cell.pdb with 99 999 particles and the central spin (serial 0)
+  // has 100 000 ATOM/HETATM records with unique serials, so it reads back
+  // with the serials of the file, with its CONECT records; the central spin
+  // is left out, since "e" is written as the element.
+  #[test]
+  fn test_primary_cell_pdb_reads_back_at_the_serial_limit(){
+    let structure = hydrogen_chain_with_central_spin(PDB_MAX_ATOMS);
+    let filename = std::env::temp_dir().join(format!(
+          "clue_oxide_test_primary_cell_read_back_{}.pdb", 
+          std::process::id()));
+    let filename = filename.to_str().unwrap().to_string();
+    structure.write_primary_cell_pdb(&filename).unwrap();
+    let read_back = parse_pdb(&filename, 0);
+    std::fs::remove_file(&filename).unwrap();
+    let read_back = read_back.unwrap();
+
+    assert_eq!(read_back.bath_particles.len(), PDB_MAX_ATOMS);
+    assert!(read_back.bath_particles.iter().enumerate()
+        .all(|(ii, p)| p.serial == Some(ii as u32 + 1)));
+    assert!(read_back.connections.are_connected(0, 1));
+    assert!(read_back.connections.are_connected(PDB_MAX_ATOMS - 2, 
+          PDB_MAX_ATOMS - 1));
+  }
+  //----------------------------------------------------------------------------
+  // write_pdb with more than 99 999 active particles writes the serials 
+  // modulo 100 000 in the fixed columns; the file has more than 100 000 
+  // records, so it is an error with the serials of the file and reads back
+  // with serials in file order (the central spin is left out but numbered).
+  #[test]
+  fn test_write_pdb_above_the_serial_limit(){
+    let n_atoms = PDB_MAX_ATOMS + 2;
+    let structure = hydrogen_chain_with_central_spin(n_atoms);
+    let filename = std::env::temp_dir().join(format!(
+          "clue_oxide_test_write_pdb_limit_{}.pdb", std::process::id()));
+    let filename = filename.to_str().unwrap().to_string();
+    structure.write_pdb(&filename).unwrap();
+    let pdb = std::fs::read_to_string(&filename).unwrap();
+    let from_file = parse_pdb(&filename, 0);
+    let sequential = read_pdb(&filename, 0, SEQUENTIAL_SERIALS)
+      .and_then(|raw| raw.into_structure(DEFAULT_SITE_TOLERANCE));
+    std::fs::remove_file(&filename).unwrap();
+
+    let serials = pdb.lines().map(|l| l[6..11].to_string())
+      .collect::<Vec::<String>>();
+    assert_eq!(serials.len(), n_atoms + 1);
+    assert_eq!(serials[..2], ["    0", "    1"]);
+    assert_eq!(serials[n_atoms - 2..], ["99999", "    0", "    1"]);
+    assert!(pdb.lines().all(|l| l.len() == 78));
+
+    assert!(matches!(from_file, Err(CluEError::TooManyAtomsInPDB(_, max)) 
+          if max == PDB_MAX_RECORDS));
+    let sequential = sequential.unwrap();
+    assert_eq!(sequential.bath_particles.len(), n_atoms);
+    assert!(sequential.bath_particles.iter().enumerate()
+        .all(|(ii, p)| p.serial == Some(ii as u32 + 2)));
+    // The writer keeps the first 7 characters of each coordinate, which 
+    // truncates by up to 0.1 angstroms above 10 000 angstroms (76746.99999
+    // is written as 76746.9).
+    for (p, q) in sequential.bath_particles.iter()
+      .zip(structure.bath_particles.iter())
+    {
+      assert!((&p.coordinates - &q.coordinates).norm() < 0.11*ANGSTROM,
+          "{:?} {:?}", p.coordinates, q.coordinates);
+    }
+  }
+  //----------------------------------------------------------------------------
   // The limit of the PDB serial numbers: 99 999 atoms get CONECT records,
   // 100 000 atoms do not, and the file is still written.
   #[test]
@@ -3676,8 +4169,14 @@ of 1"),
 
       // No unit cell and no central spin.
       assert!(!pdb.contains("CRYST1"));
-      assert_eq!(pdb.lines().filter(|l| l.starts_with("HETATM")).count(), 
-          n_atoms);
+      let atom_lines = pdb.lines().filter(|l| l.starts_with("HETATM"))
+        .collect::<Vec::<&str>>();
+      assert_eq!(atom_lines.len(), n_atoms);
+      // Serials above 99 999 wrap, and the columns stay in place: every 
+      // atom line has 78 columns.
+      assert!(atom_lines.iter().all(|l| l.len() == 78));
+      assert_eq!(&atom_lines[n_atoms - 1][6..11], 
+          format!("{:>5}", n_atoms % 100_000));
       let conect = pdb.lines().filter(|l| l.starts_with("CONECT"))
         .collect::<Vec::<&str>>();
       if has_bonds{

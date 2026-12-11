@@ -19,6 +19,29 @@ NOTE:
   names.
 
 ADDED:
+  The key structure.serials = "file" (default) or "sequential"
+  (plan_pdb_max.md). With "sequential", the atoms are numbered 1, 2, ... in
+  file order through the selected model: every PDB ATOM/HETATM record or
+  mmCIF _atom_site row, including records whose element cannot be read
+  (virtual sites), takes a number; TER records do not. PDB files with more
+  than 100 000 atoms, with serials that wrap after 99999, or with serials
+  that are not decimal (hybrid-36, *****, blank) are then read instead of
+  stopping with an error, and mmCIF _atom_site.id may repeat. Messages
+  report serials of the file that repeat or are not decimal, and atoms
+  whose number differs from the serial of the file, since serials 
+  selections, central_spin.position = [serials], and partition_table name
+  atoms by the new numbers. PDB CONECT records still name atoms by the
+  serials of the file; a CONECT record that names a serial that occurs more
+  than once, or has a field that is not a decimal number, is the new error
+  AmbiguousConectSerial, unless structure.infer_bonds.where = "replace",
+  with which such records are skipped. Hybrid-36 serials are not decoded.
+  Core CIF files are not affected. The setting enters the physics
+  fingerprint.
+
+  The error SerialNotANumberInPDB: with structure.serials = "file", a PDB
+  serial (columns 7-11) that is not a decimal number names the line and
+  the key; before, it was the general "cannot parse line" error.
+
   central_spin.position accepts rows ["group", ..., weight]
   (plan_epos.md): the central spin has spin density weight (a float) at
   the centroid of the atoms of each row's groups, e.g.
@@ -393,6 +416,31 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  PDB files with structure.serials = "file" (default) are read up to
+  100 000 ATOM/HETATM records in the selected model (the serials 0...99999
+  that five columns hold); before, the limit was 99 999, so a
+  primary_cell.pdb with 99 999 particles and the central spin could not be
+  read back. The error for more records (TooManyAtomsInPDB) and the error
+  for a repeated serial (DuplicateSerial, now with the file name, also
+  from mmCIF files) name structure.serials = "sequential".
+
+  With structure.serials = "file", a PDB atom whose element cannot be read
+  (a virtual site such as MW) that shares a serial with another record is
+  the error DuplicateSerial, whichever comes first. Before, a virtual site
+  after the atom replaced its serial silently, so CONECT records lost
+  their bonds to the atom, and a virtual site before it made the atom an
+  error.
+
+  Written PDB files (output.primary_cell, output.bath_spins) write serials
+  above 99999 modulo 100000 in their five columns; before, a sixth digit
+  shifted every later column of the line. Such files read back with
+  structure.serials = "sequential".
+
+  Output directories of earlier builds are not resumed, since the new
+  setting structure.serials enters the physics fingerprint 
+  (OutputConfigMismatch), and the default directory name CluE-<hash>
+  changes.
+
   A group-based central_spin.position (["group", ...] or rows
   ["group", ..., weight]) of a structure expanded to P 1 is checked over
   all its groups together (plan_epos.md, report_audit.md finding 2): the

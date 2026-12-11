@@ -44,6 +44,12 @@ pub const KEY_RESIDUE_NUMBERS: &str = "residue_numbers";
 pub const KEY_RESIDUE_NUMBERS_FILE: &str = "file";
 pub const KEY_RESIDUE_NUMBERS_SEQUENTIAL: &str = "sequential";
 
+// structure.serials and its values (the [[groups]] selection key `serials`
+// is KEY_SELE_SERIALS).
+pub const KEY_STRUCTURE_SERIALS: &str = "serials";
+pub const KEY_SERIALS_FILE: &str = "file";
+pub const KEY_SERIALS_SEQUENTIAL: &str = "sequential";
+
 // structure.infer_bonds and the keys and values of its table.
 pub const KEY_INFER_BONDS: &str = "infer_bonds";
 pub const KEY_INFER_WHERE: &str = "where";

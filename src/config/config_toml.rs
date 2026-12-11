@@ -66,6 +66,8 @@ pub struct StructureTOML{
   pub pdb_model_index: Option<usize>,
   /// "file" or "sequential"; converted by `ResidueNumbering::from_toml_str()`.
   pub residue_numbers: Option<String>,
+  /// "file" or "sequential"; converted by `SerialNumbering::from_toml_str()`.
+  pub serials: Option<String>,
   pub radius: Option<f64>,
   pub replicate_unit_cell: Option<toml::Value>,
   pub clash_distance: Option<f64>,

@@ -8,6 +8,7 @@ use std::fmt;
 pub enum CluEError{
   AllSignalsNotSameLength(String),
   AllVectorsNotSameLength(String),
+  AmbiguousConectSerial(String,usize,usize,String,bool),
   AmbiguousSpaceGroupSymbol(String,String,String),
   AnalyticCCEPairNotSpinHalf(String,usize,usize,usize,usize),
   AnalyticCCEPairZeemanMismatch(String,usize,usize,f64),
@@ -83,7 +84,7 @@ pub enum CluEError{
   CentralSpinSpansMolecules(Vec::<(String,Vec::<u32>)>),
   BathSpinAtCentralSpinPosition(String,String,usize,usize),
   DuplicateGroupName(String),
-  DuplicateSerial(u32),
+  DuplicateSerial(String,u32),
   ExpectedClusterSetWithNSizes(usize,usize),
   ExpectedTOMLArray(String),
   DuplicateStructureFile(String,String,String),
@@ -215,6 +216,7 @@ pub enum CluEError{
   RenamedPartitioningMethod(String,String),
   ResidueNumberAboveMaxInPDB(String,String,usize),
   SecondaryFilterRequiresAnIndex(String),
+  SerialNotANumberInPDB(String,usize,String),
   SignalTauAxesLength(String,usize,usize,usize),
   SpaceGroupIncompatibleCell(String,String,String),
   SpaceGroupNotP1(String),
@@ -526,8 +528,10 @@ require.distance, since distances are measured from the central spin",
           "group \"{}\" is given in more than one [[groups]] entry; group \
 names must be unique", name),
 
-      CluEError::DuplicateSerial(srl) => write!(f,
-          "serial \"{}\" has multiple entries", srl),
+      CluEError::DuplicateSerial(file,serial) => write!(f,
+          "the serial number {} occurs more than once in \"{}\"; with \
+structure.serials = \"sequential\", the atoms are numbered in file order \
+instead", serial, file),
 
       CluEError::DensityMatrixTraceVanishes(trace,value) => write!(f,
           "cannot normalize the thermal density matrix: |{}| = {:e} is \
@@ -1049,6 +1053,18 @@ a weights file lists structure files, not other weights files", file, inner),
           "\"{}\" is a structure weights file and has a weight in \
 structure.file; set the weights in the csv file", file),
 
+      CluEError::AmbiguousConectSerial(file,n_records,line_number,field,
+          repeated) => write!(f,
+          "{} CONECT {} of \"{}\" {} atoms by a serial number that {}, the \
+first in line {} (\"{}\"), so the bonded atoms are not known; with \
+structure.serials = \"sequential\", serial numbers of the file may repeat. \
+Set structure.infer_bonds.where = \"replace\" to skip the CONECT records and \
+infer every bond from distances, or remove these CONECT records from the file",
+          n_records, if *n_records == 1 {"record"} else {"records"}, file,
+          if *n_records == 1 {"names"} else {"name"},
+          if *repeated {"occurs more than once in the model"}
+          else {"is not a decimal number"}, line_number, field),
+
       CluEError::AmbiguousSpaceGroupSymbol(file,symbol,candidates) 
         => write!(f,
           "the space group \"{}\" of \"{}\" does not fix the origin: it \
@@ -1167,6 +1183,12 @@ order instead", filename, max, line),
           "secondary particle group, \"{}\", requires a particle index",
           group),
 
+      CluEError::SerialNotANumberInPDB(file,line_number,line) => write!(f,
+          "line {} of \"{}\" has a serial number (columns 7-11) that is not a \
+decimal number, as written for more than 99999 atoms: \"{}\"; with \
+structure.serials = \"sequential\", the atoms are numbered in file order \
+instead", line_number, file, line),
+
       CluEError::SignalTauAxesLength(filename,n_tau,n_tau2,n_data) 
         => write!(f,
           "cannot write \"{}\": the time columns have {} (tau) and {} (tau2) \
@@ -1203,8 +1225,10 @@ correct or remove the unit cell (CRYST1) record",span,axis),
           "no tensor set for particle {}",index),
 
       CluEError::TooManyAtomsInPDB(filename,max) => write!(f,
-          "\"{}\" has more than {} atoms in the selected model, \
-which the PDB format cannot number with unique serial numbers",
+          "\"{}\" has more than {} atoms (ATOM/HETATM records) in the \
+selected model, more than the PDB format can number with unique serial \
+numbers; with structure.serials = \"sequential\", the atoms are numbered in \
+file order instead, or use a PDBx/mmCIF file",
           filename, max),
 
       CluEError::TooManyResiduesInPDB(filename,chain_id,max) => write!(f,
@@ -1493,6 +1517,34 @@ atoms; require = {} selects all atoms (of the cells set by cells)"),
        "expected 3 unit cell edges, but got 2"),
       (CluEError::CannotParseLineInFile(s("a.pdb"),5,s("CONECT x")),
        "cannot parse line 5 of \"a.pdb\": \"CONECT x\""),
+      (CluEError::DuplicateSerial(s("a.pdb"),7),
+       "the serial number 7 occurs more than once in \"a.pdb\"; with \
+structure.serials = \"sequential\", the atoms are numbered in file order \
+instead"),
+      (CluEError::TooManyAtomsInPDB(s("a.pdb"),100000),
+       "\"a.pdb\" has more than 100000 atoms (ATOM/HETATM records) in the \
+selected model, more than the PDB format can number with unique serial \
+numbers; with structure.serials = \"sequential\", the atoms are numbered in \
+file order instead, or use a PDBx/mmCIF file"),
+      (CluEError::SerialNotANumberInPDB(s("a.pdb"),3,s("ATOM  A0000")),
+       "line 3 of \"a.pdb\" has a serial number (columns 7-11) that is not a \
+decimal number, as written for more than 99999 atoms: \"ATOM  A0000\"; with \
+structure.serials = \"sequential\", the atoms are numbered in file order \
+instead"),
+      (CluEError::AmbiguousConectSerial(s("a.pdb"),2,9,s("5"),true),
+       "2 CONECT records of \"a.pdb\" name atoms by a serial number that \
+occurs more than once in the model, the first in line 9 (\"5\"), so the \
+bonded atoms are not known; with structure.serials = \"sequential\", serial \
+numbers of the file may repeat. Set structure.infer_bonds.where = \
+\"replace\" to skip the CONECT records and infer every bond from distances, \
+or remove these CONECT records from the file"),
+      (CluEError::AmbiguousConectSerial(s("a.pdb"),1,4,s("A0000"),false),
+       "1 CONECT record of \"a.pdb\" names atoms by a serial number that is \
+not a decimal number, the first in line 4 (\"A0000\"), so the bonded atoms \
+are not known; with structure.serials = \"sequential\", serial numbers of \
+the file may repeat. Set structure.infer_bonds.where = \"replace\" to skip \
+the CONECT records and infer every bond from distances, or remove these \
+CONECT records from the file"),
       (CluEError::CifSyntax(s("a.cif"),7,s("loop_ has no data names")),
        "cannot read line 7 of the CIF file \"a.cif\": loop_ has no data \
 names"),
