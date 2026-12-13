@@ -82,12 +82,16 @@ stderr line {:?}", line, out.get(i), err.get(j));
 }
 //------------------------------------------------------------------------------
 // This function checks that a log section starts with the title, and ends
-// with the success message of main.
+// with the success message of main followed by the empty line that ends
+// every message (print_and_record).
 fn assert_section_frame(section: &str){
   let first = section.lines().next().unwrap();
   assert!(first.len() == 78 && first.chars().all(|c| c == '#'), "{}", first);
   assert!(section.contains("\nCLuE Copyright"));
-  let last = section.lines().last().unwrap();
+  let Some(body) = section.strip_suffix("\n\n") else{
+    panic!("the section does not end with an empty line: {:?}", section);
+  };
+  let last = body.lines().last().unwrap();
   assert!(last.starts_with("CluE successfully completed in ")
       && last.ends_with(" s."), "{}", last);
 }

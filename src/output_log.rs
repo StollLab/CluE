@@ -3,8 +3,10 @@
 //!
 //! The prints are spread over modules that do not know the output directory,
 //! so the log is a process-wide state, `LOG`. The macros `clue_print!`,
-//! `clue_println!`, and `clue_eprintln!` print their text as `print!`,
-//! `println!`, and `eprintln!` do, and pass the same text to the log:
+//! `clue_println!`, and `clue_eprintln!` print their text followed by one
+//! line break more than `print!`, `println!`, and `eprintln!` would (so
+//! `clue_println!` ends its line with an empty line, and consecutive
+//! messages are separate paragraphs), and pass the same text to the log:
 //! * before the output directory is known, the text is buffered;
 //! * `open()` writes the buffer to the log file and appends every later text
 //!   to the file directly (unbuffered, so the log of an interrupted run is
@@ -110,19 +112,23 @@ fn lock() -> MutexGuard<'static, LogState>{
   LOG.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 //------------------------------------------------------------------------------
-/// This function prints `text` to stderr if `to_stderr`, and to stdout
-/// otherwise, and records it in the output log. The lock is held for both,
-/// so the texts of different threads are not mixed.
+/// This function prints `text` followed by a line break to stderr if
+/// `to_stderr`, and to stdout otherwise, and records the same text and line
+/// break in the output log. The extra line break ends a line printed by
+/// `clue_println!`/`clue_eprintln!` with a blank line, so that consecutive
+/// messages are separate paragraphs. The lock is held for both, so the
+/// texts of different threads are not mixed.
 /// It is called by the macros `clue_print!`, `clue_println!`, and
 /// `clue_eprintln!`.
 pub fn print_and_record(text: &str, to_stderr: bool){
   let mut log = lock();
   if to_stderr{
-    eprint!("{}", text);
+    eprintln!("{}", text);
   }else{
-    print!("{}", text);
+    println!("{}", text);
   }
   log.record(text);
+  log.record("\n");
 }
 //------------------------------------------------------------------------------
 /// This function opens the output log at `path` (`LogState::open`).
@@ -142,7 +148,8 @@ pub fn finish(){
   lock().finish();
 }
 //------------------------------------------------------------------------------
-/// This macro prints to stdout as `print!` does, and records the text in the
+/// This macro prints to stdout as `println!` does (print_and_record ends
+/// the text with a line break), and records the text and line break in the
 /// output log.
 #[macro_export]
 macro_rules! clue_print{
@@ -151,7 +158,8 @@ macro_rules! clue_print{
   };
 }
 //------------------------------------------------------------------------------
-/// This macro prints to stdout as `println!` does, and records the text in
+/// This macro prints to stdout as `println!` does, followed by an empty line
+/// (print_and_record adds a second line break), and records the same text in
 /// the output log.
 #[macro_export]
 macro_rules! clue_println{
@@ -164,8 +172,9 @@ macro_rules! clue_println{
   };
 }
 //------------------------------------------------------------------------------
-/// This macro prints to stderr as `eprintln!` does, and records the text in
-/// the output log.
+/// This macro prints to stderr as `eprintln!` does, followed by an empty
+/// line (print_and_record adds a second line break), and records the same
+/// text in the output log.
 #[macro_export]
 macro_rules! clue_eprintln{
   () => {

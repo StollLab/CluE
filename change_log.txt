@@ -416,6 +416,12 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  Every message CluE prints to the terminal ends with an empty line, so
+  that consecutive messages are separate paragraphs; before, most messages
+  were printed on consecutive lines. Messages that start or end with an
+  empty line of their own (the title, "System instance", "Structure") are
+  now followed by two empty lines. output_log.txt holds the same text as
+  the terminal (print_and_record in src/output_log.rs).
   PDB files with structure.serials = "file" (default) are read up to
   100 000 ATOM/HETATM records in the selected model (the serials 0...99999
   that five columns hold); before, the limit was 99 999, so a

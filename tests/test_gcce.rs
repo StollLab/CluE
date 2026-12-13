@@ -1,12 +1,21 @@
 use clue_oxide::config::{Config,ClusterMethod};
+use clue_oxide::io::FromTOMLString;
 use clue_oxide::run;
 use clue_oxide::signal::Signal;
 
+const ASSET_GCCE: &str = "assets/1omp_K26R1_0.003228966616048703_gcce.toml";
+
+// RMSD between two signals of equal length.
+fn rmsd(signal: &Signal, ref_signal: &Signal) -> f64{
+  assert_eq!(signal.len(),ref_signal.len());
+  let c = 1.0/(signal.len() as f64).sqrt();
+  c*(signal - ref_signal).norm()
+}
+
 #[test]
 fn int_test_gcce(){
- let mut config = Config::from_toml_file(
-     "assets/1omp_K26R1_0.003228966616048703_gcce.toml").unwrap();
- 
+ let mut config = Config::from_toml_file(ASSET_GCCE).unwrap();
+
  config.cluster_method = Some(ClusterMethod::GCCE);
  config.central_spin_multiplicity = Some(2);
 
@@ -21,14 +30,63 @@ fn int_test_gcce(){
 
  let signal = Signal{data: signal};
 
- let ref_signal = Signal::read_from_csv(
+ // Regression: the gCCE signal of this input (detection_operator = S+),
+ // written by commit 0db497d.
+ let ref_gcce = Signal::read_from_csv(
+     "assets/1omp_K26R1_0.003228966616048703_gcce_signal.csv").unwrap();
+ let rmsd_gcce = rmsd(&signal, &ref_gcce);
+ println!("RMSD vs gCCE reference = {}",rmsd_gcce);
+ assert!(rmsd_gcce < 1e-12);
+
+ // Against the older CCE reference the RMSD is 1.78e-2: CCE drops the
+ // non-secular hyperfine terms of the nitroxide 14N, which gCCE keeps
+ // (see int_test_gcce_agrees_with_cce_without_14n).
+ let ref_cce = Signal::read_from_csv(
      "assets/1omp_K26R1_0.003228966616048703_signal.csv").unwrap();
+ let rmsd_cce = rmsd(&signal, &ref_cce);
+ println!("RMSD vs CCE reference = {}",rmsd_cce);
+ assert!(rmsd_cce < 2e-2);
+}
+//------------------------------------------------------------------------------
+// CCE keeps only the secular hyperfine terms along the field and quantizes
+// the electron along the field; gCCE diagonalizes the full electron +
+// cluster Hamiltonian. The terms CCE drops shift nuclear frequencies by
+// about A²/ν_e. In the full input this is dominated by the nitroxide 14N
+// (A_zz = 101.4 MHz; CCE vs gCCE RMSD 1.78e-2 when written) and then by
+// the anisotropic g (RMSD 7.6e-4 with the 14N inactive). With the 14N
+// inactive and an isotropic g, the two methods agree to an RMSD of
+// 1.1e-4 (when written) on the full proton bath.
+#[test]
+fn int_test_gcce_agrees_with_cce_without_14n(){
+  let mut signals = Vec::<Signal>::with_capacity(2);
+  for method in ["cce", "gcce"]{
+    let dir = std::env::temp_dir().join(format!(
+          "clue_oxide_int_test_gcce_vs_cce_{}_{}", method,
+          std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir = dir.to_str().unwrap().to_string();
 
- assert_eq!(signal.len(),ref_signal.len());
+    let mut toml = std::fs::read_to_string(ASSET_GCCE).unwrap();
+    for (old, new) in [
+      ("method = \"gcce\"", format!("method = \"{}\"", method)),
+      ("g_matrix.values = [2.00841, 2.00604, 2.00223]",
+       "g_matrix.values = [2.0023, 2.0023, 2.0023]".to_string()),
+      ("  14N.hyperfine.values = [14.7,14.7,101.4]",
+       "  14N.active = false\n  14N.hyperfine.values = [14.7,14.7,101.4]"
+       .to_string()),
+      ("[output]", format!("[output]\n  directory = '{}'", dir)),
+    ]{
+      assert_eq!(toml.matches(old).count(), 1, "{}", old);
+      toml = toml.replace(old, &new);
+    }
+    let config = Config::from_toml_string(&toml).unwrap();
+    let (_, signal) = run(config).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(signal.len(), 301);
+    signals.push(Signal{data: signal});
+  }
 
- let c = 1.0/(signal.len() as f64).sqrt(); 
- let rmsd = c*(&signal - &ref_signal).norm();
-
- println!("RMSD = {}",rmsd);
- assert!(rmsd < 2e-2);
+  let rmsd_cce_gcce = rmsd(&signals[1], &signals[0]);
+  println!("RMSD CCE vs gCCE = {}",rmsd_cce_gcce);
+  assert!(rmsd_cce_gcce < 3e-4);
 }
