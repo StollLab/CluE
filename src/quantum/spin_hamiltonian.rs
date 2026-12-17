@@ -59,9 +59,12 @@ pub fn propagate_pulse_sequence(
           u = u_alpha_dag.dot(&u_beta_dag.dot(&u_alpha.dot(&u_beta))),  
         
         PulseSequence::CarrPurcell(2) => // CP-2
-          u = u_beta_dag.dot(&u_alpha_dag.dot(&u_alpha_dag.dot(&u_beta_dag
-                .dot(&u_alpha.dot(&u_beta.dot(&u_alpha.dot(&u_beta))))))),
+          // U = (Uα† Uβ† Uβ† Uα†)  (Uβ Uα Uα Uβ) 
+          u = u_alpha_dag.dot(&u_beta_dag.dot(&u_beta_dag.dot(&u_alpha_dag
+                .dot(&u_beta.dot(&u_alpha.dot(&u_alpha.dot(&u_beta))))))),
         
+        // Valid for n ≥ 3. For n = 2 the exponent is 0 and this arm gives
+        // CP-4 (n = 1 gives CP-3); n = 0, 1, 2 are handled by the arms above.
         PulseSequence::CarrPurcell(n_pi) => { // CP-n
           let u_aa = u_alpha.dot(&u_alpha);
           let u_bb = u_beta.dot(&u_beta);
@@ -869,6 +872,126 @@ mod tests {
   };
 
 
+  //----------------------------------------------------------------------------
+  // Fixed, non-commuting, complex Hermitian 4×4 bath Hamiltonians (Hz) for
+  // the two m_S blocks.
+  fn cp_test_blocks() -> (CxMat, CxMat){
+    let dim = 4;
+    let mut h_alpha = CxMat::zeros((dim,dim));
+    let mut h_beta = CxMat::zeros((dim,dim));
+    for ii in 0..dim{
+      for jj in 0..dim{
+        let (x, y) = (ii as f64, jj as f64);
+        let a = Complex::<f64>::new((1.3*x + 0.7*y + 0.2).cos(),
+            (0.9*x - 1.7*y + 0.4).sin());
+        let b = Complex::<f64>::new((0.6*x + 1.9*y + 1.1).sin(),
+            (1.4*x + 0.3*y - 0.8).cos());
+        h_alpha[[ii,jj]] += a*1e6;
+        h_alpha[[jj,ii]] += a.conj()*1e6;
+        h_beta[[ii,jj]] += b*1e6;
+        h_beta[[jj,ii]] += b.conj()*1e6;
+      }
+    }
+    (h_alpha, h_beta)
+  }
+  //----------------------------------------------------------------------------
+  // Full-space reference for CP-n with ideal π pulses: the electron spin-1/2
+  // (index 0 = α, index 1 = β) ⊗ the bath, H = |α⟩⟨α|⊗Hα + |β⟩⟨β|⊗Hβ,
+  // π = σx⊗I, U(CP-n) = U0(τ) π [U0(2τ) π]^(n-1) U0(τ) (n ≥ 1),
+  // U(FID) = U0(τ). The state after the π/2 pulse is taken as
+  // (|α⟩⟨β| + |β⟩⟨α|)⊗ρ; the function returns Tr[U ρ U† D] with
+  // D = S+ = |α⟩⟨β| (s_plus = true) or S− = |β⟩⟨α|.
+  fn cp_full_space_signal(h_alpha: &CxMat, h_beta: &CxMat, rho: &CxMat,
+      n_pi: usize, tau: f64, s_plus: bool) -> Complex<f64>
+  {
+    let dim = h_alpha.dim().0;
+    let p_alpha = CxMat::from_diag(&ndarray::arr1(&[ONE, ZERO]));
+    let p_beta = CxMat::from_diag(&ndarray::arr1(&[ZERO, ONE]));
+    let ham = kron(&p_alpha, h_alpha) + kron(&p_beta, h_beta);
+    let sx2 = array![[ZERO, ONE],[ONE, ZERO]];
+    let u_pi = kron(&sx2, &CxMat::eye(dim));
+    let us = get_propagators(&ham, &[tau, 2.0*tau]).unwrap();
+    let (u_tau, u_2tau) = (&us[0], &us[1]);
+
+    let mut u = u_tau.clone();
+    if n_pi > 0{
+      for _ii in 1..n_pi{
+        u = u_2tau.dot(&u_pi.dot(&u));
+      }
+      u = u_tau.dot(&u_pi.dot(&u));
+    }
+
+    let rho_full = kron(&sx2, rho);
+    let s_op = if s_plus { array![[ZERO, ONE],[ZERO, ZERO]] }
+      else { array![[ZERO, ZERO],[ONE, ZERO]] };
+    let detection = kron(&s_op, &CxMat::eye(dim));
+    let u_dag = u.t().map(|v| v.conj());
+    u.dot(&rho_full.dot(&u_dag.dot(&detection))).diag().sum()
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_propagate_pulse_sequence_cp_n_full_space(){
+    let (h_alpha, h_beta) = cp_test_blocks();
+    let hamiltonian = SpinHamiltonian{beta: h_beta.clone(),
+      alpha: h_alpha.clone()};
+    let dim = h_alpha.dim().0;
+
+    // ρ = I/4 and a real symmetric, non-diagonal ρ (for a real ρ the
+    // element-wise sum Σ ρ_ij U_ij equals Tr(ρU)).
+    let rho_identity = CxMat::eye(dim)/(dim as f64);
+    let mut rho_real = CxMat::from_diag(&ndarray::arr1(
+          &[0.4*ONE, 0.3*ONE, 0.2*ONE, 0.1*ONE]));
+    for (ii,jj,v) in [(0,1,0.05),(1,3,-0.02),(0,2,0.03)]{
+      rho_real[[ii,jj]] = v*ONE;
+      rho_real[[jj,ii]] = v*ONE;
+    }
+
+    let nt = 5;
+    let dt = 0.13e-6;
+    for rho in [&rho_identity, &rho_real]{
+      for n_pi in 0..=6{
+        let mut config = Config::new();
+        config.number_timepoints = vec![nt];
+        config.tau_increments = vec![dt];
+        config.pulse_sequence = Some(PulseSequence::CarrPurcell(n_pi));
+        let signal = propagate_pulse_sequence(rho, &hamiltonian, &config)
+          .unwrap();
+        assert_eq!(signal.data.len(), nt);
+
+        for (it, v) in signal.data.iter().enumerate(){
+          let tau = (it as f64)*dt;
+          // FID and even CP-n give ⟨S+⟩, Hahn and odd CP-n ⟨S−⟩
+          // (report_cp2_issues.md, issue 8).
+          let v_ref = cp_full_space_signal(&h_alpha, &h_beta, rho, n_pi, tau,
+              n_pi%2 == 0);
+          assert!((v - v_ref).norm() < 1e-10,
+              "CP-{}, point {}: {} != {}", n_pi, it, v, v_ref);
+        }
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_propagate_pulse_sequence_cp2_is_not_hahn(){
+    // Regression test: the CP-2 propagator used to reduce to the Hahn echo
+    // at the same τ for ρ ∝ I.
+    let (h_alpha, h_beta) = cp_test_blocks();
+    let hamiltonian = SpinHamiltonian{beta: h_beta, alpha: h_alpha};
+    let rho = CxMat::eye(4)/4.0;
+
+    let mut config = Config::new();
+    config.number_timepoints = vec![5];
+    config.tau_increments = vec![0.13e-6];
+
+    config.pulse_sequence = Some(PulseSequence::CarrPurcell(1));
+    let hahn = propagate_pulse_sequence(&rho, &hamiltonian, &config).unwrap();
+    config.pulse_sequence = Some(PulseSequence::CarrPurcell(2));
+    let cp2 = propagate_pulse_sequence(&rho, &hamiltonian, &config).unwrap();
+
+    let max_diff = hahn.data.iter().zip(cp2.data.iter())
+      .map(|(h,c)| (h-c).norm()).fold(0.0, f64::max);
+    assert!(max_diff > 1e-3, "CP-2 equals the Hahn echo: {}", max_diff);
+  }
   //----------------------------------------------------------------------------
   #[test]
   fn test_propagate_pulse_sequence(){

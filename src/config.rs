@@ -414,9 +414,13 @@ they were normalized to sum to one.", sum);
     let mut time_axis = Vec::<f64>::with_capacity(n_tot);
     match pulse_sequence{
       PulseSequence::CarrPurcell(n_pi_pulses) => {
+        // Total evolution time: τ for the FID (n = 0), 2nτ for CP-n,
+        // π/2 – τ – [π – 2τ –]^(n-1) π – τ.
+        let time_per_tau = if *n_pi_pulses == 0 { 1.0 }
+          else { 2.0*(*n_pi_pulses as f64) };
         let mut t = 0.0;
         for (idx, &n_dt) in n_dts.iter().enumerate(){
-          let dt = (*n_pi_pulses as f64 + 1.0)*dts[idx];
+          let dt = time_per_tau*dts[idx];
           for _ii in 0..n_dt{
             time_axis.push(t);
             t += dt;
@@ -717,15 +721,19 @@ pub enum PulseSequence{
   //RefocusedEcho,
 }
 impl PulseSequence{
+  /// This function parses a pulse sequence name, ignoring case and
+  /// surrounding whitespace: "hahn" or "cp-n" (n π pulses).
   pub fn from(pulse_seq: &str) -> Result<Self,CluEError>
 {
-  if pulse_seq.substring(0,3) == "cp-"{
-    let Ok(n_pi) = pulse_seq.substring(3,pulse_seq.len()).parse::<usize>()else{
+  let pulse_seq_lc = pulse_seq.trim().to_lowercase();
+  if pulse_seq_lc.substring(0,3) == "cp-"{
+    let Ok(n_pi) = pulse_seq_lc.substring(3,pulse_seq_lc.len())
+      .parse::<usize>() else{
       return Err(CluEError::CannotParsePulseSequence(pulse_seq.to_string()));
     };
     return Ok(Self::CarrPurcell(n_pi)); 
   }
-  match pulse_seq{
+  match pulse_seq_lc.as_str(){
     "hahn" => Ok(PulseSequence::CarrPurcell(1)),
     _ => Err(CluEError::CannotParsePulseSequence(pulse_seq.to_string())),
   }
@@ -1658,6 +1666,47 @@ mod tests{
     let t = 10e-6;
     assert!((time_axis[190]-t).abs()/t<1e-12);
     
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_construct_time_axis_cp_n(){
+    // Total evolution time: τ for the FID, 2nτ for CP-n.
+    let expected = [
+      vec![0.0, 1.0, 2.0, 3.0],
+      vec![0.0, 2.0, 4.0, 6.0],
+      vec![0.0, 4.0, 8.0, 12.0],
+      vec![0.0, 6.0, 12.0, 18.0],
+    ];
+    for (n_pi, time_axis_ref) in expected.iter().enumerate(){
+      let mut config = Config::new();
+      config.pulse_sequence = Some(PulseSequence::CarrPurcell(n_pi));
+      config.number_timepoints = vec![4];
+      config.tau_increments = vec![1.0];
+      assert_eq!(&config.construct_time_axis().unwrap(), time_axis_ref);
+    }
+
+    // Two segments of increments for CP-2.
+    let mut config = Config::new();
+    config.pulse_sequence = Some(PulseSequence::CarrPurcell(2));
+    config.number_timepoints = vec![2,2];
+    config.tau_increments = vec![1.0, 3.0];
+    assert_eq!(config.construct_time_axis().unwrap(),
+        vec![0.0, 4.0, 8.0, 20.0]);
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_pulse_sequence_from(){
+    for (name, expected) in [("hahn", 1), ("Hahn", 1), (" HAHN ", 1),
+        ("cp-0", 0), ("cp-2", 2), ("CP-2", 2), ("Cp-2", 2), ("CP-1", 1),
+        (" cp-12 ", 12)]{
+      assert_eq!(PulseSequence::from(name).unwrap(),
+          PulseSequence::CarrPurcell(expected), "{}", name);
+    }
+    for name in ["cp-x", "CP-", "echo", "", "cp-2.0", "cp--1"]{
+      assert_eq!(PulseSequence::from(name),
+          Err(CluEError::CannotParsePulseSequence(name.to_string())),
+          "{}", name);
+    }
   }
 }
 

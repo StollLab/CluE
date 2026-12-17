@@ -193,6 +193,7 @@ pub enum CluEError{
   ParticlesClash(usize,String,usize,String,f64,f64),
   ParticleIsNotActive(usize),
   PartitionIsIncomplette,
+  PulseSequenceNotSupported(String,String),
   SaveNameEmpty,
   SaveNameNotSet,
   SecondaryFilterRequiresAnIndex(String),
@@ -853,6 +854,10 @@ clash distance of {} Å",idx0,elmt0,idx1,elmt1,r,r_clash),
 
       CluEError::PartitionIsIncomplette => write!(f,
           "partition table should contain n cells indexed by [0,n-1]"),
+
+      CluEError::PulseSequenceNotSupported(method,seq) => write!(f,
+        "cluster method \"{}\" only supports pulse_sequence = \"{}\"",
+        method,seq),
 
       CluEError::OptionAlreadySet(line_number,err_token) => write!(f,
           "line {}, \"{}\" has already been set",line_number, err_token),

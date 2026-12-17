@@ -1,4 +1,5 @@
 use crate::Config;
+use crate::config::PulseSequence;
 use crate::config::SAVE_DIR_AUXILIARY_SIGNALS;
 use crate::cluster::cluster_set::ClusterSet;
 use crate::signal::{Signal, load_batch_signals, write_batch_signals};
@@ -26,8 +27,14 @@ pub fn calculate_analytic_restricted_2cluster_signals(
     structure: &Structure,
     ) ->Result<Vec::<Signal>, CluEError>
 {
+  // The analytic pair formula is the Hahn-echo solution only.
+  match &config.pulse_sequence{
+    Some(PulseSequence::CarrPurcell(1)) => (),
+    Some(_) => return Err(CluEError::PulseSequenceNotSupported(
+          "r2cce".to_string(), "hahn".to_string())),
+    None => return Err(CluEError::NoPulseSequence),
+  }
 
-  
   let clusters = &mut cluster_set.clusters;
 
   let cluster_size = 2;
@@ -194,6 +201,56 @@ mod tests{
         assert!(hahn_three_spin_modulation_depth(delta_hf,b) <= 1.0);
       }
     }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_calculate_analytic_restricted_2cluster_signals_pulse_sequence(){
+    use crate::cluster::adjacency::AdjacencyList;
+    use crate::quantum::tensors::{Spin1Tensors,Spin2Tensors};
+    use crate::space_3d::{SymmetricTensor3D,Vector3D};
+
+    let tensors = HamiltonianTensors{
+      spin_multiplicities: vec![2],
+      spin1_tensors: Spin1Tensors::new(1),
+      spin2_tensors: Spin2Tensors::new(1),
+      detected_gamma_matrix: SymmetricTensor3D::from([1.0, 0.0, 0.0,
+                                                           1.0, 0.0,
+                                                                1.0]),
+      magnetic_field: Vector3D::from([0.0,0.0,1.2]),
+    };
+    let structure = Structure::new(Vec::new(), AdjacencyList::with_capacity(0),
+        Vec::new());
+
+    // The guard comes before anything else is read, so an empty cluster
+    // set is enough to reach it.
+    let mut config = Config::new();
+    for n_pi in [0,2,3]{
+      config.pulse_sequence = Some(PulseSequence::CarrPurcell(n_pi));
+      let mut cluster_set = ClusterSet{clusters: Vec::new(),
+        cluster_indices: Vec::new()};
+      let err = calculate_analytic_restricted_2cluster_signals(
+          &mut cluster_set, &tensors, &config, &None, &structure)
+        .unwrap_err();
+      assert_eq!(err, CluEError::PulseSequenceNotSupported(
+            "r2cce".to_string(), "hahn".to_string()));
+      assert_eq!(err.to_string(),
+          "cluster method \"r2cce\" only supports pulse_sequence = \"hahn\"");
+    }
+
+    config.pulse_sequence = None;
+    let mut cluster_set = ClusterSet{clusters: Vec::new(),
+      cluster_indices: Vec::new()};
+    let err = calculate_analytic_restricted_2cluster_signals(
+        &mut cluster_set, &tensors, &config, &None, &structure).unwrap_err();
+    assert_eq!(err, CluEError::NoPulseSequence);
+
+    // Hahn passes the guard and reaches the next check (cluster sizes).
+    config.pulse_sequence = Some(PulseSequence::CarrPurcell(1));
+    let mut cluster_set = ClusterSet{clusters: Vec::new(),
+      cluster_indices: Vec::new()};
+    let err = calculate_analytic_restricted_2cluster_signals(
+        &mut cluster_set, &tensors, &config, &None, &structure).unwrap_err();
+    assert_eq!(err, CluEError::WrongClusterSizeForAnalyticCCE(0));
   }
   //----------------------------------------------------------------------------
 }
