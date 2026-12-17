@@ -14,7 +14,16 @@ type CxMat = Array2::<Complex<f64>>;
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This function evolves the quantum system according to the specified
 /// pulse sequence and returns the time dependent expectation value of the
-/// measurement.
+/// measurement: ⟨S+⟩ = Tr[ρ(t) |α⟩⟨β|] of the detected-spin transition
+/// (β = m_S of `transition[0]`, α = m_S of `transition[1]`, see
+/// `build_hamiltonian`), for every pulse sequence.
+/// S+ = |α⟩⟨β| detects the coherence |β⟩⟨α| ⊗ ρ_bath(t) of the density
+/// matrix. Ideal π pulses swap α and β, so this coherence starts as
+/// |β⟩⟨α| after the π/2 pulse for an even number of π pulses and as
+/// |α⟩⟨β| for an odd number. With U the product of the bath propagators
+/// (Uα, Uβ of the m_S blocks) along the ket path and V along the bra
+/// path, the bath part of the coherence at detection is U ρ V†, and the
+/// signal is Tr[ρ u] with u = V† U.
 pub fn propagate_pulse_sequence(
     density_matrix: &CxMat, hamiltonian: &SpinHamiltonian, config: &Config)
   -> Result<Signal,CluEError>
@@ -53,10 +62,16 @@ pub fn propagate_pulse_sequence(
       let u: CxMat;
       match pulse_sequence{
         PulseSequence::CarrPurcell(0) => // FID
+          // No π pulse: |β⟩⟨α| ⊗ ρ evolves to |β⟩⟨α| ⊗ Uβ ρ Uα†, so
+          // U = Uα† Uβ.
           u = u_alpha_dag.dot(&u_beta),
 
         PulseSequence::CarrPurcell(1) => // Hahn echo
-          u = u_alpha_dag.dot(&u_beta_dag.dot(&u_alpha.dot(&u_beta))),  
+          // One π pulse: |α⟩⟨β| ⊗ ρ evolves to |α⟩⟨β| ⊗ Uα ρ Uβ†, the π
+          // pulse makes it |β⟩⟨α|, and it evolves to
+          // |β⟩⟨α| ⊗ Uβ Uα ρ Uβ† Uα†, so U = Uβ† Uα† Uβ Uα
+          // (its adjoint Uα† Uβ† Uα Uβ would give ⟨S−⟩).
+          u = u_beta_dag.dot(&u_alpha_dag.dot(&u_beta.dot(&u_alpha))),
         
         PulseSequence::CarrPurcell(2) => // CP-2
           // U = (Uα† Uβ† Uβ† Uα†)  (Uβ Uα Uα Uβ) 
@@ -82,14 +97,18 @@ pub fn propagate_pulse_sequence(
                 .t().map(|v| v.conj()))
               .dot( &(u_beta.dot(&aabb.dot(&u_aa.dot(&u_beta)))));
           }else{
-            u = ((u_beta.dot(&aabb.dot(&u_alpha))).t().map(|v| v.conj()))
-              .dot( &(u_alpha.dot(&bbaa.dot(&u_beta))) );
+            // Odd number of π pulses: the coherence starts as |α⟩⟨β|, as
+            // for the Hahn echo; ket path Uβ aabb Uα, bra path Uα bbaa Uβ
+            // (the adjoint (Uβ aabb Uα)† (Uα bbaa Uβ) would give ⟨S−⟩).
+            u = ((u_alpha.dot(&bbaa.dot(&u_beta))).t().map(|v| v.conj()))
+              .dot( &(u_beta.dot(&aabb.dot(&u_alpha))) );
           }
         },
       }
 
-      let it = std::iter::zip(density_matrix,&u);
-      let v = it.map(|(rho_ij,u_ij)| rho_ij*u_ij).sum::<Complex<f64>>();
+      // Tr(ρ U) = Σ_ij ρ_ji U_ij.
+      let it = std::iter::zip(density_matrix.t(),&u);
+      let v = it.map(|(rho_ji,u_ij)| rho_ji*u_ij).sum::<Complex<f64>>();
       signal.push(v);
 
 
@@ -960,10 +979,9 @@ mod tests {
 
         for (it, v) in signal.data.iter().enumerate(){
           let tau = (it as f64)*dt;
-          // FID and even CP-n give ⟨S+⟩, Hahn and odd CP-n ⟨S−⟩
-          // (report_cp2_issues.md, issue 8).
+          // Every pulse sequence gives ⟨S+⟩.
           let v_ref = cp_full_space_signal(&h_alpha, &h_beta, rho, n_pi, tau,
-              n_pi%2 == 0);
+              true);
           assert!((v - v_ref).norm() < 1e-10,
               "CP-{}, point {}: {} != {}", n_pi, it, v, v_ref);
         }
