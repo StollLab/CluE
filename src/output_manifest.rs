@@ -205,6 +205,10 @@ pub struct Manifest{
   pub rng_seed: u64,
   pub cluster_batch_size: usize,
   pub config_fingerprint: String,
+  /// The frequency (Hz) of the rotating frame, for a pulse sequence that 
+  /// depends on it. Every instance and structure of the output uses it.
+  #[serde(default)]
+  pub rotating_frame_frequency: Option<f64>,
   #[serde(default)]
   pub input_files: Vec::<InputFileRecord>,
   #[serde(default)]
@@ -339,6 +343,7 @@ impl Manifest{
       rng_seed,
       cluster_batch_size,
       config_fingerprint: config.physics_fingerprint(),
+      rotating_frame_frequency: None,
       input_files: input_files(config)?,
       structures: Vec::<StructureRecord>::new(),
     })
@@ -1194,6 +1199,15 @@ impl OutputState{
   /// This function returns the record.
   pub fn manifest(&self) -> &Manifest{
     &self.manifest
+  }
+  //----------------------------------------------------------------------------
+  /// This function records the frequency (Hz) of the rotating frame, so that
+  /// every later instance, structure, and resumed run uses the same one.
+  pub fn set_rotating_frame_frequency(&mut self, frequency: f64)
+    -> Result<(),CluEError>
+  {
+    self.manifest.rotating_frame_frequency = Some(frequency);
+    self.save()
   }
   //----------------------------------------------------------------------------
   // This function writes the record, if the output is saved.
@@ -2091,6 +2105,7 @@ label: \"h\",\n        },\n    ],\n}";
       rng_seed: u64::MAX,
       cluster_batch_size: 10,
       config_fingerprint: "Config {\n    a: \"'''\\\"\",\n}".to_string(),
+      rotating_frame_frequency: Some(33.629_712_345_678_91e9),
       input_files: vec![InputFileRecord{path: "c.toml".to_string(), 
         content_hash: "0011223344556677".to_string()}],
       structures: vec![StructureRecord{

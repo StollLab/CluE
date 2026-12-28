@@ -8,6 +8,7 @@ use crate::config::pulse_sequence::PulseSequence;
 use crate::HamiltonianTensors;
 use crate::signal::Signal;
 use crate::quantum::general_spin_hamiltonian::{
+  build_single_spin_hamiltonian,
   get_free_evolutions_propagators,
   get_2nd_free_evolutions_propagators,
 };
@@ -162,13 +163,13 @@ pub fn propagate_pulse_sequence_block_diag(
         }
       },
       PulseSequence::FreeEvolution => return Err(
-          CluEError::PulseSequenceNotSupported(
-            "propagate_pulse_sequence_block_diag".to_string(),
-            "free evolution".to_string(),
+          CluEError::PulseSequenceNotImplemented(
+            "cluster_expansion.method = \"cce\"".to_string(),
+            "pulse_sequence.sequence = \"free_evolution\"".to_string(),
             )),
       PulseSequence::Custom(_) => return Err(
-          CluEError::PulseSequenceNotSupported(
-            "propagate_pulse_sequence_block_diag".to_string(),
+          CluEError::PulseSequenceNotImplemented(
+            "cluster_expansion.method = \"cce\"".to_string(),
             "custom pulse sequences".to_string(),
             )),
     }
@@ -427,19 +428,19 @@ impl BlockDiagSpinHamiltonian{
 //------------------------------------------------------------------------------
 /// This function builds the cluster spin Hamiltonian assuming
 /// < mS | H | mS' > = 0, for mS != mS',
+/// in the frame rotating at the detected-spin transition (on resonance):
+/// the block of m_S is H_C⁰ + m_S Σ_i (A_zx I_x + A_zy I_y + A_zz I_z)_i,
+/// without the detected-spin Zeeman and zero-field terms, which are scalars
+/// within a block. Their phase in an FID, relative to the frame of 
+/// `conditions.rotating_frame_frequency`, is a factor of the cluster signals
+/// that `cce` applies (`rotating_frame::cce_fid_phase`).
 pub fn build_block_diag_hamiltonian(spin_indices: &[usize],
     spin_ops: &ClusterSpinOperators, tensors: &HamiltonianTensors, 
     config: &Config)
   -> Result<BlockDiagSpinHamiltonian,CluEError>
 {
 
-  let Some(central_spin_mult) = config.central_spin_multiplicity else{
-    return Err(CluEError::NoCentralSpinMultiplicity);
-  };
-
-  let s = (central_spin_mult as f64 - 1.0)/2.0;
-  let spin_ms: Vec::<f64> = (0..central_spin_mult).map(|n| n as f64 - s)
-    .collect();
+  let spin_ms = central_spin_ms_by_energy(tensors)?;
 
   let Some(transition) = config.central_spin_transition else {
     return Err(CluEError::NoCentralSpinTransition);
@@ -453,12 +454,10 @@ pub fn build_block_diag_hamiltonian(spin_indices: &[usize],
       true)?;
 
   let dim = ham0.dim().0;
+  // No detected-spin Zeeman term: within a block it is the scalar
+  // m_S·ν_e, whose phase in an FID `cce` applies to every cluster signal,
+  // the empty cluster's included (report_issues.md FD1).
   let mut ham_ms = CxMat::zeros((dim,dim));
-  
-  // electron Zeeman
-  if let Some(vec) = tensors.spin1_tensors.get(0){
-    ham_ms = CxMat::eye(dim)*vec.z();
-  }
 
   let cluster_size = spin_indices.len();
 
@@ -483,14 +482,39 @@ pub fn build_block_diag_hamiltonian(spin_indices: &[usize],
   BlockDiagSpinHamiltonian::new(&beta,&alpha)
 }
 //------------------------------------------------------------------------------
+/// This function returns the m_S values of the central spin (index 0) in
+/// ascending order of their energies ⟨m_S|H_S|m_S⟩ (Zeeman and zero-field
+/// terms), so that entry l is the m_S of level l of `central_spin.transition`
+/// (0 = ground state), as in gCCE. States of equal energy are in ascending
+/// order of m_S.
+/// For an electron with a small zero-field splitting this is -S, ..., S; for 
+/// a positive gyromagnetic ratio it is S, ..., -S.
+/// CCE assumes that the levels are states of m_S; if the zero-field term
+/// mixes them strongly, they are not, and CCE does not apply.
+pub fn central_spin_ms_by_energy(tensors: &HamiltonianTensors)
+  -> Result<Vec::<f64>,CluEError>
+{
+  // Index i is m_S = S - i.
+  let ham = build_single_spin_hamiltonian(tensors, 0, true)?;
+  let energies = ham.diag();
+  let s = (energies.len() as f64 - 1.0)/2.0;
+
+  let mut levels = energies.iter().enumerate().rev()
+    .map(|(ii,energy)| (s - ii as f64, energy.re))
+    .collect::<Vec::<(f64,f64)>>();
+  // The sort is stable.
+  levels.sort_by(|a,b| a.1.total_cmp(&b.1));
+
+  Ok(levels.into_iter().map(|(ms,_)| ms).collect())
+}
+//------------------------------------------------------------------------------
 /// This function builds the part of the CCE cluster Hamiltonian that does
 /// not depend on m_S, H_C⁰ (Hz): for each bath spin in `spin_indices` the
 /// Zeeman term and, if `include_mean_field` and mean-field couplings are
 /// set, the mean field of the spins outside the cluster; and for each pair
 /// in the cluster, including a spin with itself, the spin-2 tensor
 /// (dipole-dipole, exchange, quadrupole, zero-field).
-/// The electron Zeeman and hyperfine terms are added by
-/// `build_block_diag_hamiltonian`.
+/// The hyperfine terms are added by `build_block_diag_hamiltonian`.
 pub fn build_bath_cluster_hamiltonian(spin_indices: &[usize],
     spin_ops: &ClusterSpinOperators, tensors: &HamiltonianTensors,
     include_mean_field: bool)
@@ -684,25 +708,25 @@ mod tests {
     let hamiltonian = build_block_diag_hamiltonian(&spin_indices,&spin_ops, &tensors,
         &config).unwrap();
 
-    let ms = 0.5;
-    let z0 = ms*z0*ONE;
+    // The blocks hold no electron Zeeman term m_S·z0 (rotating frame,
+    // report_issues.md FD1).
     let z1 = z1*ONE;
     let a1 = a1*ONE;
     let a2 = a2*ONE;
     let b = b*ONE;
-    
+
     let beta = array![
-      [-z0 + z1 - (a1+a2)/4.0 + b/4.0,ZERO,ZERO,ZERO],
-      [ZERO,-z0 -(a1-a2)/4.0 - b/4.0 ,-b/4.0,ZERO],
-      [ZERO,-b/4.0, -z0 +(a1-a2)/4.0 - b/4.0,ZERO],
-      [ZERO,ZERO,ZERO,-z0 -z1 + (a1+a2)/4.0 + b/4.0],
+      [z1 - (a1+a2)/4.0 + b/4.0,ZERO,ZERO,ZERO],
+      [ZERO,-(a1-a2)/4.0 - b/4.0 ,-b/4.0,ZERO],
+      [ZERO,-b/4.0, (a1-a2)/4.0 - b/4.0,ZERO],
+      [ZERO,ZERO,ZERO,-z1 + (a1+a2)/4.0 + b/4.0],
     ];
-    
+
       let alpha = array![
-      [z0 + z1 + (a1+a2)/4.0 + b/4.0,ZERO,ZERO,ZERO],
-      [ZERO,z0 +(a1-a2)/4.0 - b/4.0 ,-b/4.0,ZERO],
-      [ZERO,-b/4.0, z0 -(a1-a2)/4.0 - b/4.0,ZERO],
-      [ZERO,ZERO,ZERO,z0 -z1 - (a1+a2)/4.0 + b/4.0],
+      [z1 + (a1+a2)/4.0 + b/4.0,ZERO,ZERO,ZERO],
+      [ZERO,(a1-a2)/4.0 - b/4.0 ,-b/4.0,ZERO],
+      [ZERO,-b/4.0, -(a1-a2)/4.0 - b/4.0,ZERO],
+      [ZERO,ZERO,ZERO,-z1 - (a1+a2)/4.0 + b/4.0],
     ];
 
 
@@ -711,6 +735,106 @@ mod tests {
 
     assert!(approx_eq(&hbeta, &beta, 1e-12));
     assert!(approx_eq(&halpha, &alpha, 1e-12));
+
+    // The blocks do not depend on the electron Zeeman vector.
+    let tensors_2 = build_restricted_three_spin_tensors(7.0*z0, 100.0, 2.0,
+        -1.0, 0.1);
+    let hamiltonian_2 = build_block_diag_hamiltonian(&spin_indices,&spin_ops,
+        &tensors_2, &config).unwrap();
+    assert_eq!(hamiltonian_2.alpha(), halpha);
+    assert_eq!(hamiltonian_2.beta(), hbeta);
+  }
+  //----------------------------------------------------------------------------
+  // Level 0 is the ground state (report_issues.md FD3, FR1). H_S = ν S_z
+  // + D S_z²: for S = 1 the energies of m_S = -1, 0, 1 are D-ν, 0, D+ν.
+  #[test]
+  fn test_central_spin_ms_by_energy(){
+    let ms = |multiplicity: usize, nu: f64, d: f64|{
+      let mut tensors = build_restricted_three_spin_tensors(nu, 80.0e6, 0.0,
+          0.0, 0.0);
+      tensors.spin_multiplicities[0] = multiplicity;
+      tensors.spin2_tensors.set(0,0, SymmetricTensor3D::from(
+            [0.0, 0.0, 0.0,  0.0, 0.0,  d]));
+      central_spin_ms_by_energy(&tensors).unwrap()
+    };
+
+    // Electron (ν > 0) and a positive gyromagnetic ratio (ν < 0).
+    assert_eq!(ms(2, 33.0e9, 0.0), vec![-0.5, 0.5]);
+    assert_eq!(ms(2, -33.0e9, 0.0), vec![0.5, -0.5]);
+    assert_eq!(ms(4, 33.0e9, 0.0), vec![-1.5, -0.5, 0.5, 1.5]);
+
+    // S = 1 with |D| smaller and larger than ν.
+    assert_eq!(ms(3, 33.0e9, 1.0e9), vec![-1.0, 0.0, 1.0]);
+    assert_eq!(ms(3, 33.0e9, 100.0e9), vec![0.0, -1.0, 1.0]);
+    assert_eq!(ms(3, 33.0e9, -100.0e9), vec![-1.0, 1.0, 0.0]);
+
+    // Equal energies.
+    assert_eq!(ms(3, 0.0, 0.0), vec![-1.0, 0.0, 1.0]);
+  }
+  //----------------------------------------------------------------------------
+  // The CCE FID does not carry the electron Larmor phase (report_issues.md
+  // FD1). For a nuclear spin with secular hyperfine coupling a_i and
+  // ρ = 1/2, the FID is Tr[ρ e^{i2π H_α t} e^{-i2π H_β t}]
+  // = Tr[ρ e^{i2π a_i I_z t}] = cos(π a_i t) (m_S: β = -1/2, α = +1/2);
+  // without the dipolar coupling, the pair FID is the product of the two,
+  // so the auxiliary pair signal L_12/(L_1 L_2) is one. Before the fix,
+  // every cluster FID carried e^{∓i2π z0 t}, and L_12/(L_1 L_2) the
+  // inverse phase.
+  #[test]
+  fn test_cce_fid_has_no_electron_larmor_phase(){
+    let z0 = 33.0e9;
+    let z1 = 80.0e6;
+    let a1 = 10.0e6;
+    let a2 = -3.0e6;
+
+    let mut config = Config::new();
+    config.number_timepoints = vec![41];
+    config.tau_increments = vec![7.3e-9];
+    config.pulse_sequence = Some(PulseSequence::CarrPurcell(0));
+    config.set_defaults().unwrap();
+    config.set_tau_axis().unwrap();
+    let tau = config.get_tau_axis().unwrap();
+
+    let det_h = (Array1::<f64>::zeros(1) ,CxMat::eye(1));
+    let spin_ops = ClusterSpinOperators::new(det_h,&[2],2,&config).unwrap();
+
+    let fid = |tensors: &HamiltonianTensors, spin_indices: &[usize]|
+      -> Vec::<Complex<f64>>
+    {
+      let hamiltonian = build_block_diag_hamiltonian(spin_indices,&spin_ops,
+          tensors, &config).unwrap();
+      let dim = hamiltonian.alpha_eigvals.len();
+      let rho = CxMat::eye(dim)/(dim as f64);
+      propagate_pulse_sequence_block_diag(&rho, &hamiltonian, &config)
+        .unwrap().data
+    };
+
+    // No dipolar coupling.
+    let tensors = build_restricted_three_spin_tensors(z0, z1, a1, a2, 0.0);
+    let l1 = fid(&tensors, &[1]);
+    let l2 = fid(&tensors, &[2]);
+    let l12 = fid(&tensors, &[1,2]);
+    for (it, &t) in tau.iter().enumerate(){
+      let c1 = (PI*a1*t).cos();
+      let c2 = (PI*a2*t).cos();
+      assert!((l1[it] - c1).norm() < 1e-9, "{} {}", l1[it], c1);
+      assert!((l2[it] - c2).norm() < 1e-9, "{} {}", l2[it], c2);
+      assert!((l12[it] - c1*c2).norm() < 1e-9, "{} {}", l12[it], c1*c2);
+    }
+
+    // With the dipolar coupling, the CCE-2 product L_1·L_2·L_12/(L_1 L_2)
+    // = L_12 and the CCE-1 product L_1·L_2 do not depend on z0.
+    let b = 20.0e3;
+    let tensors = build_restricted_three_spin_tensors(z0, z1, a1, a2, b);
+    let tensors_2 = build_restricted_three_spin_tensors(3.0*z0, z1, a1, a2,
+        b);
+    for spin_indices in [vec![1], vec![2], vec![1,2]]{
+      let l = fid(&tensors, &spin_indices);
+      let l_2 = fid(&tensors_2, &spin_indices);
+      for (v, w) in l.iter().zip(l_2.iter()){
+        assert!((v - w).norm() < 1e-9, "{:?}: {} {}", spin_indices, v, w);
+      }
+    }
   }
   //----------------------------------------------------------------------------
   fn build_restricted_three_spin_tensors(z0: f64, z1: f64, a1: f64, a2: f64, 

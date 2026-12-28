@@ -19,6 +19,15 @@ NOTE:
   names.
 
 ADDED:
+  The key conditions.rotating_frame_frequency (units.energy;
+  plan_rotating_frame.md): the frequency of the frame in which "fid",
+  "free_evolution", and custom sequences are detected, with CCE and gCCE;
+  0 is the lab frame. The default is the mean resonance frequency of the
+  central spin over the orientations. It is one number for the whole run,
+  printed and recorded in clue_manifest.toml, so the g-anisotropy stays in
+  the FID. The setting enters the physics fingerprint, so outputs of
+  earlier versions are not resumed.
+
   The key structure.serials = "file" (default) or "sequential"
   (plan_pdb_max.md). With "sequential", the atoms are numbered 1, 2, ... in
   file order through the selected model: every PDB ATOM/HETATM record or
@@ -416,6 +425,41 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  The frame of the FID (report_issues.md FD1, FD2). The CCE FID had the
+  electron Larmor phase once per cluster, with alternating signs; it now has
+  the phase of the central spin relative to the rotating frame once. The 
+  gCCE FID, free_evolution, and custom sequences were in the lab frame and
+  are now in the rotating frame, unless
+  conditions.rotating_frame_frequency = 0. In custom sequences, the pulses
+  are fixed in that frame too, so custom echoes change slightly by default,
+  through the non-secular terms. The named echo sequences change only by
+  rounding: the electron Zeeman term was removed from the CCE m_S blocks,
+  and the reference of test_1omp and test_1omp_mmcif 
+  (assets/1omp_K26R1_0.003228966616048703_signal_bath_thermal.csv) was
+  regenerated for it (RMSD 7.8e-11 to the previous reference).
+
+  CCE reads the levels of central_spin.transition in the order of their
+  energies (0 = ground state), as gCCE does and config.md states
+  (report_issues.md FD3, FR1); before, it read them in the order of m_S.
+  Nothing changes for an electron whose zero-field splitting does not
+  reorder the m_S states, which includes every S = 1/2 electron. For a
+  central spin with a positive gyromagnetic ratio, the Hahn echo and the
+  on-resonance FID were the complex conjugates. For S >= 1 with a zero-field
+  splitting larger than the Zeeman splitting, CCE could simulate another
+  transition than the one requested.
+
+  Config::check_completeness, and so --check, reports a
+  pulse_sequence.sequence that cluster_expansion.method does not support:
+  "free_evolution" and custom sequences with "cce", and all but "hahn"
+  (= "cp-1") with "appa" and "lce". Before, a run found this after the bath
+  was built, and CCE without bath clusters returned a signal (report_issues.md
+  FR2). The error of the CCE propagation named the unsupported sequence as
+  the only supported one; it is now PulseSequenceNotImplemented.
+
+  A cluster file (cluster_expansion.clustering.file) whose first list is not
+  the empty cluster alone is the new error ClusterFileWithoutEmptyCluster;
+  before, it panicked or used another cluster as the empty cluster.
+
   Every message CluE prints to the terminal ends with an empty line, so
   that consecutive messages are separate paragraphs; before, most messages
   were printed on consecutive lines. Messages that start or end with an

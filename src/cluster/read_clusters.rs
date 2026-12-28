@@ -24,6 +24,14 @@ pub fn read_cluster_file(filename: &str, structure: &Structure)
 
   let cluster_set = ClusterSet::from_toml_str(&toml_string, Some(structure))?;
 
+  // Every cluster signal is divided by the signal of clusters[0][0], which
+  // must be the empty cluster (`calculate_auxiliary_signals()`).
+  match cluster_set.clusters.first().map(|clusters| clusters.as_slice()){
+    Some([cluster]) if cluster.vertices().is_empty() => (),
+    _ => return Err(CluEError::ClusterFileWithoutEmptyCluster(
+          filename.to_string())),
+  }
+
   Ok(cluster_set)
 }
 //------------------------------------------------------------------------------
@@ -314,6 +322,41 @@ mod tests{
     assert_eq!(*clusters[1][1].vertices(),vec![3,4,5,7]);
 
     assert_eq!(*clusters[2][0].vertices(),vec![3,4,5,6,7]);
+  }
+  //----------------------------------------------------------------------------
+  // A cluster file must start with the empty cluster. Before the check, a 
+  // file without it panicked, or its first single spin was used as the 
+  // empty cluster.
+  #[test]
+  fn test_read_cluster_file_needs_the_empty_cluster(){
+    let mut structure = Structure::new(
+        vec![Particle::new(Element::Hydrogen, 0.0,0.0,1.0),
+          Particle::new(Element::Hydrogen, 0.0,0.0,2.0)],
+        AdjacencyList::with_capacity(2),
+        Vec::<Vector3D>::new(),
+        );
+    structure.map_nth_active_to_reference_indices();
+
+    let file = std::env::temp_dir().join(format!(
+          "clue_oxide_test_empty_cluster_{}.toml", std::process::id()));
+    let filename = file.to_str().unwrap();
+    let read = |clusters: &str| {
+      std::fs::write(&file, format!("clusters = {}\n", clusters)).unwrap();
+      read_cluster_file(filename, &structure)
+    };
+
+    let cluster_set = read("[[[]], [[1], [2]], [[1, 2]]]").unwrap();
+    assert_eq!(cluster_set.clusters[0], vec![Cluster::from(vec![])]);
+    assert_eq!(cluster_set.clusters[2].len(), 1);
+
+    for clusters in ["[[], [[1], [2]]]", "[[[1], [2]], [[1, 2]]]",
+      "[[[1]], [[1, 2]]]", "[]"]
+    {
+      assert_eq!(read(clusters).unwrap_err(), 
+          CluEError::ClusterFileWithoutEmptyCluster(filename.to_string()),
+          "{}", clusters);
+    }
+    std::fs::remove_file(&file).unwrap();
   }
   //----------------------------------------------------------------------------
   #[test]

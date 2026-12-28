@@ -27,6 +27,7 @@ pub enum CluEError{
   CannotFindRefIndexFromBathIndex(usize),
   CannotFindRefIndexFromNthActive(usize),
   CannotNormalizeVector,
+  CannotAverageResonanceFrequency(f64),
   CannotCreateFile(String,String),
   CannotOpenFile(String,String),
   CannotReadStructureWeights(String,usize,String),
@@ -68,6 +69,7 @@ pub enum CluEError{
   CifValueNotANumber(String,String,usize,String),
   CifUnexpectedValueType(String,String,usize),
   ClusterFileContainsNoHeader(String),
+  ClusterFileWithoutEmptyCluster(String),
   ClusterHasNoSignal(String),
   ClusterLineFormatError(String),
   ClusterTOMLCannotRead(String),
@@ -75,6 +77,7 @@ pub enum CluEError{
   ClusterTOMLNoClusters,
   ClusterTOMLNoNumberClusters,
   PulseSequenceNotSupported(String,String),
+  PulseSequenceNotImplemented(String,String),
   DensityMatrixTraceVanishes(String,f64),
   CentralSpinDoesNotHaveAnActiveIndex,
   CentralSpinStateDoesNotFitCluster(usize,usize),
@@ -473,6 +476,11 @@ in _atom_site", line_number, file, label),
           "{} on line {} of \"{}\" is a CIF 2.0 list or table, but CluE \
 reads a single value for it", tag, line_number, file),
 
+      CluEError::CannotAverageResonanceFrequency(total_weight) => write!(f,
+          "cannot average the resonance frequency of the central spin over \
+the orientations, since their weights sum to {}; set \
+conditions.rotating_frame_frequency", total_weight),
+
       CluEError::ClusterFileContainsNoHeader(file) => write!(f,
           "cluster file \"{}\" does not contain the correct header: \
 \"#[clusters, number_clusters = [N1,N2,...Nn] ]\", where Ni is the number \
@@ -487,6 +495,11 @@ size 1 to clusters of size n", file),
 
       CluEError::ClusterTOMLCannotRead(msg) => write!(f,
           "cannot read cluster toml: \"{}\"", msg),
+
+      CluEError::ClusterFileWithoutEmptyCluster(file) => write!(f,
+          "the first list of \"clusters\" in the cluster file \"{}\" must hold \
+the empty cluster and nothing else: clusters = [[[]], [[1], [2], ...], ...]", 
+          file),
 
       CluEError::ClusterTOMLNoClusters => write!(f,
           "no clusters in clusters.toml"),
@@ -518,6 +531,9 @@ structure.infer_bonds = false", file, width, cutoff),
           "group \"{}\" is used to place the central spin and cannot use \
 require.distance, since distances are measured from the central spin",
           label),
+
+      CluEError::PulseSequenceNotImplemented(place,seq) => write!(f,
+        "{} does not support {}", place, seq),
 
       CluEError::PulseSequenceNotSupported(method,seq) => write!(f,
         "cluster method \"{}\" only supports pulse_sequence.sequence = \
@@ -1393,6 +1409,11 @@ cluster_expansion.max_cluster_size <= 2 and \
 cluster_expansion.clustering.partitioning = \"singles\", such a cluster \
 comes from a cluster_expansion.clustering.partition_table block with \
 several spins or from a cluster_expansion.clustering.file"),
+      (CluEError::PulseSequenceNotImplemented(
+          s("cluster_expansion.method = \"cce\""),
+          s("custom pulse sequences")),
+       "cluster_expansion.method = \"cce\" does not support custom pulse \
+sequences"),
       (CluEError::PulseSequenceNotSupported(s("lce"),s("hahn")),
        "cluster method \"lce\" only supports pulse_sequence.sequence = \
 \"hahn\""),

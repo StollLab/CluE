@@ -114,6 +114,7 @@ src/
   cluster/           adjacency lists, cluster finding, partitioning
                      (partition.rs, methyl_clusters.rs), cluster TOML I/O
   quantum/           spin Hamiltonian construction and coupling tensors
+    rotating_frame.rs  frame of the FID (conditions.rotating_frame_frequency)
   signal/            signal calculation, CCE, analytic 2-cluster signals
   clue_errors.rs     `CluEError` enum: the single error type for the crate
   isotopes.rs, elements.rs, physical_constants.rs  physical data tables
@@ -123,6 +124,7 @@ build.rs             records the rustc version (`CLUE_RUSTC_VERSION`) for the ma
 tests/test_1omp.rs   integration test: compares a full run to a reference signal
 tests/test_gcce.rs   integration test: gCCE run against the same reference (looser tolerance)
 tests/test_1omp_mmcif.rs  integration test: the 1omp run read from the mmCIF copy of the PDB file
+tests/test_rotating_frame.rs  integration test: FID of CCE and gCCE in the lab and rotating frames
 assets/              structures, TOML configs, and reference CSVs used by tests
 pyclue/src/          current Python bindings (py_*.rs wrappers around the core crate)
 config.md            AI-generated reference of all config.toml keys (keep up to date)

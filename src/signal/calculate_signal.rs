@@ -53,6 +53,11 @@ use crate::output_manifest::{
 use crate::Structure;
 use crate::quantum::{
   general_spin_hamiltonian::build_central_spin_hamiltonian,
+  rotating_frame::{
+    cce_fid_phase,
+    mean_resonance_frequency,
+    resonance_frequency,
+  },
   cluster_operators::ClusterSpinOperators,
   spin_states::SpinStates,
 };
@@ -351,6 +356,9 @@ fn calculate_structure_signal(seed: u64, config: &Config,
   let orientation_seeds = draw_seeds(&mut rng, integration_grid.len());
   output.set_orientation_seeds(s_idx, k, &orientation_seeds)?;
 
+  let rotating_frame_frequency = get_rotating_frame_frequency(&tensors,
+      &integration_grid, config, output)?;
+
   let n_tot = config.get_total_number_timesteps();
 
   // Loop over orientations.
@@ -378,8 +386,8 @@ fn calculate_structure_signal(seed: u64, config: &Config,
         output.begin_orientation(s_idx, k, iori)?;
         let mut ori_rng = ChaCha20Rng::seed_from_u64(orientation_seeds[iori]);
         let signals = calculate_signal_at_orientation(&mut ori_rng, rot_dir,
-            &mut spin_ops,tensors.clone(), &structure,config, &ori_name,
-            &ori_path_opt, tau_axes)?;
+            &mut spin_ops,tensors.clone(), rotating_frame_frequency, 
+            &structure,config, &ori_name, &ori_path_opt, tau_axes)?;
         output.finish_orientation(s_idx, k, iori, &ori_path_opt)?;
         signals
       },
@@ -406,8 +414,45 @@ fn calculate_structure_signal(seed: u64, config: &Config,
   Ok(order_n_signals)
 }
 //------------------------------------------------------------------------------
+// This function returns the frequency (Hz) of the rotating frame, or `None`
+// if the signal does not depend on it (an echo sequence, APPA, or LCE).
+// It is the frequency in the record of the output, if there is one, or else
+// `conditions.rotating_frame_frequency`, or else the mean resonance frequency
+// of the central spin over `grid`; it is then recorded. All orientations,
+// instances, and structures of an output, resumed runs included, therefore 
+// use the frequency of the instance that was computed first.
+fn get_rotating_frame_frequency(tensors: &HamiltonianTensors,
+    grid: &IntegrationGrid, config: &Config, output: &mut OutputState)
+  -> Result<Option<f64>,CluEError>
+{
+  let Some(pulse_sequence) = &config.pulse_sequence else{
+    return Err(CluEError::NoPulseSequence);
+  };
+  let is_cce_or_gcce = matches!(config.cluster_method, 
+      Some(ClusterMethod::CCE) | Some(ClusterMethod::GCCE));
+  if !is_cce_or_gcce || !pulse_sequence.uses_rotating_frame(){
+    return Ok(None);
+  }
+
+  if let Some(frequency) = output.manifest().rotating_frame_frequency{
+    return Ok(Some(frequency));
+  }
+
+  let (frequency, source) = match config.rotating_frame_frequency{
+    Some(frequency) => (frequency, "conditions.rotating_frame_frequency"),
+    None => (mean_resonance_frequency(tensors, grid, config)?,
+        "the mean resonance frequency of the central spin over the \
+orientations"),
+  };
+  output.set_rotating_frame_frequency(frequency)?;
+  clue_println!("Rotating frame frequency: {} MHz ({}).", frequency*1e-6, 
+      source);
+  Ok(Some(frequency))
+}
+//------------------------------------------------------------------------------
 // This function calculates the signal for the input structure at the input
 // orientation.
+// `rotating_frame_frequency` is from `get_rotating_frame_frequency()`.
 // `save_dir` is the name of the orientation directory, and `save_path_opt`
 // its path, if the orientation's files are saved; `tau_axes` are the time
 // columns of the saved signal files.
@@ -415,8 +460,8 @@ fn calculate_structure_signal(seed: u64, config: &Config,
 fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng, 
     rot_dir: UnitSpherePoint,
     spin_ops: &mut ClusterSpinOperators,
-    mut tensors: HamiltonianTensors, structure: &Structure,
-    config: &Config, save_dir: &str, save_path_opt: &Option<String>,
+    mut tensors: HamiltonianTensors, rotating_frame_frequency: Option<f64>,
+    structure: &Structure, config: &Config, save_dir: &str, save_path_opt: &Option<String>,
     tau_axes: &TauAxes)
   -> Result<Vec::<Signal>,CluEError>
 {
@@ -428,9 +473,26 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   // depend on the orientation through the eigenvectors of the central-spin
   // Hamiltonian. It is built here, before mean fields are set, so that it 
   // has no coupling to the bath (plan_populations.md, S2-A, S2-D).
-  if config.cluster_method == Some(ClusterMethod::GCCE){
-    spin_ops.set_central_spin(build_central_spin_hamiltonian(&tensors)?,
-        config)?;
+  // The frame of the FID depends on it as well, also for CCE.
+  let is_gcce = config.cluster_method == Some(ClusterMethod::GCCE);
+  if is_gcce || rotating_frame_frequency.is_some(){
+    let central_spin = build_central_spin_hamiltonian(&tensors)?;
+
+    if let Some(frequency) = rotating_frame_frequency{
+      let Some(transition) = &config.central_spin_transition else{
+        return Err(CluEError::NoCentralSpinTransition);
+      };
+      if is_gcce{
+        spin_ops.set_rotating_frame(frequency, &central_spin.1, transition)?;
+      }else{
+        spin_ops.set_cce_fid_phase(cce_fid_phase(
+              resonance_frequency(&central_spin.0, transition), frequency,
+              transition, config.get_tau_axis_as_ref()?));
+      }
+    }
+    if is_gcce{
+      spin_ops.set_central_spin(central_spin, config)?;
+    }
   }
 
   let states = SpinStates::generate(rng, &tensors,config)?;

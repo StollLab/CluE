@@ -13,7 +13,12 @@
 > and one image or one molecule for all groups that place the central
 > spin), with the uncommitted changes of `plan_pdb_max.md` (the key
 > `structure.serials`, PDB files with more than 99 999 atoms, serials
-> written modulo 100 000) included. Keys, defaults, or behavior added or
+> written modulo 100 000), the uncommitted FD1 fix of `report_issues.md`,
+> and the uncommitted changes of `plan_rotating_frame.md` (the key
+> `conditions.rotating_frame_frequency`, the check for the empty
+> cluster in cluster files, the energy order of the levels of
+> `central_spin.transition` in `cce`, and the check of `sequence` against
+> `method`) included. Keys, defaults, or behavior added or
 > changed after that are not covered.
 
 The sources of truth are:
@@ -514,8 +519,8 @@ infer_bonds.metal_radii = "high-spin"
 | `multiplicity` | integer ≥ 2 | 2S+1 of `identity` | Spin multiplicity of the central spin. |
 | `g_matrix` | tensor (dimensionless) | isotropic, g = free-electron g | g-matrix of the central spin. See section 15. |
 | `zerofield` | tensor (energy) | none | Zero-field splitting tensor D. Spherical/Stevens coefficients (section 15) are allowed here. |
-| `transition` | `[i, j]` integers | `[0, 1]` if multiplicity = 2, otherwise none | The two energy levels (0 = ground state) driven by the ideal `pi/2` and `pi` pulses and used by CCE. Required by `cce` and `gcce` when multiplicity > 2; must be two different levels in 0…m−1. |
-| `detection_operator` | `[i, j]`, matrix, or spin-operator name | none | Detected observable; **required for `gcce`**. `[i, j]` (integers): \|v_i⟩⟨v_j\| between energy levels i and j (0 = ground). A matrix (m×m, floats or complex, section 15). A name: `"Sx"`, `"Sy"`, `"Sz"`, `"S+"`, `"S-"`, `"S^2"` (or lower-case `s`). Example: `[[0.0, 0.0], [1.0, 0.0]]`. Used only by `gcce`; `cce` returns ⟨S+⟩ of `transition` for every pulse sequence, which gCCE matches for an electron with `"S+"`. |
+| `transition` | `[i, j]` integers | `[0, 1]` if multiplicity = 2, otherwise none | The two energy levels (0 = ground state) driven by the ideal `pi/2` and `pi` pulses and used by CCE. `cce` takes level l as the state m_S with the l-th lowest energy ⟨m_S\|H_S\|m_S⟩ (Zeeman and zero-field terms, equal energies in ascending order of m_S), at each orientation; it assumes that the levels are states of m_S, so use `gcce` if the zero-field term mixes them strongly. Required by `cce` and `gcce` when multiplicity > 2; must be two different levels in 0…m−1. |
+| `detection_operator` | `[i, j]`, matrix, or spin-operator name | none | Detected observable; **required for `gcce`**. `[i, j]` (integers): \|v_i⟩⟨v_j\| between energy levels i and j (0 = ground). A matrix (m×m, floats or complex, section 15). A name: `"Sx"`, `"Sy"`, `"Sz"`, `"S+"`, `"S-"`, `"S^2"` (or lower-case `s`). Example: `[[0.0, 0.0], [1.0, 0.0]]`. Used only by `gcce`; `cce` returns ⟨S+⟩ of `transition` for every pulse sequence, which `gcce` matches with `[j, i]` for `transition = [i, j]`, or, for multiplicity 2 and `transition = [0, 1]`, with `"S+"` in the eigen frame. |
 | `density_matrix` | matrix, `"thermal"`, or spin-operator name | none | Initial central-spin state ρ_S for `gcce`. `"thermal"` (requires `conditions.temperature`) is exp(−βH_S)/Z. A name is the matrix of that spin operator. Used only by `gcce`; see section 16 for when it is required. |
 | `frame` | `"eigen"` or `"zeeman"` | `"eigen"` | Basis in which the matrices and operator names of `density_matrix` and `detection_operator` are read. `"zeeman"`: index i is \|m_S = S − i⟩. `"eigen"`: eigenbasis of the central-spin Hamiltonian at each orientation, in descending energy (index i is level m−1−i, ground state bottom-right). Level indices (`transition`, `detection_operator = [i, j]`) name energy levels in both frames, and `"thermal"` does not depend on the frame. For an electron whose eigenstates are its Zeeman states, both frames are identical. |
 | `weight_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation from 1 of the sum of the weights of a `position` distribution or of group-centroid sites; weights within tolerance are renormalized (a message is printed if the change exceeds rounding), otherwise it is an error. |
@@ -575,6 +580,7 @@ literature values for a particular nitroxide.)
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
 | `magnetic_field` | number (`units.magnetic_field`) | **required** | Static field strength B₀. The field points along the lab z axis; its direction relative to the molecule is set by `[orientations]`. |
+| `rotating_frame_frequency` | number (`units.energy`), finite, ≥ 0 | the mean of the resonance frequencies of `central_spin.transition` over the orientations, with the weights of the grid | Frequency ν_rotating_frame of the frame in which `"fid"`, `"free_evolution"` and custom sequences are detected, for `cce` and `gcce` (section 8, "Named sequences"); `0` is the lab frame. It is one number for the whole run, so the spread of the resonance frequencies over the orientations (g-anisotropy) stays in the signal; the time steps and the orientation grid must resolve it. The default is computed for the first computed instance, printed, recorded in `clue_manifest.toml`, and used for all structures and instances of the output, also when it is resumed or extended. It does not select orientations: the pulses are ideal. No effect on the named echo sequences (a warning is printed) and on `appa` and `lce`. |
 | `temperature` | number, kelvin | unset (T = ∞) | Temperature of the bath (and of the central spin for `"thermal"`). For CCE with `ensemble = true`, the bath state is exp(−βH_C⁰)/Z (without coupling to the central spin); without a temperature it is the identity/d. For `ensemble = false`, it sets the probabilities of the sampled single-spin eigenstates (uniform if unset). Not allowed with `appa` and `lce`. |
 
 ## 7. `[orientations]`
@@ -628,6 +634,23 @@ files is τ (the delay of one `tau` step), not the total sequence length; for
 The π/2 and π pulses are ideal rotations about y on
 `central_spin.transition`.
 
+**Frame of the FID.** `"fid"`, `"free_evolution"` and custom sequences are
+detected in the frame that rotates at `conditions.rotating_frame_frequency`
+(section 6), and in the lab frame if it is 0. At each orientation the FID has
+the phase factor exp(i2π(ν_res − ν_rotating_frame)τ) of the central spin
+once, where ν_res is the energy difference of the two levels of
+`central_spin.transition`, zero-field splitting included. `cce` multiplies
+its cluster signals by this factor, since its m_S blocks hold no central-spin
+Zeeman or zero-field term; `gcce` keeps the lab-frame Hamiltonian and
+transforms the detection operator. For `cce` with the upper level first in
+`transition` (such as `[1, 0]`), the factor is the complex conjugate.
+For an isotropic g-matrix and no zero-field splitting, the signals of the
+empty cluster (`signal_0`) of `cce` and `gcce` are equal, if `gcce` has
+`detection_operator = "S+"` in the eigen frame, `transition = [0, 1]`, a
+polarized central-spin state that is diagonal in the eigenbasis (such as the
+thermal state), and `mean_fields = false`. The other named sequences are echoes, which refocus this phase and
+do not depend on the frame.
+
 ### Custom sequences (`gcce` only)
 
 An array of steps, each an array:
@@ -656,6 +679,16 @@ sequence = [
 ]
 ```
 
+The pulses and the detection operator are fixed in the frame that rotates at
+`conditions.rotating_frame_frequency`: an operator O at the time t since the
+start of the sequence (delays added, inverse delays subtracted) is
+R(t) O R(t)†, with R(t) = exp(−i2π ν_rotating_frame K t) and
+K = (|upper⟩⟨upper| − |lower⟩⟨lower|)/2 for the levels of
+`central_spin.transition`. A custom FID then equals `"fid"`. A custom echo
+refocuses the phase of the frame, but differs slightly from the named echo,
+whose pulses are fixed in the lab frame, through the non-secular terms; with
+`rotating_frame_frequency = 0` the two are the same.
+
 ## 9. `[cluster_expansion]`
 
 | Key | Type | Default | Meaning |
@@ -675,7 +708,7 @@ They use the infinite-temperature bath (a warning is printed if
 
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
-| `file` | string | unset (clusters are built from the structure) | Read clusters instead of building them. A path ending in `.toml` or `.txt` is a cluster file (as written by `output.clusters = true`, `clusters.toml`). Any other path is a directory whose per-orientation subdirectories (`ori_theta_<θ>deg_phi_<φ>deg/`) each contain a `clusters.toml`. The path must exist. Not allowed with several structure files. |
+| `file` | string | unset (clusters are built from the structure) | Read clusters instead of building them. A path ending in `.toml` or `.txt` is a cluster file (as written by `output.clusters = true`, `clusters.toml`). The first list of `clusters` must hold the empty cluster and nothing else (`clusters = [[[]], [[1], [2]], ...]`), or the run stops with an error. Any other path is a directory whose per-orientation subdirectories (`ori_theta_<θ>deg_phi_<φ>deg/`) each contain a `clusters.toml`. The path must exist. Not allowed with several structure files. |
 | `partitioning` | string | `"singles"` | How spins are grouped into blocks, the units of `max_cluster_size`: `"singles"` (each spin its own block), `"rotors"` (each methyl or NH₃⁺ rotor, i.e. its three H, is one block; other spins are singles), `"kmeans"`, `"restricted_kmeans"` (k-means on the positions within each connected part of the spin graph; restricted k-means limits each block to at most ⌈n/k⌉ spins). `appa` and `lce` require `"singles"`. |
 | `kmeans_size` | integer ≥ 1 | **required for k-means** | Target block size: each connected part of n spins gets max(1, round(n / kmeans_size)) blocks. |
 | `kmeans_iter_cap` | integer ≥ 1 | `1000` | Maximum k-means iterations; a warning is printed if not converged. |
@@ -740,7 +773,9 @@ marked "always" are written whenever the output is saved):
 
 ```text
 <output.directory>/
-  clue_manifest.toml                 always: the record of the output
+  clue_manifest.toml                 always: the record of the output,
+                                     with the rotating frame frequency
+                                     (Hz) if the signal depends on it
   rng_seed.txt                       always: the main seed
   output_log.txt                     always: the terminal output, appended
   signal.csv                         always: weighted average over structures
@@ -956,8 +991,11 @@ a run); all problems are reported together.
   - `density_matrix = "thermal"` requires `conditions.temperature`.
 - `appa` and `lce`: multiplicity must be 2, `conditions.temperature` must
   not be set, `max_cluster_size` ≤ 2, `partitioning` must be `"singles"`;
-  only `sequence = "hahn"` (or `"cp-1"`) is supported (checked at run time).
+  only `sequence = "hahn"` (or `"cp-1"`) is supported.
+- `cce`: `sequence = "free_evolution"` and custom sequences are not
+  supported; use `gcce`.
 - `mean_fields = true` with `ensemble = true` is an error.
+- `conditions.rotating_frame_frequency` must be finite and ≥ 0.
 - `structure.infer_bonds`: `fudge_factor` must be a positive number,
   `tolerance` and `min_distance` must be finite and ≥ 0, and `metal_radii`
   requires `radii = "covalent"`. Its type and strings (`where`, `radii`,

@@ -190,8 +190,8 @@ fn calculate_auxiliary_signals(
       // Loop over cluster in this batch and calculate the auxiliary signals
       // from the cluster signals.
       // The empty cluster has no subclusters: its auxiliary signal is its
-      // cluster signal (all ones for CCE, the bare central-spin signal
-      // for gCCE), so it is skipped here but still saved below.
+      // cluster signal (for CCE all ones, times the phase of the rotating
+      // frame in an FID; for gCCE the bare central-spin signal), so it is skipped here but still saved below.
       let cluster_range = if cluster_size == 0 { 0..0 } else { 0..n_clusters };
       for iclu in cluster_range.skip(idx).take(batch_size){
         let mut cluster = clusters[cluster_size][iclu].clone();
@@ -312,6 +312,7 @@ mod tests{
   use crate::find_clusters;
   use crate::physical_constants::{ONE,PI};
   use crate::quantum::tensors::*;
+  use crate::quantum::rotating_frame::cce_fid_phase;
   use crate::cluster_methods::appa;
   use crate::structure::particle::Particle;
   use crate::space_3d::{SymmetricTensor3D,Vector3D};
@@ -392,6 +393,67 @@ mod tests{
       let v0 = ref_signal.data[ii];
       assert!((v-v0*v0).norm() < 1e-12);
       assert!((order_n_signals[0].data[ii]-ONE).norm() < 1e-12);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // The CCE FID has the phase φ of the central spin once, for any number of
+  // clusters (report_issues.md FD1). Without dipolar couplings, the FID of 
+  // the 4 spins is φ·Π_i cos(π a_i t), and the auxiliary signals of the
+  // pairs are one. If φ were a factor of only the empty cluster or only the
+  // nonempty clusters, the total would have another power of φ.
+  #[test]
+  fn test_cce_fid_has_the_central_spin_phase_once(){
+    let a1 = 10.0e6;
+    let a2 = -3.0e6;
+    let resonance = 33.0e9;
+    let tensors = build_restricted_three_spin_tensors(resonance, 80.0e6, a1, 
+        a2, 0.0);
+
+    let mut config = Config::new();
+    config.cluster_method = Some(ClusterMethod::CCE);
+    config.number_timepoints = vec![41];
+    config.tau_increments = vec![1.3e-9];
+    config.pulse_sequence = Some(PulseSequence::CarrPurcell(0));
+    config.set_defaults().unwrap();
+    config.set_tau_axis().unwrap();
+    config.ensemble_cce = Some(true);
+    config.temperature = None;
+    let tau = config.get_tau_axis().unwrap();
+
+    let mut adjacency_list = AdjacencyList::with_capacity(5);
+    for (m,n) in [(1,2), (1,3), (1,4), (2,3), (2,4), (3,4)]{
+      adjacency_list.connect(m,n);
+    }
+    let structure = Structure::new(Vec::<Particle>::with_capacity(4), 
+        AdjacencyList::with_capacity(4), vec![Vector3D::zeros()]);
+    let mut rng = ChaCha20Rng::seed_from_u64(5);
+    let states = SpinStates::generate(&mut rng, &tensors,&config).unwrap();
+
+    // On resonance, 7 MHz off resonance, and in the lab frame.
+    for frequency in [resonance, resonance - 7.0e6, 0.0]{
+      let phase = cce_fid_phase(resonance, frequency, &[0,1], &tau);
+      let det_h = (Array1::<f64>::zeros(1) ,CxMat::eye(1));
+      let mut spin_ops = ClusterSpinOperators::new(det_h,&[2],3, &config)
+        .unwrap();
+      spin_ops.set_cce_fid_phase(phase.clone());
+
+      let mut cluster_set = find_clusters(&adjacency_list, 2).unwrap();
+      let signals = calculate_cluster_signals(&mut cluster_set, &states,
+          &spin_ops, &tensors, &config, &None, &structure).unwrap();
+
+      assert_eq!(cluster_set.clusters[2].len(), 6);
+      for cluster in cluster_set.clusters[2].iter(){
+        let aux = cluster.signal.as_ref().unwrap().as_ref().unwrap();
+        assert!(aux.data.iter().all(|v| (v - ONE).norm() < 1e-9));
+      }
+      for (it, &t) in tau.iter().enumerate(){
+        let bath = ((PI*a1*t).cos()*(PI*a2*t).cos()).powi(2);
+        assert!((signals[0].data[it] - phase.data[it]).norm() < 1e-12);
+        for order in [1,2]{
+          assert!((signals[order].data[it] - phase.data[it]*bath).norm() 
+              < 1e-9, "{} {} {}", frequency, order, it);
+        }
+      }
     }
   }
   //----------------------------------------------------------------------------

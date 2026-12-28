@@ -83,6 +83,7 @@ pub struct StructureTOML{
 #[derive(Debug,Clone,Default,Serialize,Deserialize)]
 pub struct ConditionsTOML{
   pub magnetic_field: Option<f64>,
+  pub rotating_frame_frequency: Option<f64>,
   pub temperature: Option<f64>,  
 }
 //------------------------------------------------------------------------------

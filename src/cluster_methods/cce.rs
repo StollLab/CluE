@@ -52,7 +52,7 @@ pub fn cce(tensor_indices: &[usize],states: &SpinStates,
       return Err(CluEError::NoTimepoints);
     }
     let n_tot = config.get_total_number_timesteps();
-    return Ok(Some(Signal::ones(n_tot)));
+    return Ok(Some(with_fid_phase(Signal::ones(n_tot), spin_ops)));
   }
 
   let hamiltonian = build_block_diag_hamiltonian(
@@ -81,7 +81,20 @@ pub fn cce(tensor_indices: &[usize],states: &SpinStates,
 
   let signal = propagate_pulse_sequence_block_diag(
       &density_matrix, &hamiltonian, config)?;
-  Ok(Some(signal))
+  Ok(Some(with_fid_phase(signal, spin_ops)))
+}
+//------------------------------------------------------------------------------
+// This function multiplies a CCE cluster signal by the phase factor of the
+// FID (`rotating_frame::cce_fid_phase`), if there is one. 
+// The empty cluster and the nonempty clusters must both have the factor: 
+// each nonempty cluster signal is divided by that of the empty cluster, and
+// a factor in only one of them would enter the CCE product once per cluster
+// (report_issues.md FD1).
+fn with_fid_phase(signal: Signal, spin_ops: &ClusterSpinOperators) -> Signal{
+  match spin_ops.get_cce_fid_phase(){
+    Some(phase) => &signal * phase,
+    None => signal,
+  }
 }
 //------------------------------------------------------------------------------
 // This function calculate the cluster signal for the cluster specified by
@@ -145,6 +158,9 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
     return Err(CluEError::NoPulseSequence);
   }; 
 
+  let rotating_frame = spin_ops.get_rotating_frame(spin_multiplicity,
+      cluster_size)?;
+
   let signal = match pulse_sequence{
     PulseSequence::Custom(pulse_sequence_specifier) =>{
       let pulse_sequence = generate_pulse_sequence(
@@ -152,7 +168,8 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
           spin_multiplicity,cluster_size)?;
 
       propagate_custom_pulse_sequence(
-          &pulse_sequence, &density_matrix,&h_eigvals, &h_eigvecs,config
+          &pulse_sequence, &density_matrix,&h_eigvals, &h_eigvecs,
+          rotating_frame.as_ref(), config
       )?
     }  
     PulseSequence::CarrPurcell(_) | PulseSequence::RefocusedHahnEcho =>{ 
@@ -160,7 +177,7 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
           spin_ops,spin_multiplicity,cluster_size)?;
 
       propagate_pulse_sequence(&pulses,&density_matrix,
-          &h_eigvals, &h_eigvecs, config,
+          &h_eigvals, &h_eigvecs, rotating_frame.as_ref(), config,
           )?
     },  
     PulseSequence::FreeEvolution => {
@@ -168,7 +185,7 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
           spin_ops,spin_multiplicity,cluster_size)?;
 
       propagate_pulse_sequence(&pulses,&density_matrix,
-          &h_eigvals, &h_eigvecs, config,
+          &h_eigvals, &h_eigvecs, rotating_frame.as_ref(), config,
           )?
     },  
   };

@@ -169,6 +169,17 @@ impl PulseSequence{
     Ok(Self::Custom(pulse_sequence))
   }
   //----------------------------------------------------------------------------
+  /// This function returns `true` if the signal can depend on 
+  /// `conditions.rotating_frame_frequency`. The named echo sequences refocus
+  /// the phase of the central spin, so they do not use it.
+  pub fn uses_rotating_frame(&self) -> bool{
+    match self{
+      PulseSequence::CarrPurcell(n_pi) => *n_pi == 0,
+      PulseSequence::RefocusedHahnEcho => false,
+      PulseSequence::FreeEvolution | PulseSequence::Custom(_) => true,
+    }
+  }
+  //----------------------------------------------------------------------------
 }
 
 impl FromStr for PulseSequence {

@@ -22,6 +22,7 @@ use crate::quantum::cluster_operators::{
   spin_ist,
 };
 use crate::signal::Signal;
+use crate::quantum::rotating_frame::RotatingFrame;
 use crate::quantum::tensors::HamiltonianTensors;
 
 use num_complex::Complex;
@@ -32,11 +33,16 @@ use crate::ndarray_linalg_eigh_workaround::eigh_hermitian;
 
 type CxMat = Array2::<Complex<f64>>;
 
+/// This function calculates the signal of a custom pulse sequence.
+/// With a `rotating_frame`, the pulses and the detection operator are fixed
+/// in that frame: each is transformed at its time in the sequence, to which
+/// the inverse delays count negatively. Without one, they are fixed in the
+/// lab frame.
 pub fn propagate_custom_pulse_sequence(
     pulse_sequence: &[PulseStep],
     density_matrix: &CxMat, //hamiltonian: &CxMat, 
     h_eigvals: &Array1::<f64>, h_eigvecs: &CxMat,
-    config: &Config)
+    rotating_frame: Option<&RotatingFrame>, config: &Config)
   -> Result<Signal,CluEError>
 {
 
@@ -70,22 +76,29 @@ pub fn propagate_custom_pulse_sequence(
   let du2s = get_propagators_from_eig(h_eigvals,h_eigvecs,tau2_increments)?;
 
   let mut u_of_tau = CxMat::eye(dus[0].dim().0);
-  for (idt,_dt) in tau_increments.iter().enumerate(){
+  let mut tau = 0.0;
+  for (idt,dt) in tau_increments.iter().enumerate(){
     let n_timepoints = number_timepoints[idt];
     for _inumt in 0..n_timepoints{
 
     let mut u_of_tau2 = CxMat::eye(du2s[0].dim().0);
-      for (idt2,_dt2) in tau2_increments.iter().enumerate(){
+    let mut tau2 = 0.0;
+      for (idt2,dt2) in tau2_increments.iter().enumerate(){
         let n_timepoints2 = number_timepoints2[idt2];
         
         for _inumt2 in 0..n_timepoints2{
     
           let mut v = ZERO;
           let mut u_sequence = CxMat::eye(dus[0].dim().0);
+          // The time since the start of the sequence.
+          let mut time = 0.0;
 
           for step in pulse_sequence.iter(){
             match step{
-              PulseStep::Pulse(p) => u_sequence = p.dot(&u_sequence),  
+              PulseStep::Pulse(p) => u_sequence = match rotating_frame{
+                Some(frame) => frame.apply_pulse(p, &u_sequence, time),
+                None => p.dot(&u_sequence),
+              },
               PulseStep::FixedDelay(number, index_opt) =>{
                 let delay_idx = match index_opt{ 
                   Some(i) => *i,
@@ -93,6 +106,7 @@ pub fn propagate_custom_pulse_sequence(
                 };
 
                 let u_step = cxmat_pow_n(&dus[delay_idx],*number);
+                time += (*number as f64)*tau_increments[delay_idx];
                 u_sequence = u_step.dot(&u_sequence); 
 
               }, 
@@ -103,6 +117,7 @@ pub fn propagate_custom_pulse_sequence(
                 };
 
                 let u = dus[delay_idx].t().map(|u_ij| u_ij.conj() );
+                time -= (*number as f64)*tau_increments[delay_idx];
                 let u_step = cxmat_pow_n(&u,*number);
                 u_sequence = u_step.dot(&u_sequence); 
               }, 
@@ -113,6 +128,7 @@ pub fn propagate_custom_pulse_sequence(
                 };
 
                 let u_step = cxmat_pow_n(&du2s[delay_idx],*number);
+                time += (*number as f64)*tau2_increments[delay_idx];
                 u_sequence = u_step.dot(&u_sequence); 
 
               }, 
@@ -123,26 +139,35 @@ pub fn propagate_custom_pulse_sequence(
                 };
 
                 let u = du2s[delay_idx].t().map(|u_ij| u_ij.conj() );
+                time -= (*number as f64)*tau2_increments[delay_idx];
                 let u_step = cxmat_pow_n(&u,*number);
                 u_sequence = u_step.dot(&u_sequence); 
               }, 
               PulseStep::TauDelay => {
                   u_sequence = u_of_tau.dot(&u_sequence); 
+                  time += tau;
               },
               PulseStep::InvTauDelay => {
                   let u_of_tau_dag = u_of_tau.t().map(|u_ij| u_ij.conj() );
                   u_sequence = u_of_tau_dag.dot(&u_sequence); 
+                  time -= tau;
               },
               PulseStep::Tau2Delay => {
                   u_sequence = u_of_tau2.dot(&u_sequence); 
+                  time += tau2;
               },
               PulseStep::InvTau2Delay => {
                   let u_of_tau2_dag = u_of_tau2.t().map(|u_ij| u_ij.conj() );
                   u_sequence = u_of_tau2_dag.dot(&u_sequence); 
+                  time -= tau2;
               },
               PulseStep::Detect(detection_op0) => {
-                let u_sequence_dag = u_sequence.t().map(|u_ij| u_ij.conj() );
-                let detection_op = u_sequence_dag.dot(&detection_op0.dot(&u_sequence));
+                let u_detect = match rotating_frame{
+                  Some(frame) => frame.to_rotating_frame(&u_sequence, time),
+                  None => u_sequence.clone(),
+                };
+                let u_detect_dag = u_detect.t().map(|u_ij| u_ij.conj() );
+                let detection_op = u_detect_dag.dot(&detection_op0.dot(&u_detect));
                 // Tr[ρ D] = Σ_ij ρ_ji D_ij.
                 let it = std::iter::zip(density_matrix.t(),&detection_op);
                 v += it.map(|(rho_ji,u_ij)| rho_ji*u_ij).sum::<Complex<f64>>();
@@ -170,9 +195,11 @@ pub fn propagate_custom_pulse_sequence(
           signal.push(v);
 
           u_of_tau2 = du2s[idt2].dot(&u_of_tau2);
+          tau2 += dt2;
         }
       }
       u_of_tau = dus[idt].dot(&u_of_tau);
+      tau += dt;
 
     }
   }
@@ -184,13 +211,17 @@ pub fn propagate_custom_pulse_sequence(
 
   Ok(Signal{data: signal})
 }
+//------------------------------------------------------------------------------
 /// This function is still under construction.
 /// Please be patient.
+/// With a `rotating_frame`, the FID and the free evolution are detected in 
+/// that frame, and without one in the lab frame; the echo sequences ignore
+/// it.
 pub fn propagate_pulse_sequence(
     pulses: &[PulseStep],
     density_matrix: &CxMat, //hamiltonian: &CxMat, 
     h_eigvals: &Array1::<f64>, h_eigvecs: &CxMat,
-    config: &Config)
+    rotating_frame: Option<&RotatingFrame>, config: &Config)
   -> Result<Signal,CluEError>
 {  
   let Some(pulse_sequence_name) = &config.pulse_sequence else{
@@ -226,7 +257,7 @@ pub fn propagate_pulse_sequence(
 
   let mut signal = Vec::<Complex<f64>>::with_capacity(u_of_taus.len());
 
-  for u_of_tau in u_of_taus.iter(){
+  for (it, u_of_tau) in u_of_taus.iter().enumerate(){
     
     let mut u_sequence = u_half_pi.clone();
 
@@ -276,13 +307,20 @@ pub fn propagate_pulse_sequence(
       PulseSequence::FreeEvolution => u_sequence = u_of_tau.clone(),
         
       PulseSequence::Custom(_) => return Err(
-          CluEError::PulseSequenceNotSupported(
-            "propagate_pulse_sequence".to_string(),
+          CluEError::PulseSequenceNotImplemented(
+            "propagate_pulse_sequence()".to_string(),
             "custom pulse sequences".to_string()
             )),
     }
 
     if *pulse_sequence_name == PulseSequence::RefocusedHahnEcho { continue; }
+
+    if let (Some(frame), true) 
+      = (rotating_frame, pulse_sequence_name.uses_rotating_frame())
+    {
+      let tau = config.get_tau_axis_as_ref()?[it];
+      u_sequence = frame.to_rotating_frame(&u_sequence, tau);
+    }
 
     let u_sequence_dag = u_sequence.t().map(|u_ij| u_ij.conj() );
     
@@ -756,7 +794,8 @@ mod tests{
     ];
 
     let signal = propagate_custom_pulse_sequence(
-        &pulse_sequence, &density_matrix, &h_eigvals,&h_eigvecs, &config)
+        &pulse_sequence, &density_matrix, &h_eigvals,&h_eigvecs, None,
+        &config)
         .unwrap();
 
     let spin_indices = vec![1,2];
@@ -820,7 +859,7 @@ mod tests{
     ];
 
     let signal = propagate_pulse_sequence(
-        &pulses, &density_matrix, &h_eigvals, &h_eigvecs, &config)
+        &pulses, &density_matrix, &h_eigvals, &h_eigvecs, None, &config)
         .unwrap();
 
     let spin_indices = vec![1,2];
@@ -878,9 +917,14 @@ mod tests{
 
     assert_eq!(hamiltonian.len(), 4*block_hamiltonian.beta_eigvecs.len());
 
-    let beta = hamiltonian.slice(ndarray::s![4..,4..]).to_owned();
+    // The blocks of the full Hamiltonian hold the electron Zeeman term
+    // m_S·z0 (m_S = -1/2 for β, +1/2 for α); the block-diagonal Hamiltonian
+    // is in the rotating frame and does not (report_issues.md FD1).
+    let beta = hamiltonian.slice(ndarray::s![4..,4..]).to_owned()
+      + CxMat::eye(4)*(0.5*z0);
 
-    let alpha = hamiltonian.slice(ndarray::s![0..4,0..4]).to_owned();
+    let alpha = hamiltonian.slice(ndarray::s![0..4,0..4]).to_owned()
+      - CxMat::eye(4)*(0.5*z0);
 
     let halpha = block_hamiltonian.alpha();
     assert!(approx_eq(&halpha, &alpha, 1e-12));
@@ -1070,7 +1114,7 @@ mod tests{
       };
 
       let signal = propagate_pulse_sequence(&pulses, &rho, &eigvals,
-          &eigvecs, &config).unwrap();
+          &eigvecs, None, &config).unwrap();
       assert_eq!(signal.len(), expected.len(), "{sequence}");
       for (v,v0) in signal.data.iter().zip(expected.iter()){
         assert!((v - v0).norm() < 1e-12, "{sequence}: {v} != {v0}");
@@ -1116,7 +1160,7 @@ mod tests{
     let pulses = vec![PulseStep::Pulse(&e),PulseStep::Pulse(&e),
         PulseStep::Detect(&sx)];
     let signal = propagate_pulse_sequence(&pulses, &rho, &eigvals, &eigvecs,
-        &config).unwrap();
+        None, &config).unwrap();
     assert_eq!(signal.len(), expected.len());
     for (v,v0) in signal.data.iter().zip(expected.iter()){
       assert!((v - v0).norm() < 1e-12);
@@ -1125,7 +1169,7 @@ mod tests{
     // Custom pulse sequence.
     let pulse_sequence = vec![PulseStep::TauDelay, PulseStep::Detect(&sx)];
     let signal = propagate_custom_pulse_sequence(&pulse_sequence, &rho,
-        &eigvals, &eigvecs, &config).unwrap();
+        &eigvals, &eigvecs, None, &config).unwrap();
     assert_eq!(signal.len(), expected.len());
     for (v,v0) in signal.data.iter().zip(expected.iter()){
       assert!((v - v0).norm() < 1e-12);

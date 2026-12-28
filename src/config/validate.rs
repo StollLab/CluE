@@ -7,6 +7,7 @@ use crate::config::{
   CentralSpinPopulation, DetectionOp, PartitionTableConfig,
 };
 use crate::cluster::partition::PartitioningMethod;
+use crate::config::pulse_sequence::PulseSequence;
 use crate::config::toml_keys::*;
 use crate::isotopes::Isotope;
 
@@ -83,8 +84,9 @@ const CENTRAL_SPIN_KEYS: [&str; 11] = [
   "zerofield",
 ];
 
-const CONDITIONS_KEYS: [&str; 2] = [
+const CONDITIONS_KEYS: [&str; 3] = [
   "magnetic_field",
+  "rotating_frame_frequency",
   "temperature",
 ];
 
@@ -821,6 +823,14 @@ impl Config{
     // Settings required by other settings.
     let has_temperature = self.temperature.is_some();
 
+    // The sign of the rotation follows from central_spin.transition.
+    if let Some(frequency) = self.rotating_frame_frequency{
+      if !(frequency.is_finite() && frequency >= 0.0){
+        problems.push(format!("conditions.rotating_frame_frequency must be a \
+finite number that is not negative, but it is {} Hz", frequency));
+      }
+    }
+
     // Mean-field couplings are not implemented for ensemble CCE, for any
     // cluster method (`calculate_signal_at_orientation()`).
     if self.mean_fields == Some(true) && self.ensemble_cce == Some(true){
@@ -869,6 +879,26 @@ clusters must be single spins and spin pairs", method, KEY_PARTITION_PARTICLE)),
       }
     }
 
+    // The pulse sequences of each cluster method. The methods report others 
+    // too, but CCE only for a cluster with bath spins, and only during a run
+    // (`propagate_pulse_sequence_block_diag()`, `appa()`, `lce()`).
+    let is_cce = self.cluster_method == Some(ClusterMethod::CCE);
+    match &self.pulse_sequence{
+      Some(PulseSequence::FreeEvolution) if is_cce => problems.push(
+          "cluster_expansion.method = \"cce\" does not support \
+pulse_sequence.sequence = \"free_evolution\"; use \
+cluster_expansion.method = \"gcce\"".to_string()),
+      Some(PulseSequence::Custom(_)) if is_cce => problems.push(
+          "cluster_expansion.method = \"cce\" does not support custom pulse \
+sequences (pulse_sequence.sequence is an array of steps); use \
+cluster_expansion.method = \"gcce\"".to_string()),
+      Some(PulseSequence::CarrPurcell(1)) | None => (),
+      Some(_) => if let Some(method) = pair_method{
+        problems.push(CluEError::PulseSequenceNotSupported(
+              method.to_string(), "hahn".to_string()).to_string());
+      },
+    }
+
     // The central spin needs at least two levels to have a coherence
     // that a pulse sequence can create and detect.
     // A multiplicity of 1 also follows from a spin-0 central_spin.identity.
@@ -886,7 +916,6 @@ clusters must be single spins and spin pairs", method, KEY_PARTITION_PARTICLE)),
     // levels of central_spin.transition. It has a default only for
     // multiplicity 2 (`Config::set_central_spin()`); for S > 1/2 the user
     // must choose the transition. APPA and LCE do not use it.
-    let is_cce = self.cluster_method == Some(ClusterMethod::CCE);
     let is_gcce = self.cluster_method == Some(ClusterMethod::GCCE);
     if let (true, Some(m)) = (is_cce || is_gcce, valid_multiplicity){
       match self.central_spin_transition{
@@ -1022,6 +1051,18 @@ one structure", key, number_structure_files);
 the ensemble average over the infinite-temperature bath state; \
 cluster_expansion.ensemble is not true, but the sampled bath states are not \
 used", method));
+      }
+    }
+
+    // The frame changes only the signals of the FID, the free evolution, and
+    // custom sequences.
+    if let (Some(_), Some(pulse_sequence)) 
+      = (self.rotating_frame_frequency, &self.pulse_sequence)
+    {
+      if !pulse_sequence.uses_rotating_frame(){
+        warnings.push("conditions.rotating_frame_frequency has no effect: \
+the pulse sequence is an echo, which refocuses the phase of the central \
+spin".to_string());
       }
     }
     warnings
@@ -1831,6 +1872,89 @@ average over the infinite-temperature bath state; \
 cluster_expansion.ensemble is not true, but the sampled bath states are not \
 used", name)]);
       }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // Which cluster method supports which pulse sequence, as in the table 
+  // "Named sequences" of config.md (report_issues.md FR2).
+  #[test]
+  fn test_pulse_sequences_of_the_cluster_methods(){
+    let sequence = |toml: &str| PulseSequence::from_toml_value(
+        &toml::from_str::<toml::Table>(&format!("s = {}", toml)).unwrap()["s"])
+      .unwrap();
+    // Sequence, and whether cce, gcce, and appa and lce support it.
+    let table = [
+      ("\"hahn\"", true, true, true),
+      ("\"cp-1\"", true, true, true),
+      ("\"fid\"", true, true, false),
+      ("\"cp-0\"", true, true, false),
+      ("\"cp-2\"", true, true, false),
+      ("\"refocused_hahn_echo\"", true, true, false),
+      ("\"free_evolution\"", false, true, false),
+      (r##"[["pulse","pi/2"], ["delay","tau"], ["detect"]]"##, 
+       false, true, false),
+    ];
+
+    let cce = Config::from_toml_file(
+        "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
+    let gcce = Config::from_toml_file(
+        "assets/1omp_K26R1_0.003228966616048703_gcce.toml").unwrap();
+    let mut appa = cce.clone();
+    appa.partitioning = Some(PartitioningMethod::Particles);
+    appa.temperature = None;
+    appa.cluster_method = Some(ClusterMethod::APPA);
+    let mut lce = appa.clone();
+    lce.cluster_method = Some(ClusterMethod::LCE);
+
+    for (toml, by_cce, by_gcce, by_pair_methods) in table{
+      for (name, config, supported) in [("cce", &cce, by_cce), 
+        ("gcce", &gcce, by_gcce), ("appa", &appa, by_pair_methods), 
+        ("lce", &lce, by_pair_methods)]
+      {
+        let mut config = config.clone();
+        config.pulse_sequence = Some(sequence(toml));
+        let problems = problems_of(&config);
+        if supported{
+          assert_eq!(problems, Vec::<String>::new(), "{} {}", name, toml);
+        }else{
+          assert_eq!(problems.len(), 1, "{} {}: {:?}", name, toml, problems);
+          assert!(problems[0].contains(&format!("\"{}\"", name))
+              && problems[0].contains("sequence"), "{}", problems[0]);
+        }
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  #[test]
+  fn test_rotating_frame_frequency(){
+    let toml = std::fs::read_to_string(
+        "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
+    let config_with = |value: &str, sequence: &str| Config::from_toml_string(
+        &toml.replace("magnetic_field = 1.2", &format!(
+            "magnetic_field = 1.2\n  rotating_frame_frequency = {}", value))
+        .replace("sequence = \"hahn\"", &format!("sequence = \"{}\"", sequence)))
+      .unwrap();
+
+    // The default unit is MHz.
+    let config = config_with("33.6e3", "fid");
+    assert!((config.rotating_frame_frequency.unwrap() - 33.6e9).abs() < 1e-3);
+    assert_eq!(problems_of(&config), Vec::<String>::new());
+    assert_eq!(config.warnings(), Vec::<String>::new());
+
+    assert_eq!(config_with("0.0", "fid").rotating_frame_frequency, Some(0.0));
+
+    for value in ["-1.0", "nan", "inf"]{
+      let problems = problems_of(&config_with(value, "fid"));
+      assert_eq!(problems.len(), 1, "{}", value);
+      assert!(problems[0].starts_with("conditions.rotating_frame_frequency \
+must be a finite number"), "{}", problems[0]);
+    }
+
+    for sequence in ["hahn", "cp-2", "refocused_hahn_echo"]{
+      let warnings = config_with("33.6e3", sequence).warnings();
+      assert_eq!(warnings.len(), 1, "{}", sequence);
+      assert!(warnings[0].starts_with(
+            "conditions.rotating_frame_frequency has no effect"));
     }
   }
   //----------------------------------------------------------------------------

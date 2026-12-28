@@ -90,3 +90,55 @@ fn int_test_gcce_agrees_with_cce_without_14n(){
   println!("RMSD CCE vs gCCE = {}",rmsd_cce_gcce);
   assert!(rmsd_cce_gcce < 3e-4);
 }
+//------------------------------------------------------------------------------
+// central_spin.transition names energy levels (0 = ground state) for CCE as
+// for gCCE (report_issues.md FD3, FR1). For S = 1 with D = 100 GHz along the 
+// field, larger than the Zeeman splitting (34 GHz), the levels 0, 1, 2 are
+// m_S = 0, -1, 1. In the order of m_S, CCE would simulate other
+// transitions: the RMSD was 0.19 for [0, 1] and 0.34 for [1, 2]. In the
+// order of energy it was 2.4e-3 and 5.7e-5 when written.
+#[test]
+fn int_test_cce_and_gcce_drive_the_same_levels_of_a_triplet(){
+  for (transition, detection) in [("[0, 1]", "[1, 0]"), ("[1, 2]", "[2, 1]")]{
+    let mut signals = Vec::<Signal>::with_capacity(2);
+    for method in ["cce", "gcce"]{
+      let dir = std::env::temp_dir().join(format!(
+            "clue_oxide_int_test_triplet_{}_{}_{}", method, 
+            &transition[1..2], std::process::id()));
+      let _ = std::fs::remove_dir_all(&dir);
+      let dir = dir.to_str().unwrap().to_string();
+
+      let mut toml = std::fs::read_to_string(ASSET_GCCE).unwrap();
+      for (old, new) in [
+        ("method = \"gcce\"", format!("method = \"{}\"", method)),
+        ("g_matrix.values = [2.00841, 2.00604, 2.00223]",
+         "g_matrix.values = [2.0023, 2.0023, 2.0023]".to_string()),
+        ("  14N.hyperfine.values = [14.7,14.7,101.4]",
+         "  14N.active = false\n  14N.hyperfine.values = [14.7,14.7,101.4]"
+         .to_string()),
+        ("vector = [0.67436015, 0.67436015, 0.3007936 ]", 
+         "vector = [0.0, 0.0, 1.0]".to_string()),
+        ("  detection_operator = [\n    [0.0,1.0],\n    [0.0,0.0],\n  ]",
+         format!("  detection_operator = {}", detection)),
+        ("ensemble = true", "ensemble = false".to_string()),
+        ("[central_spin]", format!("[run]\n  rng_seed = 5\n\n[central_spin]
+  multiplicity = 3
+  transition = {}
+  density_matrix = \"thermal\"
+  zerofield.values = [-33333.0, -33333.0, 66666.0]
+  zerofield.axes.x = [1.0, 0.0, 0.0]
+  zerofield.axes.y = [0.0, 1.0, 0.0]", transition)),
+        ("[output]", format!("[output]\n  directory = '{}'", dir)),
+      ]{
+        assert_eq!(toml.matches(old).count(), 1, "{}", old);
+        toml = toml.replace(old, &new);
+      }
+      let (_, signal) = run(Config::from_toml_string(&toml).unwrap()).unwrap();
+      let _ = std::fs::remove_dir_all(&dir);
+      signals.push(Signal{data: signal});
+    }
+    let difference = rmsd(&signals[1], &signals[0]);
+    println!("{}: RMSD CCE vs gCCE = {}", transition, difference);
+    assert!(difference < 1e-2, "{}: {}", transition, difference);
+  }
+}

@@ -101,6 +101,37 @@ impl HamiltonianTensors{
     Ok(())
   }
   //----------------------------------------------------------------------------
+  /// This function returns the tensors of the central spin alone (index 0),
+  /// without its couplings to the bath and without mean fields. 
+  /// `build_central_spin_hamiltonian` gives the same result for them as for
+  /// all tensors, and they can be rotated without rotating the bath.
+  pub fn central_spin_tensors(&self) -> HamiltonianTensors{
+    let mut spin1_tensors = Spin1Tensors::new(1);
+    if let Some(zeeman) = self.spin1_tensors.get(0){
+      spin1_tensors.set(0, zeeman.clone());
+    }
+    let mut spin2_tensors = Spin2Tensors::new(1);
+    if let Some(zero_field) = self.spin2_tensors.get(0,0){
+      spin2_tensors.set(0,0, zero_field.clone());
+    }
+    let mut spin_spherical_tensors = SpinSphericalTensors::new();
+    if let Some(coefficients) = self.spin_spherical_tensors.get(&(0,0)){
+      spin_spherical_tensors.insert((0,0), coefficients.clone());
+    }
+    HamiltonianTensors{
+      spin_multiplicities: self.spin_multiplicities.iter().take(1).cloned()
+        .collect(),
+      spin1_tensors,
+      spin2_tensors,
+      spin_spherical_tensors,
+      max_spherical_tensor_rank: self.max_spherical_tensor_rank,
+      central_spin_gamma_matrix: self.central_spin_gamma_matrix.clone(),
+      bath_gamma_matrices: vec![None],
+      magnetic_field: self.magnetic_field.clone(),
+      mean_field_couplings: None,
+    }
+  }
+  //----------------------------------------------------------------------------
   /// This function builds the spin Hamiltonian from the input structure
   /// and user specifications.
   pub fn generate(rng: &mut ChaCha20Rng,

@@ -172,6 +172,12 @@ pub struct Config{
   pub orientation_grid: Option<OrientationAveraging>,
   pub orientation_weight_tolerance: Option<f64>,
   pub pulse_sequence: Option<PulseSequence>,
+  /// `conditions.rotating_frame_frequency` (Hz): the frequency of the frame
+  /// of the FID; 0 is the lab frame. If it is `None`, a run uses the mean 
+  /// resonance frequency of the central spin over the orientations
+  /// (`rotating_frame::mean_resonance_frequency()`), which it records in the
+  /// output record (`Manifest`), not here.
+  pub rotating_frame_frequency: Option<f64>,
   tau_axis: Vec::<f64>,
   tau2_axis: Vec::<f64>,
   total_number_timepoints: usize,
@@ -1597,6 +1603,9 @@ impl Config{
       if let Some(bz) = conditions.magnetic_field{
         let mag_field = Vector3D::from([0.0,0.0,bz*unit_of_magnetic_field]);
         self.magnetic_field = Some(mag_field);
+      }
+      if let Some(frequency) = conditions.rotating_frame_frequency{
+        self.rotating_frame_frequency = Some(frequency*unit_of_energy);
       }
       if conditions.temperature.is_some(){
         self.temperature = conditions.temperature;

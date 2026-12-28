@@ -13,6 +13,8 @@ use crate::math::{
   cxmat_pow_n,
   hilbert_schmidt,
 };
+use crate::quantum::rotating_frame::{RotatingFrame,RotatingFrameOperators};
+use crate::signal::Signal;
 use crate::space_3d::{UnitSpherePoint,Vector3D};
 
 
@@ -38,12 +40,18 @@ type CxMat = Array2::<Complex64>;
 /// 'dim(I) = 2s + 1', for 's' in 'bath_multiplicities'.  
 /// `max_size` is the maximum number of spin operators in a product.
 /// 'cluster_spin_ops' contains the matrices.
+/// `cce_fid_phase` (CCE) and `rotating_frame` (gCCE) describe the frame of
+/// the FID at the current orientation (`quantum::rotating_frame`); they are
+/// `None` if the pulse sequence does not depend on the frame, and
+/// `rotating_frame` is also `None` in the lab frame.
 pub struct ClusterSpinOperators {
   det_multiplicity: usize,
   bath_multiplicities: Vec<usize>, 
   max_size: usize, 
   cluster_spin_ops: Vec<KronSpinOperators>,
   detection_ops: Vec<DetectionSpinOperators>,
+  cce_fid_phase: Option<Signal>,
+  rotating_frame: Option<RotatingFrameOperators>,
 }
 impl<'a> ClusterSpinOperators {
   /// This function builds 'ClusterSpinOperators' for clusters of 
@@ -82,6 +90,8 @@ impl<'a> ClusterSpinOperators {
         max_size,
         cluster_spin_ops,
         detection_ops,
+        cce_fid_phase: None,
+        rotating_frame: None,
         })
   }
 
@@ -104,6 +114,49 @@ impl<'a> ClusterSpinOperators {
     self.detection_ops = build_detection_operators(det_hamiltonian,
         &self.bath_multiplicities, self.max_size, config)?;
     Ok(())
+  }
+  //----------------------------------------------------------------------------
+  /// This function sets the factor of every CCE cluster signal of an FID at
+  /// the current orientation (`rotating_frame::cce_fid_phase`).
+  pub fn set_cce_fid_phase(&mut self, phase: Signal){
+    self.cce_fid_phase = Some(phase);
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the factor set by `set_cce_fid_phase`.
+  pub fn get_cce_fid_phase(&'a self) -> Option<&'a Signal>{
+    self.cce_fid_phase.as_ref()
+  }
+  //----------------------------------------------------------------------------
+  /// This function sets the rotating frame of gCCE to the frequency 
+  /// `frequency` (Hz; 0 is the lab frame) for the levels `transition` of the
+  /// central-spin Hamiltonian at the current orientation, whose eigenvectors
+  /// in ascending energy order are the columns of `eigvecs`.
+  pub fn set_rotating_frame(&mut self, frequency: f64, eigvecs: &CxMat,
+      transition: &[usize;2]) -> Result<(),CluEError>
+  {
+    self.rotating_frame = if frequency == 0.0{
+      None
+    }else{
+      Some(RotatingFrameOperators::new(frequency, eigvecs, transition,
+          &self.bath_multiplicities, self.max_size)?)
+    };
+    Ok(())
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the rotating frame for clusters of `cluster_size`
+  /// spins (the central spin included), or `None` in the lab frame.
+  pub fn get_rotating_frame(&'a self, spin_multiplicity: usize, 
+      cluster_size: usize) -> Result<Option<RotatingFrame<'a>>,CluEError>
+  {
+    let Some(rotating_frame) = &self.rotating_frame else{
+      return Ok(None);
+    };
+    match self.bath_multiplicities.iter()
+      .position(|&mult| mult == spin_multiplicity)
+    {
+      Some(ii) => Ok(Some(rotating_frame.get(ii, cluster_size)?)),
+      None => Err(CluEError::NoDetOpWithMultiplicity(spin_multiplicity)),
+    }
   }
   //----------------------------------------------------------------------------
   /// This function tries to find the matrix corresponding to the specified 

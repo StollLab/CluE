@@ -23,6 +23,11 @@ fn int_test_1omp(){
  // ensemble CCE with exp(-βH_C⁰)/Z, and correct eigenvectors
  // (src/ndarray_linalg_eigh_workaround.rs). The older reference
  // assets/1omp_K26R1_0.003228966616048703_signal.csv is kept for test_gcce.
+ // The reference below was regenerated when the electron Zeeman term was
+ // removed from the CCE m_S blocks (rotating frame, report_issues.md FD1).
+ // That term cancels in a Hahn echo, but its size (m_S·ν_e ≈ 17 GHz at
+ // 1.2 T) added rounding error: the previous reference differs from this
+ // one by an RMSD of 7.8e-11.
  let ref_signal = Signal::read_from_csv(
      "assets/1omp_K26R1_0.003228966616048703_signal_bath_thermal.csv")
    .unwrap();
