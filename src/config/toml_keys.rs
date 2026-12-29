@@ -39,6 +39,13 @@ pub const KEY_PARTITION_PARTICLE: &str = "singles";
 pub const KEY_PARTITION_KMEANS: &str = "kmeans";
 pub const KEY_PARTITION_RESTRICTED_KMEANS: &str = "restricted_kmeans";
 
+// cluster_expansion.clustering.local and the keys of its table; the values of
+// localizer are KEY_CUTOFF_DISTANCE and KEY_CUTOFF_COUPLING.
+pub const KEY_LOCAL_CLUSTERING: &str = "local";
+pub const KEY_LOCAL_LOCALIZER: &str = "localizer";
+pub const KEY_LOCAL_NUMBER: &str = "number";
+pub const KEY_LOCAL_TOLERANCE: &str = "tolerance";
+
 // structure.residue_numbers and its values.
 pub const KEY_RESIDUE_NUMBERS: &str = "residue_numbers";
 pub const KEY_RESIDUE_NUMBERS_FILE: &str = "file";

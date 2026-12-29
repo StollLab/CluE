@@ -289,7 +289,9 @@ impl fmt::Display for MetalRadii{
 
 //------------------------------------------------------------------------------
 // This function returns the number `value` (an integer or a float).
-fn number_from_toml(value: &toml::Value, path: &str) -> Result<f64,CluEError>{
+pub(super) fn number_from_toml(value: &toml::Value, path: &str) 
+  -> Result<f64,CluEError>
+{
   match value{
     toml::Value::Float(x) => Ok(*x),
     toml::Value::Integer(n) => Ok(*n as f64),

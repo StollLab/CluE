@@ -9,6 +9,7 @@ pub mod cluster_toml;
 pub mod connected_subgraphs;
 pub mod find_clusters;
 pub mod find_isolated_subgraphs;
+pub mod find_local_clusters;
 pub mod read_clusters;
 pub mod get_subclusters;
 pub mod methyl_clusters;

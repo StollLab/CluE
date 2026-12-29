@@ -120,6 +120,9 @@ pub struct ClusteringTOML{
   pub kmeans_iter_cap: Option::<usize>,
   pub partition_table: Option<toml::Value>,
   pub connect_rotors: Option<bool>,
+  /// `false`, `true`, or a table; converted by
+  /// `LocalClusteringSetting::from_toml_value()`.
+  pub local: Option<toml::Value>,
   pub pair_cutoffs: Option<HashMap::<String,f64>>,
 }
 //------------------------------------------------------------------------------

@@ -4,6 +4,7 @@
 use crate::clue_errors::CluEError;
 use crate::config::{
   ClusterMethod, ClusterSource, Config, InferBondsSetting,
+  LocalClusteringSetting,
   CentralSpinPopulation, DetectionOp, PartitionTableConfig,
 };
 use crate::cluster::partition::PartitioningMethod;
@@ -115,7 +116,7 @@ const CLUSTER_EXPANSION_KEYS: [&str; 5] = [
   "clustering",
 ];
 
-const CLUSTERING_KEYS: [&str; 8] = [
+const CLUSTERING_KEYS: [&str; 9] = [
   "file",
   "max_spins",
   "partitioning",
@@ -123,7 +124,15 @@ const CLUSTERING_KEYS: [&str; 8] = [
   "kmeans_iter_cap",
   "partition_table",
   "connect_rotors",
+  KEY_LOCAL_CLUSTERING,
   "pair_cutoffs",
+];
+
+// The table of cluster_expansion.clustering.local.
+const LOCAL_CLUSTERING_KEYS: [&str; 3] = [
+  KEY_LOCAL_LOCALIZER,
+  KEY_LOCAL_NUMBER,
+  KEY_LOCAL_TOLERANCE,
 ];
 
 const PAIR_CUTOFFS_KEYS: [&str; 7] = [
@@ -378,12 +387,13 @@ enum Schema{
   PulseSequence,
   ClusterExpansion,
   Clustering,
+  LocalClustering,
   PairCutoffs,
   Run,
   Output,
 }
 
-const ALL_SCHEMAS: [Schema; 23] = [
+const ALL_SCHEMAS: [Schema; 24] = [
   Schema::TopLevel,
   Schema::Units,
   Schema::Structure,
@@ -404,6 +414,7 @@ const ALL_SCHEMAS: [Schema; 23] = [
   Schema::PulseSequence,
   Schema::ClusterExpansion,
   Schema::Clustering,
+  Schema::LocalClustering,
   Schema::PairCutoffs,
   Schema::Run,
   Schema::Output,
@@ -435,6 +446,7 @@ impl Schema{
       Schema::PulseSequence => &PULSE_SEQUENCE_KEYS,
       Schema::ClusterExpansion => &CLUSTER_EXPANSION_KEYS,
       Schema::Clustering => &CLUSTERING_KEYS,
+      Schema::LocalClustering => &LOCAL_CLUSTERING_KEYS,
       Schema::PairCutoffs => &PAIR_CUTOFFS_KEYS,
       Schema::Run => &RUN_KEYS,
       Schema::Output => &OUTPUT_KEYS,
@@ -512,12 +524,15 @@ impl Schema{
       },
       Schema::Clustering => match key{
         "pair_cutoffs" => Some((Schema::PairCutoffs,false)),
+        // cluster_expansion.clustering.local is a boolean or a table.
+        KEY_LOCAL_CLUSTERING => Some((Schema::LocalClustering,false)),
         _ => None,
       },
       Schema::Units | Schema::StructureFile | Schema::InferBonds
         | Schema::BondedTo | Schema::Isotopes | Schema::Axis
         | Schema::Conditions | Schema::Orientations | Schema::PulseSequence
-        | Schema::PairCutoffs | Schema::Run | Schema::Output => None,
+        | Schema::LocalClustering | Schema::PairCutoffs | Schema::Run 
+        | Schema::Output => None,
     }
   }
   //----------------------------------------------------------------------------
@@ -548,6 +563,7 @@ from_same_molecule_as, to, to_bonded_to, to_same_molecule_as)",
       Schema::PulseSequence => "[pulse_sequence]",
       Schema::ClusterExpansion => "[cluster_expansion]",
       Schema::Clustering => "[cluster_expansion.clustering]",
+      Schema::LocalClustering => "[cluster_expansion.clustering.local]",
       Schema::PairCutoffs => "[cluster_expansion.clustering.pair_cutoffs]",
       Schema::Run => "[run]",
       Schema::Output => "[output]",
@@ -820,6 +836,19 @@ impl Config{
       problems.append(&mut settings.problems());
     }
 
+    // Local CCE: values out of range, and a cluster file, which bypasses
+    // the building of clusters.
+    if let Some(LocalClusteringSetting::On(settings)) = &self.local_clustering{
+      problems.append(&mut settings.problems());
+      if let Some(ClusterSource::File(_)) 
+        | Some(ClusterSource::OrientationsDir(_)) = &self.cluster_source
+      {
+        problems.push("cluster_expansion.clustering.local cannot be used with \
+cluster_expansion.clustering.file: the clusters are read from the file, not \
+built".to_string());
+      }
+    }
+
     // Settings required by other settings.
     let has_temperature = self.temperature.is_some();
 
@@ -1052,6 +1081,12 @@ the ensemble average over the infinite-temperature bath state; \
 cluster_expansion.ensemble is not true, but the sampled bath states are not \
 used", method));
       }
+      // At most pairs, and local CCE includes every connected pair.
+      if let Some(LocalClusteringSetting::On(_)) = &self.local_clustering{
+        warnings.push(format!("cluster_expansion.clustering.local does not \
+change the signal of cluster_expansion.method = \"{}\", which uses at most \
+pairs of spins; local CCE includes the same pairs", method));
+      }
     }
 
     // The frame changes only the signals of the FID, the free evolution, and
@@ -1097,7 +1132,7 @@ mod tests{
   use crate::io::FromTOMLString;
   use crate::config::config_toml::ConfigTOML;
   use strum::IntoEnumIterator;
-  use crate::config::StructureFileSpec;
+  use crate::config::{LocalClustering,StructureFileSpec};
 
   //----------------------------------------------------------------------------
   // This function returns the messages of the key check of `toml_str`.
@@ -1822,6 +1857,56 @@ must be single spins and spin pairs", name)]);
     config.cluster_method = Some(ClusterMethod::CCE);
     config.max_cluster_size = Some(3);
     assert_eq!(problems_of(&config), Vec::<String>::new());
+  }
+  //----------------------------------------------------------------------------
+  // cluster_expansion.clustering.local: values out of range, and a cluster
+  // file, are errors; the pair methods, which it does not change, warn.
+  #[test]
+  fn test_local_clustering_is_checked(){
+    let mut config = Config::from_toml_file(
+        "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
+    let local = |number, tolerance| Some(LocalClusteringSetting::On(
+          LocalClustering{number, tolerance, ..LocalClustering::default()}));
+    config.local_clustering = local(2,0.0);
+    assert_eq!(problems_of(&config), Vec::<String>::new());
+    assert_eq!(config.warnings(), Vec::<String>::new());
+
+    config.local_clustering = local(0,-1.0);
+    assert_eq!(problems_of(&config), vec![
+        "cluster_expansion.clustering.local.number must be at least 1, but it \
+is 0".to_string(),
+        "cluster_expansion.clustering.local.tolerance must be a finite number \
+>= 0, but it is -1".to_string(),
+    ]);
+    for tolerance in [f64::NAN, f64::INFINITY]{
+      config.local_clustering = local(1,tolerance);
+      assert_eq!(problems_of(&config).len(), 1);
+    }
+
+    // An existing file and directory, so that only the conflict is reported.
+    for source in [ClusterSource::File("assets/TEMPO.pdb".to_string()),
+      ClusterSource::OrientationsDir("assets".to_string())]
+    {
+      config.cluster_source = Some(source);
+      config.local_clustering = local(1,1e-12);
+      assert_eq!(problems_of(&config), vec![
+          "cluster_expansion.clustering.local cannot be used with \
+cluster_expansion.clustering.file: the clusters are read from the file, not \
+built".to_string()]);
+      config.local_clustering = Some(LocalClusteringSetting::Off);
+      assert_eq!(problems_of(&config), Vec::<String>::new());
+    }
+
+    config.cluster_source = Some(ClusterSource::Structure);
+    config.cluster_method = Some(ClusterMethod::APPA);
+    config.partitioning = Some(PartitioningMethod::Particles);
+    config.temperature = None;
+    assert_eq!(config.warnings(), Vec::<String>::new());
+    config.local_clustering = local(1,1e-12);
+    assert_eq!(problems_of(&config), Vec::<String>::new());
+    assert_eq!(config.warnings(), vec!["cluster_expansion.clustering.local \
+does not change the signal of cluster_expansion.method = \"appa\", which uses \
+at most pairs of spins; local CCE includes the same pairs".to_string()]);
   }
   //----------------------------------------------------------------------------
   // APPA and LCE need an S = 1/2 central spin and the infinite-temperature

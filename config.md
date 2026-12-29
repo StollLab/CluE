@@ -6,19 +6,10 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `c3c147d` ("update: central_spin.position aover multiple symmetry
-> images", branch `dev`, crate version `1.0.0-dev`), which includes the
-> changes of `plan_seq_res.md` (the key `structure.residue_numbers`) and
-> `plan_epos.md` (`central_spin.position` rows `["group", ..., weight]`,
-> and one image or one molecule for all groups that place the central
-> spin), with the uncommitted changes of `plan_pdb_max.md` (the key
-> `structure.serials`, PDB files with more than 99 999 atoms, serials
-> written modulo 100 000), the uncommitted FD1 fix of `report_issues.md`,
-> and the uncommitted changes of `plan_rotating_frame.md` (the key
-> `conditions.rotating_frame_frequency`, the check for the empty
-> cluster in cluster files, the energy order of the levels of
-> `central_spin.transition` in `cce`, and the check of `sequence` against
-> `method`) included. Keys, defaults, or behavior added or
+> `a5973e9` ("main merged into dev", branch `dev`, crate version
+> `1.0.0-dev`), with the uncommitted changes of `plan_lcce.md` (the key
+> `cluster_expansion.clustering.local` and the printed decoherence time)
+> included. Keys, defaults, or behavior added or
 > changed after that are not covered.
 
 The sources of truth are:
@@ -694,7 +685,7 @@ whose pulses are fixed in the lab frame, through the non-secular terms; with
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
 | `method` | string (case insensitive) | **required** | `"cce"`: CCE with the Hamiltonian block-diagonal in the central spin's levels (W. Yang and R.-B. Liu, Phys. Rev. B 78, 085315 (2008); Phys. Rev. B 79, 115320 (2009)). `"gcce"`: generalized CCE with the central spin included in every cluster Hamiltonian; needed for custom sequences, `free_evolution`, and non-secular central-spin terms. `"appa"`: analytic pair approximation of the Hahn echo (Witzel–Das Sarma pair formula). `"lce"`: second-order 2-spin linked-cluster expansion of the Hahn echo. |
-| `max_cluster_size` | positive integer | **required** | Truncation order: the largest number of partition blocks (section 10) in a cluster. With the default `partitioning = "singles"`, this is the number of bath spins. At most 2 for `appa` and `lce`. |
+| `max_cluster_size` | positive integer | **required** | Truncation order: the largest number of partition blocks (section 10) in a cluster; also the size of the local clusters of local CCE (section 10). With the default `partitioning = "singles"`, this is the number of bath spins. At most 2 for `appa` and `lce`. |
 | `ensemble` | bool | `false` | `true`: ensemble (thermal or T = ∞) bath state in every cluster. `false`: the bath state is a product of single-spin eigenstates sampled once per instance (with `run.number_runs` instances). For `gcce` see section 16. |
 | `mean_fields` | bool | `false` | Adds the mean field of the sampled states of the spins outside each cluster. Not implemented with `ensemble = true` (error). |
 | `clustering` | table | — | Section 10. |
@@ -715,7 +706,70 @@ They use the infinite-temperature bath (a warning is printed if
 | `partition_table` | csv file name or flat integer array | none | Blocks set by hand; other spins are partitioned by `partitioning`. Array form: `[serial0, block0, serial1, block1, ...]` (even length, non-negative). csv form: columns `index` (serial number) and `block`. Serial numbers refer to the primary cell, and are the numbers in file order with `structure.serials = "sequential"` (section 4); block 0 is reserved for the central spin, so bath blocks start at 1; inactive particles are skipped. A csv table is not allowed with several structure files. |
 | `max_spins` | non-negative integer | unset (no limit) | Clusters with more bath spins than this are removed (when clusters are built from the structure). Also sizes the spin operators. |
 | `connect_rotors` | bool | unset (false) | Connect all members of each fully active rotor (methyl or NH₃⁺) in the spin graph, regardless of `pair_cutoffs`. |
+| `local` | bool or table | `false` | Local CCE: `true` or a table uses only local clusters (below); `false` uses every connected cluster. Not allowed with `file`. |
 | `pair_cutoffs` | table | — | Section 11. |
+
+### Local CCE: `[cluster_expansion.clustering.local]`
+
+Local cluster correlation expansion (LCCE; G. Jeschke, preprint,
+DOI 10.21203/rs.3.rs-11846201/v1) keeps only clusters of blocks that are
+close to each other, so that the number of clusters grows linearly with the
+number of blocks, apart from the pairs. The number of blocks n in a local
+cluster is `max_cluster_size`.
+
+| Key | Type | Default | Meaning |
+|-----|------|---------|---------|
+| `localizer` | string | `"distance"` | Cost of a pair of spins: `"distance"`, their distance, or `"coupling_xx_yy"`, 1/b with b = \|D_xx + D_yy\| (section 11), evaluated at each orientation. |
+| `number` | integer ≥ 1 | `1` | How many of the lowest unique cluster costs are used for each block. |
+| `tolerance` | number ≥ 0 | `1e-12` | Relative tolerance: a cluster cost c equals the lowest cost c₀ of its group if c − c₀ ≤ `tolerance`·c. |
+
+The clusters are selected as follows:
+
+1. The cost of two blocks is the lowest cost of a pair of spins, one from
+   each block. Only pairs with the same multiplicity and Zeeman frequencies
+   within `pair_cutoffs.delta_zeeman` count; blocks without such a pair are
+   not neighbors of each other.
+2. A local cluster of a block is the block and n − 1 of its neighbors. Its
+   cost is the sum of the n − 1 costs between the block and each neighbor.
+   Costs between two neighbors are not included. A block with fewer than
+   n − 1 neighbors has one local cluster, with all of them.
+3. For each block, all local clusters with the `number` lowest unique costs
+   are used. For the costs 2, 2, 3, 4, 4, 5, `number = 1` uses both clusters
+   of cost 2, `number = 2` also the one of cost 3, and `number = 3` also both
+   of cost 4. With `number = 1` and `"distance"`, these are the clusters of
+   the paper: each spin and its n − 1 nearest neighbors.
+4. The clusters of the calculation are the connected subclusters of all local
+   clusters, with the edges of section 11, and every connected pair of
+   blocks, each cluster once. Without the pairs, spins that are far apart
+   would not contribute; the paper includes those up to 6 Å
+   (`pair_cutoffs.distance = 6`). With `max_cluster_size = 2`, the result
+   is therefore that of CCE without `local`.
+
+**Lower orders.** In a run with `max_cluster_size = n`, the column
+`signal_k` with k < n is the order-k part of the n-LCCE cluster set. It is in
+general **not** the k-LCCE signal, since its clusters are the subclusters of
+the local clusters of size n. To compare LCCE orders, run CluE once for each
+`max_cluster_size`.
+
+**Ties.** The default `tolerance` finds costs that are equal up to rounding.
+Neighbors that are equivalent by symmetry, but whose coordinates are rounded
+in the structure file, need a larger value (about `1e-3` for PDB files). All
+tied clusters are used; a warning is printed if a block has more than 100.
+Values near or above 1 make all clusters equal and must be avoided.
+
+```toml
+[cluster_expansion]
+method = "cce"
+max_cluster_size = 5
+
+[cluster_expansion.clustering]
+pair_cutoffs.distance = 6            # Å
+
+[cluster_expansion.clustering.local]
+localizer = "distance"
+number = 1
+tolerance = 1e-12
+```
 
 ## 11. `[cluster_expansion.clustering.pair_cutoffs]`
 
@@ -805,6 +859,31 @@ marked "always" are written whenever the output is saved):
         sans_spin_signals.csv        sans_spin_signals
         methyl_partitions/           methyl_partitions
 ```
+
+**Decoherence time.** Each run prints, and so writes to `output_log.txt`,
+the decoherence time T_dec = ∫ Re[V(t)/V(0)] dt (Eq. 2 of
+DOI 10.21203/rs.3.rs-11846201/v1) of the highest-order signal, in
+`units.time`:
+
+```text
+Orientation: T_dec = <T_dec> μs; delay_max = <t> μs; |V(delay_max)/V(0)| = <ratio>.
+```
+
+- Lines are printed for each `Orientation` (after the line with its field
+  direction), the `Orientation average` of each instance, the
+  `System instance average` of each structure, and the `Structure average`,
+  also for signals that are loaded. An instance that is loaded as a whole has
+  no lines for its orientations.
+- t is the **total delay time** of the sequence, not the `tau` column: 2τ for
+  `"hahn"`, 2Nτ for `"cp-N"` (N ≥ 1), τ for `"fid"` and `"free_evolution"`,
+  2τ + 2τ₂ for `"refocused_hahn_echo"`, and the sum of all delays for a custom
+  sequence.
+- The integral is a trapezoidal sum up to `delay_max`, the last total delay
+  time. If the printed ratio is not small, the signal has not decayed, and
+  T_dec is truncated.
+- T_dec is not calculated, and the reason is printed, with more than one τ₂
+  point, with inverse delays, if V(0) = 0 or a value is not finite, or if the
+  total delay time does not increase from point to point.
 
 Turning on a switch for an existing output resumes it: a missing
 `primary_cell.pdb` is written from the structure alone (the complete 
@@ -1000,6 +1079,9 @@ a run); all problems are reported together.
   `tolerance` and `min_distance` must be finite and ≥ 0, and `metal_radii`
   requires `radii = "covalent"`. Its type and strings (`where`, `radii`,
   `metal_radii`) are checked when the input is parsed.
+- `cluster_expansion.clustering.local`: `number` must be ≥ 1, `tolerance`
+  must be finite and ≥ 0, and it is not allowed with `clustering.file`. With
+  `appa` and `lce` it changes nothing, and a warning is printed.
 - `cluster_expansion.clustering.file` and a csv `partition_table` must
   exist, and are not allowed with more than one structure file.
 

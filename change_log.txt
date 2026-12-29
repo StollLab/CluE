@@ -19,6 +19,22 @@ NOTE:
   names.
 
 ADDED:
+  The key cluster_expansion.clustering.local (plan_lcce.md): local cluster
+  correlation expansion (LCCE; G. Jeschke, DOI 10.21203/rs.3.rs-11846201/v1).
+  It is false (default), true, or a table with the keys localizer =
+  "distance" (default) or "coupling_xx_yy", number (default 1), and tolerance
+  (default 1e-12, relative). For each block, only the clusters of the block 
+  and its max_cluster_size - 1 lowest-cost neighbors, with their connected
+  subclusters, are used, together with every connected pair. The signals of
+  the lower orders of an LCCE run are not the LCCE signals of these orders
+  (see config.md). The setting enters the physics fingerprint, so outputs of
+  earlier versions are not resumed.
+
+  The decoherence time T_dec, the integral of Re[V(t)/V(0)] over the total
+  delay time (2 tau for a Hahn echo), is printed for the highest-order signal
+  of each orientation and of the averages over orientations, instances, and
+  structures.
+
   The key conditions.rotating_frame_frequency (units.energy;
   plan_rotating_frame.md): the frequency of the frame in which "fid",
   "free_evolution", and custom sequences are detected, with CCE and gCCE;

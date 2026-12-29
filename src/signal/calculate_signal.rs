@@ -7,6 +7,7 @@ use crate::config::{
   ClusterMethod,
   OrientationAveraging,
   ClusterSource,
+  LocalClusteringSetting,
   StructureInput,
   SAVE_FILE_BATH, 
   SAVE_FILE_BATH_SPINS_PDB,
@@ -24,6 +25,7 @@ use crate::CluEError;
 use crate::cluster::methyl_clusters::partition_cluster_set_by_exchange_groups;
 use crate::cluster::{
   cluster_set::ClusterSet, 
+  find_local_clusters::find_local_cluster_set,
   read_clusters::read_cluster_file,
 };
 use crate::cluster::partition::{
@@ -41,6 +43,7 @@ use crate::signal::{
   load_csv_to_vec_signals,
   write_vec_signals,
   cluster_signals::calculate_cluster_signals,
+  decoherence_time::report_decoherence_time,
 };
 use crate::output_manifest::{
   OutputState,
@@ -149,6 +152,9 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
             s_idx, ii, output, tau_axes)?,
       };
 
+      report_decoherence_time("Orientation average", 
+          &inst_signals[max_cluster_size], config)?;
+
       for (order_idx, sig) in inst_signals.iter().enumerate(){
         structure_signals[order_idx] = &structure_signals[order_idx] + sig;
       }
@@ -169,6 +175,9 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
     for sig in structure_signals.iter_mut(){
       sig.scale_mut(ONE/(number_runs as f64));
     }
+
+    report_decoherence_time("System instance average", 
+        &structure_signals[max_cluster_size], config)?;
 
     if let Some(structure_dir) = output.structure_dir(s_idx){
       write_signals(tau_axes, &structure_signals, 
@@ -393,6 +402,9 @@ fn calculate_structure_signal(seed: u64, config: &Config,
       },
     };
 
+    report_decoherence_time("Orientation", &ori_sigs[max_cluster_size], 
+        config)?;
+
     let weight = Complex64{ re: integration_grid.weight(iori), im: 0.0};
 
     for size_idx in 0..=max_cluster_size{
@@ -547,9 +559,14 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
       let block_adjacency_list 
           = partition_system(&spin_adjacency_list,&partition_table)?;
 
-      // Find clusters of blocks.
-      let block_cluster_set 
-          = find_clusters(&block_adjacency_list, max_cluster_size)?;
+      // Find clusters of blocks: those of local CCE, or all.
+      let block_cluster_set = match &config.local_clustering{
+        Some(LocalClusteringSetting::On(settings)) => find_local_cluster_set(
+            &block_adjacency_list, &partition_table, &tensors, structure, 
+            config, settings, max_cluster_size)?,
+        Some(LocalClusteringSetting::Off) | None => find_clusters(
+            &block_adjacency_list, max_cluster_size)?,
+      };
 
       // Expand block clusters out to spin clusters.
       let mut clu_set = expand_block_clusters(

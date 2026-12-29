@@ -43,7 +43,10 @@ use crate::output_manifest::{
   draw_main_seed, inspect_output,
 };
 use crate::signal::calculate_signal;
-use crate::signal::{TauAxes,load_csv_to_vec_signals,write_vec_signals};
+use crate::signal::decoherence_time::{
+  report_decoherence_time, report_if_no_decoherence_time,
+};
+use crate::signal::{Signal,TauAxes,load_csv_to_vec_signals,write_vec_signals};
 
 use num_complex::Complex;
 
@@ -100,7 +103,10 @@ pub fn run(mut config: Config)
     if let Some(signal) = load_complete_signal(dir, &config, &tau_axes){
       clue_println!("Output in {} is already complete; no calculations are \
 needed.", dir);
-      return Ok((tau_axes, signal));
+      report_if_no_decoherence_time(&config)?;
+      let signal = Signal{data: signal};
+      report_decoherence_time("Structure average", &signal, &config)?;
+      return Ok((tau_axes, signal.data));
     }
     clue_println!("The signal in {} cannot be read; it is averaged again from \
 the saved instances.", dir);
@@ -127,6 +133,8 @@ the saved instances.", dir);
     clue_println!("Warning: {}.", warning);
   }
 
+  report_if_no_decoherence_time(&config)?;
+
   let order_n_signals
     = calculate_signal::calculate_signals(&config, &mut output, &tau_axes)?;
 
@@ -139,6 +147,9 @@ the saved instances.", dir);
       .collect::<Vec::<String>>();
     write_vec_signals(&tau_axes, &order_n_signals, headers, &save_path)?;
   }
+
+  report_decoherence_time("Structure average", &order_n_signals[max_size-1],
+      &config)?;
 
   let signal = order_n_signals[max_size-1].data.clone();
   Ok((tau_axes, signal))

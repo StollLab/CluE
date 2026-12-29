@@ -53,10 +53,12 @@ pub mod pulse_sequence;
 pub mod structure_files;
 pub mod validate;
 pub mod infer_bonds;
+pub mod local_clustering;
 
 pub use structure_files::{StructureFileSpec,StructureSource};
 pub use infer_bonds::{BondSelection,InferBonds,InferBondsSetting,MetalRadii,
   RadiusTable};
+pub use local_clustering::{LocalClustering,LocalClusteringSetting,Localizer};
 
 
 // Define the directory and file names used to save outputs.
@@ -159,6 +161,9 @@ pub struct Config{
   pub cluster_method: Option<ClusterMethod>,
   pub ensemble_cce: Option<bool>,
   pub connect_exchange_groups: Option<bool>,
+  /// `cluster_expansion.clustering.local`: the cluster selection of local
+  /// CCE (see `LocalClusteringSetting`).
+  pub local_clustering: Option<LocalClusteringSetting>,
   pub max_cluster_size: Option<usize>,
   pub max_spins: Option<usize>,
   pub kmeans_iter_cap: Option<usize>,
@@ -347,6 +352,10 @@ impl Config{
 
     if self.mean_fields.is_none(){
       self.mean_fields = Some(false);
+    }
+
+    if self.local_clustering.is_none(){
+      self.local_clustering = Some(LocalClusteringSetting::Off);
     }
 
     if self.partitioning.is_none(){
@@ -1959,6 +1968,11 @@ impl Config{
 
     if clustering.connect_rotors.is_some(){
       self.connect_exchange_groups = clustering.connect_rotors;
+    }
+
+    if let Some(local) = clustering.local{
+      self.local_clustering 
+          = Some(LocalClusteringSetting::from_toml_value(local)?);
     }
 
     if let Some(pair_cutoffs) = &clustering.pair_cutoffs{

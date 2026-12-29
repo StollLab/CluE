@@ -41,6 +41,50 @@ pub fn build_adjacency_list(tensors: &HamiltonianTensors,
   Ok(adjacency_list)
 }
 //------------------------------------------------------------------------------
+/// This function returns `true` if the spins with tensor indices `idx0` and
+/// `idx1` could be neighbors: they have the same spin multiplicity and pass
+/// the cutoffs on their Zeeman frequencies. The other pair cutoffs
+/// (`are_spins_neighbors()`) are not checked. 
+/// As there, the checks are written as negated comparisons, so that a NaN 
+/// value fails them.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+pub fn are_spins_eligible(idx0: usize,idx1: usize,
+    tensors: &HamiltonianTensors, config: &Config) -> bool
+{
+  // CluE can only handle clusters where all spin have the same 
+  // spin multiplicity. 
+  if tensors.spin_multiplicities[idx0] != tensors.spin_multiplicities[idx1]{
+    return false;
+  }
+
+  let Some(zeeman0) = tensors.spin1_tensors.get(idx0) else {
+    return false;
+  };
+
+  let Some(zeeman1) = tensors.spin1_tensors.get(idx1) else {
+    return false;
+  };
+
+  let delta_zeeman = zeeman1 - zeeman0;
+
+  // Assume conservation of Zeeman energy:
+  // let H_Zeeman = dot(omega_1,I_1) + dot(omega_2,I_2),
+  // and check if |omega_1 - omega_2| > cutoff.
+  if let Some(cutoff_delta_zeeman) = &config.neighbor_cutoff_delta_zeeman{
+    if !(delta_zeeman.norm() <= *cutoff_delta_zeeman) {
+      return false;
+    }
+  }
+  if let Some(cutoff_ave_zeeman) = &config.neighbor_cutoff_average_zeeman{
+    let ave_zeeman = 0.5*(zeeman1 + zeeman0).norm();
+    if !(ave_zeeman > *cutoff_ave_zeeman) {
+      return false;
+    }
+  }
+
+  true
+}
+//------------------------------------------------------------------------------
 // This function determines if an edge should be placed between the vertices
 // of spins with tensor indices `idx0` and `idx1`.
 // The cutoff checks are written as negated comparisons, such as
@@ -52,35 +96,8 @@ fn are_spins_neighbors(idx0: usize,idx1: usize,
   -> Result<bool, CluEError>
 {
 
-  // CluE can only handle clusters where all spin have the same 
-  // spin multiplicity. 
-  if tensors.spin_multiplicities[idx0] != tensors.spin_multiplicities[idx1]{
+  if !are_spins_eligible(idx0,idx1, tensors,config){
     return Ok(false);
-  }
-
-  let Some(zeeman0) = tensors.spin1_tensors.get(idx0) else {
-    return Ok(false);
-  };
-
-  let Some(zeeman1) = tensors.spin1_tensors.get(idx1) else {
-    return Ok(false);
-  };
-
-  let delta_zeeman = zeeman1 - zeeman0;
-
-  // Assume conservation of Zeeman energy:
-  // let H_Zeeman = dot(omega_1,I_1) + dot(omega_2,I_2),
-  // and check if |omega_1 - omega_2| > cutoff.
-  if let Some(cutoff_delta_zeeman) = &config.neighbor_cutoff_delta_zeeman{
-    if !(delta_zeeman.norm() <= *cutoff_delta_zeeman) {
-      return Ok(false);
-    }
-  }
-  if let Some(cutoff_ave_zeeman) = &config.neighbor_cutoff_average_zeeman{
-    let ave_zeeman = 0.5*(zeeman1 + zeeman0).norm();
-    if !(ave_zeeman > *cutoff_ave_zeeman) {
-      return Ok(false);
-    }
   }
 
   let Some(dipdip) = tensors.spin2_tensors.get(idx0,idx1) else {

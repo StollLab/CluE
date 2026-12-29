@@ -1,5 +1,6 @@
 pub mod cluster_signals;
 pub mod calculate_signal;
+pub mod decoherence_time;
 
 use crate::CluEError;
 use crate::cluster::Cluster;
