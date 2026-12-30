@@ -6,9 +6,9 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `3f572da` ("calculate the zero-delay amplitudes separately ...", branch
-> `dev`, crate version `1.0.0-dev`), with the uncommitted changes of steps 2 and
-> 2_audit of `plan_norm.md` (raw `gcce` signals) included. Keys, defaults, or behavior
+> `83d4136` ("gCCE signal no longer auto-normalized", branch `dev`, crate
+> version `1.0.0-dev`), with the uncommitted changes of steps 3, 4, and 4_audit of
+> `plan_norm.md` (scale of `cce` signals, unpolarized part of ρ_S) included. Keys, defaults, or behavior
 > added or changed after that are not covered.
 
 The sources of truth are:
@@ -510,11 +510,49 @@ infer_bonds.metal_radii = "high-spin"
 | `g_matrix` | tensor (dimensionless) | isotropic, g = free-electron g | g-matrix of the central spin. See section 15. |
 | `zerofield` | tensor (energy) | none | Zero-field splitting tensor D. Spherical/Stevens coefficients (section 15) are allowed here. |
 | `transition` | `[i, j]` integers | `[0, 1]` if multiplicity = 2, otherwise none | The two energy levels (0 = ground state) driven by the ideal `pi/2` and `pi` pulses and used by CCE. `cce` takes level l as the state m_S with the l-th lowest energy ⟨m_S\|H_S\|m_S⟩ (Zeeman and zero-field terms, equal energies in ascending order of m_S), at each orientation; it assumes that the levels are states of m_S, so use `gcce` if the zero-field term mixes them strongly. Required by `cce` and `gcce` when multiplicity > 2; must be two different levels in 0…m−1. |
-| `detection_operator` | `[i, j]`, matrix, or spin-operator name | none | Detected observable; **required for `gcce`**. `[i, j]` (integers): \|v_i⟩⟨v_j\| between energy levels i and j (0 = ground). A matrix (m×m, floats or complex, section 15). A name: `"Sx"`, `"Sy"`, `"Sz"`, `"S+"`, `"S-"`, `"S^2"` (or lower-case `s`). Example: `[[0.0, 0.0], [1.0, 0.0]]`. Used only by `gcce`; `cce` returns ⟨S+⟩ of `transition` for every pulse sequence, starting at 1; `gcce` divided by its zero-delay amplitude (section 13) matches it with `[j, i]` for `transition = [i, j]`, or, for multiplicity 2 and `transition = [0, 1]`, with `"S+"` in the eigen frame. |
-| `density_matrix` | matrix, `"thermal"`, or spin-operator name | none | Initial central-spin state ρ_S for `gcce`. `"thermal"` (requires `conditions.temperature`) is exp(−βH_S)/Z. A name is the matrix of that spin operator. Used only by `gcce`; see section 16 for when it is required. |
+| `detection_operator` | `[i, j]`, matrix, or spin-operator name | none | Detected observable; **required for `gcce`**. `[i, j]` (integers): \|v_i⟩⟨v_j\| between energy levels i and j (0 = ground). A matrix (m×m, floats or complex, section 15). A name: `"Sx"`, `"Sy"`, `"Sz"`, `"S+"`, `"S-"`, `"S^2"` (or lower-case `s`). Example: `[[0.0, 0.0], [1.0, 0.0]]`. Used only by `gcce`; `cce` ignores it (a run prints a warning) and returns the coherence \|v_j⟩⟨v_i\| of `transition = [i, j]` for every pulse sequence. With a thermal central-spin state, `gcce` has the same scale (section 13) with `[j, i]` for `transition = [i, j]`, or, for multiplicity 2 and `transition = [0, 1]`, with `"S+"` in the eigen frame. |
+| `density_matrix` | matrix, `"thermal"`, or spin-operator name | none | Initial central-spin state ρ_S for `gcce`. `"thermal"` (requires `conditions.temperature`) is exp(−βH_S)/Z. A name is the matrix of that spin operator. Used only by `gcce` (`cce` ignores it, and a run prints a warning); see section 16 for when it is required, and `drop_unpolarized_density_matrix` for the part that is subtracted. |
+| `drop_unpolarized_density_matrix` | bool | `true` | `gcce` only: subtract the unpolarized part of the central-spin state, Tr(ρ_S)/(2S+1)·1. See "The unpolarized part of the density matrix" below. |
 | `frame` | `"eigen"` or `"zeeman"` | `"eigen"` | Basis in which the matrices and operator names of `density_matrix` and `detection_operator` are read. `"zeeman"`: index i is \|m_S = S − i⟩. `"eigen"`: eigenbasis of the central-spin Hamiltonian at each orientation, in descending energy (index i is level m−1−i, ground state bottom-right). Level indices (`transition`, `detection_operator = [i, j]`) name energy levels in both frames, and `"thermal"` does not depend on the frame. For an electron whose eigenstates are its Zeeman states, both frames are identical. For averages over orientations, see "`frame` and orientation averages" below. |
 | `weight_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation from 1 of the sum of the weights of a `position` distribution or of group-centroid sites; weights within tolerance are renormalized (a message is printed if the change exceeds rounding), otherwise it is an error. |
 | `max_spherical_tensor_rank` | non-negative integer | `0` | Highest rank k of the spherical/Stevens tensor terms (section 15) included in the Hamiltonian. Applies to the central spin **and the bath spins**. With the default 0, rank-2/4/6 coefficients are ignored. |
+
+### The unpolarized part of the density matrix
+
+With `drop_unpolarized_density_matrix = true` (default), `gcce` replaces ρ_S by
+ρ_S − Tr(ρ_S)/d_S·1, with d_S = 2S + 1. This applies to **every** form of
+`density_matrix`: a matrix, an operator name, and `"thermal"`. Without
+`density_matrix` (`ensemble = true`), the joint thermal state ρ of the central spin
+and the cluster is replaced by ρ − (1/d_S) ⊗ Tr_S ρ. All clusters and the zero-delay
+amplitude (section 13) use the same rule.
+
+- An unpolarized central spin gives a signal only through the polarization of the
+  bath, which needs two or more π/2 pulses. For a thermal bath this is about 2e-5
+  of the signal in a model of three protons at 1.2 T and 50 K. A sampled bath state
+  (`ensemble = false`) has fully polarized nuclei, and shows it up to 1e4 times
+  larger, as noise.
+- With one π/2 pulse and a thermal bath of nuclei, almost nothing changes. For a
+  Hahn echo of the test input with a bath radius of 8 Å at 50 K, it is 8e-8 of the
+  zero-delay amplitude for S = 1/2, and up to 7e-7 for S = 1 with D = 15 GHz. With
+  three electrons in the bath, it was 4e-6.
+- A projector such as `[[0.0, 0.0], [0.0, 1.0]]` then stands for its populations
+  minus 1/d_S, here −1/2 and 1/2. A multiple of the identity (also `"S^2"`)
+  becomes zero, and so does the signal.
+- An identity part of `detection_operator` adds no constant to the signal, since the
+  trace of the initial state is zero.
+- **Use `false`** if the polarization of the bath is not small compared with that of
+  the central spin: electrons in the bath (`isotopes = {e = 1.0}` in a group), a
+  nucleus as central spin (`identity = "1H"`), hyperpolarized nuclei, or a
+  simulation of polarization transfer. With three electrons 28 to 38 Å away, the
+  part was 1.1% of the amplitude of a stimulated echo at 50 K.
+- A run **prints a warning** (once) if the key is `true`, the sequence has two or more
+  π/2 pulses, `conditions.temperature` is set, and an active bath spin has a Zeeman
+  frequency above 1% of that of the central spin (0.15% for protons and an
+  electron). The 1% is a choice, not a derived limit.
+
+`cce`, `appa`, and `lce` have no central-spin density matrix, so the key does not
+change their signals. A run prints a warning if the key is `false`, or if
+`detection_operator` or `density_matrix` is set, with one of these methods.
 
 ### `frame` and orientation averages
 
@@ -598,7 +636,7 @@ literature values for a particular nitroxide.)
 |-----|------|---------|---------|
 | `magnetic_field` | number (`units.magnetic_field`) | **required** | Static field strength B₀. The field points along the lab z axis; its direction relative to the molecule is set by `[orientations]`. |
 | `rotating_frame_frequency` | number (`units.energy`), finite, ≥ 0 | the mean of the resonance frequencies of `central_spin.transition` over the orientations, with the weights of the grid | Frequency ν_rotating_frame of the frame in which `"fid"`, `"free_evolution"` and custom sequences are detected, for `cce` and `gcce` (section 8, "Named sequences"); `0` is the lab frame. It is one number for the whole run, so the spread of the resonance frequencies over the orientations (g-anisotropy) stays in the signal; the time steps and the orientation grid must resolve it. The default is computed for the first computed instance, printed, recorded in `clue_manifest.toml`, and used for all structures and instances of the output, also when it is resumed or extended. It does not select orientations: the pulses are ideal. No effect on the named echo sequences (a warning is printed) and on `appa` and `lce`. |
-| `temperature` | number, kelvin, finite, > 0 | unset (T = ∞) | Temperature of the bath (and of the central spin for `"thermal"`). For CCE with `ensemble = true`, the bath state is exp(−βH_C⁰)/Z (without coupling to the central spin); without a temperature it is the identity/d. For `ensemble = false`, it sets the probabilities of the sampled single-spin eigenstates (uniform if unset). Not allowed with `appa` and `lce`. |
+| `temperature` | number, kelvin, finite, > 0 | unset (T = ∞) | Temperature of the bath and of the central spin (for `cce`, for `"thermal"`, and for `gcce` without `density_matrix`). For `cce` it also sets the scale of the signals (section 13). For CCE with `ensemble = true`, the bath state is exp(−βH_C⁰)/Z (without coupling to the central spin); without a temperature it is the identity/d. For `ensemble = false`, it sets the probabilities of the sampled single-spin eigenstates (uniform if unset). Not allowed with `appa` and `lce`. |
 
 ## 7. `[orientations]`
 
@@ -686,7 +724,11 @@ Unlike the named sequences, a custom sequence has **no implicit initial
 π/2 pulse**. The signal is not normalized; section 13 explains how to divide
 it by `zero_delay.csv`. A sequence with two or more π/2 pulses prints a
 warning: several coherence transfer pathways can contribute, and the cluster
-correlation expansion of their sum can be wrong by as much as the signal.
+correlation expansion of their sum is **not reliable: the signal can diverge**, by
+many orders of magnitude for more than one bath spin per cluster. A second warning
+is printed after the calculation if a point of the averaged signal is not finite,
+or larger than 10 times the zero-delay amplitude. A smaller signal can still be
+wrong.
 Example (Hahn echo):
 
 ```toml
@@ -896,11 +938,18 @@ marked "always" are written whenever the output is saved):
 
 **Scale of the signals and zero-delay amplitude.** `gcce` signals are **raw**:
 Tr[ρ U† D U] of the central spin and its bath, not divided by the first point.
-They are small, about 0.008 at 1.2 T and 50 K for S = 1/2, and can be negative,
-for example for an FID. `cce`, `appa`, and `lce` signals start at 1. The
-orientations of `gcce` averages therefore count with their polarization and
-their matrix element of `detection_operator`, those of the other methods only
-with the weights of the grid.
+With `conditions.temperature`, `cce` signals have the **same scale**: at each
+orientation, the signals of all orders, which start at 1, are multiplied by the
+zero-delay amplitude a below. Both are small, about 0.008 at 1.2 T and 50 K for
+S = 1/2, and can be negative, for example for an FID. The orientations of an
+average therefore count with their polarization, and for `gcce` also with their
+matrix element of `detection_operator`. `cce` without a temperature, `appa`, and
+`lce` signals start at 1, and their orientations count only with the weights of
+the grid.
+
+For `cce`, a is in `signal.csv` and `sans_spin_signals.csv`, but not in
+`cluster_signals`, `auxiliary_signals`, and `methyl_partitions`, whose empty
+cluster starts at 1. For `gcce`, the empty cluster holds it in these files.
 
 `zero_delay.csv` holds the reference for normalized signals in one row:
 
@@ -911,37 +960,42 @@ with the weights of the grid.
 
 Both are calculated at each orientation and averaged with the same weights as
 the signal in the same directory. One amplitude is used for all orders. **To
-normalize a `gcce` signal, divide it by a = `re_zero_delay` +
+normalize a signal of any method, divide it by a = `re_zero_delay` +
 i·`im_zero_delay`** of the same directory. The result is 1 at zero delay, also
 if the sequence has fixed delays; a signal divided by its first point would
-lose the decay during a fixed delay. **Do not divide `cce` signals by a**: they
-do not contain it.
+lose the decay during a fixed delay.
 
-If a of the averaged `gcce` signal counts as zero, the raw signal is saved and a
-warning is printed. Such a signal cannot be normalized. Its values can be
-meaningless or NaN if the empty cluster has no signal at any time.
+If a of the averaged signal counts as zero, the signal is saved as it is and a
+warning is printed. Such a signal cannot be normalized. For `gcce`, its values can
+be meaningless or NaN if the empty cluster has no signal at any time. For `cce`
+with a temperature, all signals are then zero, for example with
+`magnetic_field = 0`, where the two levels of `transition` have equal populations.
+Without `conditions.temperature`, `cce` signals start at 1, but the bath is then at
+infinite temperature as well.
 
 | `method` | ρ_S | D |
 |----------|-----|---|
-| `gcce` | `density_matrix`; if it is not set, the thermal state exp(−βH_S)/Z of the bare central spin | `detection_operator` |
+| `gcce` | `density_matrix`; if it is not set, the thermal state exp(−βH_S)/Z of the bare central spin. Without its unpolarized part if `drop_unpolarized_density_matrix = true` | `detection_operator` |
 | `cce` with `conditions.temperature` | exp(−βH_S)/Z (`density_matrix` is not used) | \|v_j⟩⟨v_i\| for `transition = [i, j]` (`detection_operator` is not used) |
 | `cce` without a temperature, `appa`, `lce` | — | — (a = 1) |
 
 For `gcce` with `ensemble = true` and no `density_matrix`, the hyperfine
 couplings change the amplitude of a cluster slightly (relative change of the
 signal at zero delay about 2e-9 for the test input, at 50 K); a leaves this out.
-The difference grows at low temperature: with a bath radius of 8 Å, it is 7e-9 at
-50 K, 1e-6 at 1 K, and 2e-5 at 0.1 K.
+The difference grows at low temperature: for S = 1/2 with a bath of nuclei within
+8 Å, it is 7e-9 at 50 K, 1e-6 at 1 K, and 2e-5 at 0.1 K. For S = 1 with
+D = 15 GHz, it is up to 1.5e-7 at 50 K.
 
 `clue_oxide::run` and pyCluE (`run()`, `Config.run()`) return V(0) after the
-signal, also with `directory = ""`: a for `gcce`, and 1 for the other methods, so
-signal/V(0) is the normalized signal of every method. If V(0) counts as zero,
+signal, also with `directory = ""`: the averaged a, which is 1 for `cce` without a
+temperature, `appa`, and `lce`, so signal/V(0) is the normalized signal of every method. If V(0) counts as zero,
 dividing by it is meaningless.
 
-`gcce` outputs of earlier versions, whose signals are divided by their first
-point, are not resumed: the run stops with an error that names
-`signal_convention`. For the other methods, outputs without `zero_delay.csv`, or
-with one that has no `tolerance`, are resumed: saved orientation signals are
+Outputs of versions before `drop_unpolarized_density_matrix` was added are not
+resumed: the run stops with an error that lists the differences, among them
+`signal_convention` for `gcce`, and for `cce` with a temperature. This includes `cce`
+without a temperature, `appa`, and `lce`, although their signals do not change. An output in which
+`zero_delay.csv` is missing or cannot be read is resumed: saved orientation signals are
 loaded, and only a is calculated (`--check` reports that a run resumes). Without
 saved orientation signals
 (`orientation_signals = false`), the instances are computed again.
@@ -967,8 +1021,7 @@ Orientation: T_dec = <T_dec> μs; delay_max = <t> μs; |V(delay_max)/V(0)| = <ra
 - The integral is a trapezoidal sum up to `delay_max`, the last total delay
   time. If the printed ratio is not small, the signal has not decayed, and
   T_dec is truncated.
-- V(0) is the amplitude in `zero_delay.csv` for `gcce`, and 1 for the other
-  methods.
+- V(0) is the amplitude in `zero_delay.csv`.
 - T_dec is not calculated, and the reason is printed, with more than one τ₂
   point, with inverse delays, if the first total delay time is not 0 (fixed
   delays), if V(0) counts as zero (`tolerance`) or a value is not finite, or if

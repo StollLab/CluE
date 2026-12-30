@@ -2,6 +2,7 @@
 // the reported decoherence time (plan_lcce.md). They run the clue_oxide
 // binary as a subprocess, so that no other test shares the output log.
 use clue_oxide::signal::load_csv_to_vec_signals;
+use clue_oxide::signal::zero_delay::load_zero_delay;
 
 use std::path::{Path,PathBuf};
 use std::process::Command;
@@ -59,10 +60,13 @@ fn rerun(dir: &Path) -> String{
   text
 }
 //------------------------------------------------------------------------------
+// The signals of all orders, divided by the zero-delay amplitude.
 fn signals(dir: &Path) -> Signals{
-  let path = dir.join("out/signal.csv");
-  load_csv_to_vec_signals(path.to_str().unwrap()).unwrap().1.into_iter()
-    .map(|signal| signal.data).collect()
+  let path = |file: &str| dir.join("out").join(file).to_str().unwrap()
+    .to_string();
+  let v0 = load_zero_delay(&path("zero_delay.csv")).unwrap().amplitude;
+  load_csv_to_vec_signals(&path("signal.csv")).unwrap().1.into_iter()
+    .map(|signal| signal.scale(1.0/v0).data).collect()
 }
 //------------------------------------------------------------------------------
 fn max_difference(a: &Signals, b: &Signals, order: usize) -> f64{

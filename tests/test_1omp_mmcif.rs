@@ -23,10 +23,12 @@ fn int_test_1omp_mmcif(){
  let _ = std::fs::remove_dir_all(&out_dir);
  config.output_directory = Some(out_dir.to_str().unwrap().to_string());
 
- let (_tau_axes, signal, _) = run(config).unwrap();
+ let (_tau_axes, signal, v0) = run(config).unwrap();
  let _ = std::fs::remove_dir_all(&out_dir);
 
- let signal = Signal{data: signal};
+ // The reference starts at 1; the signals of a run with a temperature start
+ // at the zero-delay amplitude V(0).
+ let signal = Signal{data: signal}.scale(1.0/v0);
  let ref_signal = Signal::read_from_csv(
      "assets/1omp_K26R1_0.003228966616048703_signal_bath_thermal.csv")
    .unwrap();

@@ -6,7 +6,10 @@ use crate::quantum::pulse_sequences::{
   PI_OVER_2_PULSE_NAME,
   PI_PULSE_NAME
 };
-use crate::quantum::general_spin_hamiltonian::get_electron_cluster_thermal_density_matrix;
+use crate::quantum::general_spin_hamiltonian::{
+  get_electron_cluster_thermal_density_matrix,
+  remove_unpolarized_central_spin,
+};
 use crate::math::{
   anticommutator,
   commutator,
@@ -231,7 +234,8 @@ impl<'a> ClusterSpinOperators {
 // Level l (0 = ground state) is |v_l⟩ in both frames; `transition` and
 // `detection_operator = [i, j]` name levels. Matrices and operator names
 // are read in `central_spin.frame` (see `CentralSpinFrame`). The thermal
-// density matrix does not depend on the frame.
+// density matrix does not depend on the frame. The unpolarized part of the
+// density matrix is subtracted if `drop_unpolarized_density_matrix` is true.
 fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
     bath_multiplicities: &[usize],
     max_size: usize,
@@ -302,6 +306,17 @@ fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
           &det_hamiltonian.0, &det_hamiltonian.1, config,
         )?)
     },   
+  };
+
+  // Every cluster state built from this matrix, and the zero-delay amplitude,
+  // are linear in it, so the unpolarized part is dropped here for all.
+  let density_matrix_opt = match (density_matrix_opt, 
+      config.drop_unpolarized_density_matrix)
+  {
+    (Some(rho), Some(true)) 
+      => Some(remove_unpolarized_central_spin(&rho, det_multiplicity)?),
+    (rho_opt, Some(false)) | (rho_opt @ None, _) => rho_opt,
+    (Some(_), None) => return Err(CluEError::NoDropUnpolarizedDensityMatrix),
   };
 
   let Some(det_op) =&config.detection_operator else {
@@ -1838,7 +1853,8 @@ mod tests {
                                           gamma])
   }
   //----------------------------------------------------------------------------
-  // A gCCE config with the given central-spin settings.
+  // A gCCE config with the given central-spin settings. The density matrix
+  // keeps its unpolarized part, so that tests see the given matrix.
   fn central_spin_config(frame: CentralSpinFrame, 
       population: Option<CentralSpinPopulation>, det_op: DetectionOp,
       transition: Option<[usize;2]>, temperature: Option<f64>) -> Config
@@ -1850,6 +1866,7 @@ mod tests {
     config.detection_operator = Some(det_op);
     config.central_spin_transition = transition;
     config.temperature = temperature;
+    config.drop_unpolarized_density_matrix = Some(false);
     config
   }
   //----------------------------------------------------------------------------
@@ -1921,6 +1938,48 @@ mod tests {
       }
     }
     h
+  }
+  //----------------------------------------------------------------------------
+  // drop_unpolarized_density_matrix subtracts Tr(ρ_S)/d_S from every form of
+  // the density matrix, in both frames, for every cluster size. The pulses
+  // and the detection operator do not change.
+  #[test]
+  fn test_unpolarized_density_matrix_is_dropped(){
+    let m = 3;
+    let nu = Vector3D::from([1.0e10, 0.0, 3.0e10]);
+    let tensors = central_spin_tensors(m, nu, None, isotropic_gamma(2.0023),
+        0.0);
+    let det_h = build_central_spin_hamiltonian(&tensors).unwrap();
+    let mut ground = CxMat::zeros((m,m));
+    ground[[2,2]] = ONE;
+    for population in [CentralSpinPopulation::Matrix(ground), 
+      CentralSpinPopulation::S(SpinOp::S2), CentralSpinPopulation::S(SpinOp::Sz),
+      CentralSpinPopulation::Thermal]
+    {
+      for frame in [CentralSpinFrame::Eigen, CentralSpinFrame::Zeeman]{
+        let mut config = central_spin_config(frame, Some(population.clone()),
+            DetectionOp::S(SpinOp::Sp), Some([0,1]), Some(2.0));
+        let new = |config: &Config| ClusterSpinOperators::new(det_h.clone(), 
+            &[2], 2, config);
+        let whole = new(&config).unwrap();
+        config.drop_unpolarized_density_matrix = Some(true);
+        let dropped = new(&config).unwrap();
+        for (size, dim) in [(1, 3), (2, 6)]{
+          let rho = whole.get_density_matrix(2, size).unwrap();
+          let mean = rho.diag().sum()/(dim as f64);
+          assert_close(dropped.get_density_matrix(2, size).unwrap(), 
+              &(rho - &(CxMat::eye(dim)*mean)), 1e-14, "traceless");
+        }
+        let (a, b) = (central_spin_objects(&whole, &config), 
+            central_spin_objects(&dropped, &config));
+        assert_eq!((a.detection, a.half_pi, a.pi), 
+            (b.detection, b.half_pi, b.pi));
+
+        config.drop_unpolarized_density_matrix = None;
+        assert_eq!(new(&config).err(), 
+            Some(CluEError::NoDropUnpolarizedDensityMatrix));
+      }
+    }
   }
   //----------------------------------------------------------------------------
   // S2-E (d) condition 3 and test (i): for an electron whose eigenstates

@@ -2,7 +2,6 @@ use clue_oxide::config::{Config,ClusterMethod};
 use clue_oxide::io::FromTOMLString;
 use clue_oxide::run;
 use clue_oxide::signal::Signal;
-use clue_oxide::signal::zero_delay::load_zero_delay;
 
 use num_complex::Complex;
 
@@ -15,29 +14,37 @@ fn rmsd(signal: &Signal, ref_signal: &Signal) -> f64{
   c*(signal - ref_signal).norm()
 }
 
-// This function returns the signal of a gCCE run with the output directory 
-// `dir`, divided by the zero-delay amplitude. The gCCE signals are raw; CCE
-// signals and the reference files start at 1.
-fn normalized(signal: Vec::<Complex::<f64>>, dir: &str) -> Signal{
-  let zero_delay = load_zero_delay(&format!("{}/zero_delay.csv", dir)).unwrap();
-  Signal{data: signal}.scale(1.0/zero_delay.amplitude)
+// This function returns the signal of a run divided by its V(0), the 
+// zero-delay amplitude. The reference files start at 1.
+fn normalized(signal: Vec::<Complex::<f64>>, v0: Complex::<f64>) -> Signal{
+  Signal{data: signal}.scale(1.0/v0)
 }
 
+// The reference was calculated with the unpolarized part of the initial state.
+// Without it, the signal of this thermal bath changes by an RMSD of 3.4e-8
+// (when written).
 #[test]
 fn int_test_gcce(){
+ for (drop_unpolarized, tolerance) in [(false, 1e-12), (true, 1e-6)]{
+   compare_gcce_with_the_references(drop_unpolarized, tolerance);
+ }
+}
+//------------------------------------------------------------------------------
+fn compare_gcce_with_the_references(drop_unpolarized: bool, tolerance: f64){
  let mut config = Config::from_toml_file(ASSET_GCCE).unwrap();
 
  config.cluster_method = Some(ClusterMethod::GCCE);
  config.central_spin_multiplicity = Some(2);
+ config.drop_unpolarized_density_matrix = Some(drop_unpolarized);
 
  // A fresh output directory, so that the run computes the signal.
  let out_dir = std::env::temp_dir().join(format!(
-       "clue_oxide_int_test_gcce_{}", std::process::id()));
+       "clue_oxide_int_test_gcce_{}_{}", drop_unpolarized, std::process::id()));
  let _ = std::fs::remove_dir_all(&out_dir);
  config.output_directory = Some(out_dir.to_str().unwrap().to_string());
 
- let (_tau_axes, signal, _) = run(config).unwrap();
- let signal = normalized(signal, out_dir.to_str().unwrap());
+ let (_tau_axes, signal, v0) = run(config).unwrap();
+ let signal = normalized(signal, v0);
  let _ = std::fs::remove_dir_all(&out_dir);
 
  // The first point of this Hahn echo is at zero delay. It differs from the
@@ -54,7 +61,7 @@ fn int_test_gcce(){
      "assets/1omp_K26R1_0.003228966616048703_gcce_signal.csv").unwrap();
  let rmsd_gcce = rmsd(&signal, &ref_gcce);
  println!("RMSD vs gCCE reference = {}",rmsd_gcce);
- assert!(rmsd_gcce < 1e-12);
+ assert!(rmsd_gcce < tolerance);
 
  // Against the older CCE reference the RMSD is 1.78e-2: CCE drops the
  // non-secular hyperfine terms of the nitroxide 14N, which gCCE keeps
@@ -98,12 +105,9 @@ fn int_test_gcce_agrees_with_cce_without_14n(){
       toml = toml.replace(old, &new);
     }
     let config = Config::from_toml_string(&toml).unwrap();
-    let (_, signal, _) = run(config).unwrap();
+    let (_, signal, v0) = run(config).unwrap();
     assert_eq!(signal.len(), 301);
-    signals.push(match method{
-      "gcce" => normalized(signal, &dir),
-      _ => Signal{data: signal},
-    });
+    signals.push(normalized(signal, v0));
     let _ = std::fs::remove_dir_all(&dir);
   }
 
@@ -154,11 +158,9 @@ fn int_test_cce_and_gcce_drive_the_same_levels_of_a_triplet(){
         assert_eq!(toml.matches(old).count(), 1, "{}", old);
         toml = toml.replace(old, &new);
       }
-      let (_, signal, _) = run(Config::from_toml_string(&toml).unwrap()).unwrap();
-      signals.push(match method{
-        "gcce" => normalized(signal, &dir),
-        _ => Signal{data: signal},
-      });
+      let (_, signal, v0) = run(Config::from_toml_string(&toml).unwrap())
+        .unwrap();
+      signals.push(normalized(signal, v0));
       let _ = std::fs::remove_dir_all(&dir);
     }
     let difference = rmsd(&signals[1], &signals[0]);

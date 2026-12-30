@@ -203,11 +203,9 @@ pub fn report_if_no_decoherence_time(config: &Config) -> Result<(),CluEError>{
 /// This function prints the decoherence time of `signal`, named `label`, or
 /// the reason why the signal has none.
 /// Times are in units.time. The highest-order signal is the one to report.
-/// `zero_delay` is the zero-delay amplitude, averaged like `signal`; V(0) is
-/// this amplitude for the methods whose signals contain it, and 1 for the
-/// others (`ZeroDelay::of_signals()`).
+/// `v0` is V(0), the zero-delay amplitude, averaged like `signal`.
 pub fn report_decoherence_time(label: &str, signal: &Signal, 
-    zero_delay: &ZeroDelay, config: &Config) -> Result<(),CluEError>
+    v0: &ZeroDelay, config: &Config) -> Result<(),CluEError>
 {
   let Some(unit) = config.unit_of_time_to_seconds else{
     return Err(CluEError::NoUnitOfTime);
@@ -215,7 +213,6 @@ pub fn report_decoherence_time(label: &str, signal: &Signal,
   let Ok(delays) = get_delays_from_zero(config)? else{
     return Ok(());
   };
-  let v0 = zero_delay.of_signals(config);
   if v0.is_negligible(){
     clue_println!("{}: T_dec is not calculated: the zero-delay amplitude is \
 zero ({} with the tolerance {}).", label, v0.amplitude, v0.tolerance);

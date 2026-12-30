@@ -404,10 +404,12 @@ mod tests{
   // R(t) = exp(-i2πν S_z t).
   #[test]
   fn test_custom_sequence_with_fixed_delays_and_two_detections(){
-    let config = config(r##"[["pulse","pi/2"], ["delay","tau"], ["delay",2],
+    let mut config = config(r##"[["pulse","pi/2"], ["delay","tau"], ["delay",2],
       ["pulse","pi"], ["delay2",5], ["detect"], ["delay","tau"], 
       ["delay",-1], ["delay2",-2], ["pulse","pi/2"], ["delay",3],
       ["detect"]]"##, S_PLUS);
+    // The product below starts from the whole thermal state.
+    config.drop_unpolarized_density_matrix = Some(false);
     let frequency = 0.7*resonance();
     let signal = gcce_signal(&[1], &config, Some(frequency));
 

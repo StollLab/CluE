@@ -1,5 +1,6 @@
-// Integration tests of raw gCCE signals and their zero-delay amplitude
-// (plan_norm.md, step 2). They run the clue_oxide binary as a subprocess, so
+// Integration tests of raw gCCE signals, CCE signals on the same scale, their
+// zero-delay amplitude, and the unpolarized part of the initial state 
+// (plan_norm.md, steps 2 to 4). They run the clue_oxide binary as a subprocess, so
 // that no other test shares the output log.
 use clue_oxide::physical_constants::{BOLTZMANN,MUB};
 use clue_oxide::signal::load_csv_to_vec_signals;
@@ -20,7 +21,7 @@ const HAHN_FIXED: &str = r#"[["pulse","pi/2"], ["delay",4], ["delay","tau"],
 
 //------------------------------------------------------------------------------
 // This function writes the 1omp gCCE input with a radius of 8 Å, 31 time 
-// points in steps of 0.5 μs, the custom sequence `sequence`, and the 
+// points in steps of 0.5 μs, the sequence `sequence` (a toml value), and the 
 // replacements `edits` to an empty directory for `name`, which it returns.
 fn write_input(name: &str, sequence: &str, edits: &[(&str,&str)]) -> PathBuf{
   let dir = std::env::temp_dir().join(format!(
@@ -141,6 +142,7 @@ fn int_test_negligible_amplitude_is_reported(){
   assert_eq!(signals[2].len(), N);
   assert!(!text.contains("T_dec = "), "{}", text);
   for message in ["Warning: the pulse sequence has 2 \"pi/2\" pulses",
+    "so the result is not reliable, and the signal can diverge",
     "Structure average: T_dec is not calculated: the zero-delay amplitude is \
 zero", "Warning: the zero-delay amplitude of the averaged signal is zero"]
   {
@@ -172,5 +174,297 @@ fn int_test_normalized_output_is_not_resumed(){
   assert!(text.contains("+ signal_convention: raw"), "{}", text);
   assert_eq!(std::fs::read(dir.join("out/signal.csv")).unwrap(), signal);
   std::fs::remove_dir_all(&dir).unwrap();
+}
+//------------------------------------------------------------------------------
+// CCE with a temperature and gCCE start at the same value, the zero-delay 
+// amplitude, at every order. The two orientations have different weights and,
+// for S = 1, very different amplitudes. In the asset, 
+// detection_operator = |v_1⟩⟨v_0| for transition = [0, 1] and S = 1/2.
+#[test]
+fn int_test_cce_has_the_scale_of_gcce(){
+  let orientations = [("grid = \"vector\"", "grid = \"vector_grid\""),
+    ("vector = [0.67436015, 0.67436015, 0.3007936 ]", "vector_grid = \
+[[0.67436015, 0.67436015, 0.3007936, 0.25], [0.0, 0.0, 1.0, 0.75]]")];
+  let detection = "  detection_operator = [\n    [0.0,1.0],\n    [0.0,0.0],\n  ]";
+  let triplet = |i: usize, j: usize| format!("  multiplicity = 3
+  transition = [{}, {}]
+  detection_operator = [{}, {}]
+  zerofield.values = [-5000.0, -5000.0, 10000.0]
+  zerofield.axes.x = [1.0, 0.0, 0.0]
+  zerofield.axes.y = [0.0, 1.0, 0.0]", i, j, j, i);
+  for (name, spin) in [("half", detection.to_string()), ("01", triplet(0,1)),
+    ("12", triplet(1,2)), ("21", triplet(2,1))]
+  {
+    for sequence in ["hahn", "fid"]{
+      let results = ["cce", "gcce"].map(|method|{
+        let method_line = format!("method = \"{}\"", method);
+        // A product state, so that the hyperfine couplings do not change the
+        // amplitude of the gCCE clusters.
+        let spin = format!("  density_matrix = \"thermal\"\n{}", spin);
+        let (signals, zero_delay, _) = simulate(
+            &format!("scale_{}_{}_{}", name, sequence, method), 
+            &format!("\"{}\"", sequence), &[orientations[0], orientations[1],
+            ("method = \"gcce\"", &method_line), (detection, &spin)]);
+        let a = zero_delay.amplitude;
+        assert!(a.norm() > 1e-3, "{}", a);
+        assert_eq!(signals.len(), 3);
+        for signal in signals.iter(){
+          assert!((signal[0]/a - 1.0).norm() < 1e-9, "{} {} {}: {} {}", name, 
+              sequence, method, signal[0], a);
+        }
+        a
+      });
+      assert!((results[0]/results[1] - 1.0).norm() < 1e-12, "{} {}: {:?}", 
+          name, sequence, results);
+    }
+  }
+}
+//------------------------------------------------------------------------------
+// CCE without a temperature starts at 1.
+#[test]
+fn int_test_cce_without_a_temperature_starts_at_one(){
+  let (signals, zero_delay, _) = simulate("no_temperature", "\"hahn\"", &[
+      ("method = \"gcce\"", "method = \"cce\""), 
+      ("  temperature = 50\n", "")]);
+  assert_eq!(zero_delay.amplitude, Complex::new(1.0, 0.0));
+  assert!(signals.iter().all(|s| (s[0] - 1.0).norm() < 1e-12));
+}
+//------------------------------------------------------------------------------
+// The largest difference of two highest-order signals.
+fn max_difference(a: &[Vec::<Complex::<f64>>], b: &[Vec::<Complex::<f64>>]) 
+  -> f64
+{
+  a[2].iter().zip(b[2].iter()).map(|(v,w)| (v - w).norm()).fold(0.0, f64::max)
+}
+const KEEP: &str = "[central_spin]\n  drop_unpolarized_density_matrix = false";
+//------------------------------------------------------------------------------
+// One π/2 pulse gives no signal from the unpolarized part, apart from the 
+// mixing of the electron levels, for the joint thermal state and for a 
+// product state. For the echo, the difference is not zero (8e-8 when written),
+// so the key is used; for the FID, it is of the size of rounding errors.
+#[test]
+fn int_test_unpolarized_part_does_not_change_an_echo(){
+  for (name, sequence) in [("hahn", HAHN), ("fid", 
+        r#"[["pulse","pi/2"], ["delay","tau"], ["detect"]]"#)]
+  {
+    for (state, line) in [("joint", ""), 
+      ("product", "\n  density_matrix = \"thermal\"")]
+    {
+      let run = |key: &str|{
+        let lines = format!("{}{}", key, line);
+        simulate(&format!("unpolarized_{}_{}_{}", name, state, key.len()),
+            sequence, &[("[central_spin]", &lines)])
+      };
+      let (dropped, a, _) = run("[central_spin]");
+      let (kept, a_kept, _) = run(KEEP);
+      assert!((a.amplitude - a_kept.amplitude).norm() 
+          < 1e-12*a.amplitude.norm());
+      let difference = max_difference(&dropped, &kept)/a.amplitude.norm();
+      assert!(difference < 1e-6, "{} {}: {}", name, state, difference);
+      if name == "hahn"{
+        assert!(difference > 1e-9, "{} {}: {}", name, state, difference);
+      }
+    }
+  }
+}
+//------------------------------------------------------------------------------
+// A stimulated echo with fixed delays of 40 steps before and after the storage.
+const STIMULATED: &str = r#"[["pulse","pi/2"], ["delay",40], ["pulse","pi/2"], 
+  ["delay","tau"], ["pulse","pi/2"], ["delay",40], ["detect"]]"#;
+//------------------------------------------------------------------------------
+// This function runs an electron with three protons in one cluster of the
+// largest size, for which the CCE product is the exact signal, with the 
+// replacements `edits`. It returns the highest-order signals of the instances,
+// the zero-delay amplitude, and the terminal output.
+fn simulate_three_spins(name: &str, edits: &[(&str,&str)]) 
+  -> (Vec::<Vec::<Complex::<f64>>>, Complex::<f64>, String)
+{
+  let dir = std::env::temp_dir().join(format!(
+        "clue_oxide_int_test_three_spins_{}_{}", name, std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).unwrap();
+  let pdb = [[2.2, 1.0, 1.5], [3.3, -0.4, 1.9], [1.4, 2.4, 2.3]].iter()
+    .enumerate().map(|(i, r)| format!("HETATM{:5}  H{}  LIG A{:4}    {:8.3}\
+{:8.3}{:8.3}  1.00  0.00           H\n", i + 1, i + 1, i + 1, r[0], r[1], r[2]))
+    .collect::<String>();
+  std::fs::write(dir.join("h3.pdb"), pdb).unwrap();
+
+  let mut toml = format!(r##"
+[structure]
+file = "h3.pdb"
+radius = 100
+infer_bonds = false
+[central_spin]
+position = [0.0, 0.0, 0.0]
+detection_operator = "S+"
+density_matrix = "thermal"
+drop_unpolarized_density_matrix = true
+[conditions]
+magnetic_field = 1.2
+temperature = 50
+[pulse_sequence]
+sequence = {}
+number_timepoints = [101]
+tau_increments = [0.01]
+[cluster_expansion]
+method = "gcce"
+max_cluster_size = 3
+ensemble = true
+[run]
+rng_seed = 1
+number_runs = 1
+[output]
+directory = "out"
+"##, STIMULATED);
+  for (old, new) in edits.iter(){
+    assert_eq!(toml.matches(old).count(), 1, "{}", old);
+    toml = toml.replace(old, new);
+  }
+  std::fs::write(dir.join("input.toml"), toml).unwrap();
+  let (success, text) = run(&dir);
+  assert!(success, "{}", text);
+
+  let signals = (1..).map(|k| dir.join(format!(
+          "out/structure_1/run_{}/signal.csv", k)))
+    .take_while(|file| file.exists())
+    .map(|file| load_csv_to_vec_signals(file.to_str().unwrap()).unwrap().1
+        .pop().unwrap().data).collect();
+  let a = load_zero_delay(dir.join("out/zero_delay.csv").to_str().unwrap())
+    .unwrap().amplitude;
+  std::fs::remove_dir_all(&dir).unwrap();
+  (signals, a, text)
+}
+const KEEP_THREE: (&str,&str) = ("drop_unpolarized_density_matrix = true",
+    "drop_unpolarized_density_matrix = false");
+//------------------------------------------------------------------------------
+// The unpolarized part of a stimulated echo is the polarization of the nuclei,
+// transferred to the electron. For a thermal bath, a separate numpy model of
+// these spins (report_norm.md, 15.7) gives 1.8e-5 of the amplitude. A sampled
+// bath is fully polarized: with the part, some instances exceed the 
+// amplitude, which the polarization of the electron alone does not allow.
+#[test]
+fn int_test_unpolarized_part_of_a_stimulated_echo(){
+  // The largest difference of the signals of all instances.
+  let difference = |a: &[Vec::<Complex::<f64>>], b: &[Vec::<Complex::<f64>>]|{
+    assert_eq!(a.len(), b.len());
+    a.iter().flatten().zip(b.iter().flatten()).map(|(v, w)| (v - w).norm())
+      .fold(0.0, f64::max)
+  };
+  let (dropped, a, _) = simulate_three_spins("thermal", &[]);
+  let (kept, a_kept, _) = simulate_three_spins("thermal_keep", &[KEEP_THREE]);
+  assert!((a - a_kept).norm() < 1e-12*a.norm());
+  let change = difference(&dropped, &kept)/a.norm();
+  assert!(change > 1e-6 && change < 1e-4, "{}", change);
+
+  let sampled = [("ensemble = true", "ensemble = false"), 
+    ("number_runs = 1", "number_runs = 50")];
+  let largest = |name: &str, edits: &[(&str,&str)]|{
+    let (signals, a, _) = simulate_three_spins(name, edits);
+    assert_eq!(signals.len(), 50);
+    signals.iter().flatten().map(|v| v.norm()).fold(0.0, f64::max)/a.norm()
+  };
+  let max_dropped = largest("sampled", &sampled);
+  assert!(max_dropped < 1.0 + 1e-9, "{}", max_dropped);
+  let max_kept = largest("sampled_keep", &[sampled[0], sampled[1], 
+      KEEP_THREE]);
+  assert!(max_kept > 1.1, "{}", max_kept);
+
+  // Dropping the part is the same as giving the traceless matrix.
+  let whole = ("density_matrix = \"thermal\"", 
+      "density_matrix = [[0.492, 0.0], [0.0, 0.508]]");
+  let traceless = ("density_matrix = \"thermal\"", 
+      "density_matrix = [[-0.008, 0.0], [0.0, 0.008]]");
+  let (dropped, a, _) = simulate_three_spins("whole", &[sampled[0], 
+      sampled[1], whole]);
+  let (expected, _, _) = simulate_three_spins("traceless", &[sampled[0],
+      sampled[1], traceless, KEEP_THREE]);
+  assert!((a.norm() - 0.008).abs() < 1e-12, "{}", a);
+  assert!(difference(&dropped, &expected) < 1e-9*a.norm());
+}
+//------------------------------------------------------------------------------
+// A run warns if the dropped part is not small: with electrons in the bath, or
+// a nucleus as central spin. Changing any one condition removes the warning.
+#[test]
+fn int_test_polarized_bath_is_reported(){
+  let electrons = ("[output]", "[[groups]]\nname = \"bath\"\n\
+require.elements = \"H\"\nisotopes = {e = 1.0}\n[output]");
+  let short = ("number_timepoints = [101]", "number_timepoints = [3]");
+  let sequence = format!("sequence = {}", STIMULATED);
+  let hahn = (sequence.as_str(), "sequence = \"hahn\"");
+  let proton = ("position = [0.0, 0.0, 0.0]", 
+      "position = [0.0, 0.0, 0.0]\nidentity = \"1H\"");
+  // The name, the number of warnings, and the replacements.
+  type Case<'a> = (&'a str, usize, Vec::<(&'a str,&'a str)>);
+  let cases: [Case; 9] = [
+    ("electrons", 1, vec![electrons]),
+    ("two_instances", 1, vec![electrons, 
+     ("number_runs = 1", "number_runs = 2")]),
+    ("proton", 1, vec![proton]),
+    ("protons", 0, vec![]),
+    ("one_pulse", 0, vec![electrons, hahn]),
+    ("keep", 0, vec![electrons, KEEP_THREE]),
+    ("no_temperature", 0, vec![electrons, ("temperature = 50\n", ""),
+     ("density_matrix = \"thermal\"", 
+      "density_matrix = [[-0.008, 0.0], [0.0, 0.008]]")]),
+    ("cce", 0, vec![electrons, hahn, 
+     ("method = \"gcce\"", "method = \"cce\"")]),
+    ("proton_one_pulse", 0, vec![proton, hahn]),
+  ];
+  for (name, expected, mut edits) in cases{
+    edits.push(short);
+    let (_, _, text) = simulate_three_spins(name, &edits);
+    assert_eq!(text.matches("Warning: the bath has spins whose polarization \
+is not small").count(), expected, "{}: {}", name, text);
+  }
+}
+//------------------------------------------------------------------------------
+// The CCE product of several pathways diverges for the 1omp bath; the run says
+// so, also when the output is loaded. A Hahn echo has no such warning.
+#[test]
+fn int_test_diverging_signal_is_reported(){
+  let diverges = "Warning: the cluster correlation expansion diverges";
+  let unreliable = "so the result is not reliable, and the signal can diverge";
+  let dir = write_input("diverging", r#"[["pulse","pi/2"], ["delay",1], 
+    ["pulse","pi/2"], ["delay","tau"], ["pulse","pi/2"], ["delay",1], 
+    ["detect"]]"#, &[]);
+  let (success, text) = run(&dir);
+  assert!(success, "{}", text);
+  for message in [diverges, unreliable]{
+    assert_eq!(text.matches(message).count(), 1, "{}: {}", message, text);
+  }
+  let (success, text) = run(&dir);
+  assert!(success && text.contains("already complete"), "{}", text);
+  assert_eq!(text.matches(diverges).count(), 1, "{}", text);
+  std::fs::remove_dir_all(&dir).unwrap();
+
+  let (_, _, text) = simulate("not_diverging", HAHN, &[]);
+  assert!(!text.contains(diverges) && !text.contains(unreliable), "{}", text);
+}
+//------------------------------------------------------------------------------
+// Without a field, the levels have equal populations, so the amplitude and all
+// CCE signals are zero. Without a temperature, the signal starts at 1.
+#[test]
+fn int_test_cce_without_polarization_is_reported(){
+  let cce = ("method = \"gcce\"", "method = \"cce\"");
+  let no_field = ("magnetic_field = 1.2", "magnetic_field = 0.0");
+  let warning = "Warning: the zero-delay amplitude of the averaged signal is \
+zero";
+  let (signals, zero_delay, text) = simulate("no_field", "\"hahn\"", 
+      &[cce, no_field]);
+  assert!(zero_delay.is_negligible());
+  assert!(signals.iter().flatten().all(|v| v.norm() == 0.0));
+  assert_eq!(text.matches(warning).count(), 1, "{}", text);
+  for message in ["The signals of method = \"cce\" are multiplied by this \
+amplitude at each orientation", 
+    "but the bath is then at infinite temperature as well"]
+  {
+    assert!(text.contains(message), "{}: {}", message, text);
+  }
+  assert!(!text.contains("T_dec = "), "{}", text);
+
+  let (signals, _, text) = simulate("no_field_no_temperature", "\"hahn\"", 
+      &[cce, no_field, ("  temperature = 50\n", "")]);
+  assert!((signals[2][0] - 1.0).norm() < 1e-12);
+  assert!(!text.contains(warning) && text.contains("T_dec = "), "{}", text);
 }
 //------------------------------------------------------------------------------

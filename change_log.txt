@@ -19,6 +19,29 @@ NOTE:
   names.
 
 ADDED:
+  The key central_spin.drop_unpolarized_density_matrix (plan_norm.md): with
+  true (default), gCCE subtracts the unpolarized part of the initial state of
+  the central spin, rho_S - Tr(rho_S)/(2S+1), for every form of 
+  density_matrix, or rho - 1/(2S+1) x Tr_S rho for the joint thermal state,
+  in all clusters and in the zero-delay amplitude. For a sampled bath, this
+  part adds noise to sequences with two or more pi/2 pulses that can be as 
+  large as the signal. With one pi/2 pulse and a thermal bath, signals change
+  by less than 1e-6 (relative to the zero-delay amplitude) for an electron 
+  with a bath of nuclei at 50 K. Use false for electrons in the bath, 
+  hyperpolarized nuclei, or a nucleus as central spin; a run warns if the 
+  dropped part may not be small. The setting enters the physics fingerprint 
+  of every method, so outputs of earlier versions are not resumed. This 
+  includes CCE without a temperature, APPA, and LCE, although their signals do
+  not change: move these outputs, or calculate them again.
+
+  A warning for CCE, APPA, and LCE if central_spin.detection_operator or
+  density_matrix is set, or drop_unpolarized_density_matrix is false, which
+  these methods do not use.
+
+  A warning if the averaged gCCE signal diverges: a point is not finite, or 
+  larger than 10 times the zero-delay amplitude. This happens for sequences 
+  with two or more "pi/2" pulses.
+
   The output file zero_delay.csv beside every signal.csv (plan_norm.md): 
   the zero-delay amplitude a = Tr[rho_S P^dagger D P], the signal of the 
   bare central spin with all delays set to zero, with the columns 
@@ -28,8 +51,7 @@ ADDED:
   central_spin.density_matrix (or the thermal state of the bare central 
   spin) and detection_operator; CCE uses the thermal state and the coherence
   of central_spin.transition. It is 1 for CCE without a temperature, APPA, 
-  and LCE. CCE, APPA, and LCE signals do not contain it and do not change.
-  Outputs of these methods without the file are resumed: saved orientation 
+  and LCE. If only this file is missing in an output, saved orientation 
   signals are loaded and only the amplitudes are calculated; without saved
   orientation signals (output.orientation_signals = false), the instances 
   are computed again.
@@ -51,7 +73,10 @@ ADDED:
   fig_signals_<k>.png in the current directory. The options --mpl-1d,
   --mpl-2d, and --mpl-all KEY=VALUE pass options to matplotlib; the options
   --contour-levels, --contour-color, --font-size, --line-width, --fig-width,
-  --fig-height, --dpi, and --format set these for all plots. The plot
+  --fig-height, --dpi, and --format set these for all plots. --normalize 
+  divides each signal by its zero-delay amplitude (zero_delay.csv), so that 
+  signals of different scales can be compared; without it, a hint is printed 
+  if the scales of the combined plot differ by more than a factor of 10. The plot
   functions can also be imported, and take the same options as keyword
   arguments.
 
@@ -477,10 +502,21 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  CCE signals have the scale of raw gCCE signals if conditions.temperature is
+  set (plan_norm.md): at each orientation, the signals of all orders are 
+  multiplied by the zero-delay amplitude of the thermal state for 
+  central_spin.transition. They no longer start at 1, and averages over 
+  orientations weight each orientation by its polarization. To get signals 
+  that start at 1, divide them by the amplitude in zero_delay.csv of the same
+  directory, or by the V(0) that clue_oxide::run and pyCluE return. 
+  cluster_signals, auxiliary_signals, and methyl_partitions of CCE do not 
+  change. CCE without a temperature, APPA, and LCE do not change. CCE outputs
+  of earlier versions are not resumed.
+
   clue_oxide::run and pyCluE (breaking) return V(0), the signal at zero
-  delay, as an additional last value: the averaged zero-delay amplitude for
-  gCCE, and 1 for the other methods, so signal/V(0) is always the normalized
-  signal. It is also returned with output.directory = "" and for loaded
+  delay, as an additional last value: the averaged zero-delay amplitude,
+  which is 1 for CCE without a temperature, APPA, and LCE, so signal/V(0) is
+  always the normalized signal. It is also returned with output.directory = "" and for loaded
   outputs. Scripts that unpack three values stop with an error; the new 
   line for run() and Config.run() of pyCluE is
     tau, tau2, signal, v0 = config.run()
@@ -507,7 +543,7 @@ CHANGED:
   matrix element of the detection operator. gCCE outputs of earlier versions
   are not resumed.
 
-  T_dec of gCCE signals uses the zero-delay amplitude as V(0). It is not
+  T_dec uses the zero-delay amplitude as V(0). It is not
   calculated if the first total delay time is not 0 (fixed delays), where it
   was wrong before, or if the zero-delay amplitude is zero.
 

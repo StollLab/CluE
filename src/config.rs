@@ -61,11 +61,14 @@ pub use infer_bonds::{BondSelection,InferBonds,InferBondsSetting,MetalRadii,
 pub use local_clustering::{LocalClustering,LocalClusteringSetting,Localizer};
 
 
-// Define the directory and file names used to save outputs.
-// The line of the physics fingerprint that names the scale of gCCE signals.
+// The lines of the physics fingerprint that name the scale of the signals:
+// of gCCE, and of CCE with a temperature.
 const RAW_SIGNAL_MARKER: &str 
   = "signal_convention: raw (not divided by the first point)";
+const SCALED_SIGNAL_MARKER: &str 
+  = "signal_convention: multiplied by the zero-delay amplitude";
 
+// Define the directory and file names used to save outputs.
 pub const SAVE_DIR_AUXILIARY_SIGNALS: &str = "auxiliary_signals";
 pub const SAVE_DIR_CLUSTER_SIGNALS: &str = "cluster_signals";
 pub const SAVE_FILE_BATH: &str = "bath";
@@ -107,6 +110,11 @@ pub struct Config{
   pub central_spin_weight_tolerance: Option<f64>,
   pub central_spin_transition: Option<[usize;2]>,
   pub detection_operator: Option<DetectionOp>,
+  /// `central_spin.drop_unpolarized_density_matrix`: subtract the part of
+  /// the gCCE initial states that is proportional to the identity of the
+  /// central spin 
+  /// (`general_spin_hamiltonian::remove_unpolarized_central_spin()`).
+  pub drop_unpolarized_density_matrix: Option<bool>,
   pub central_spin_zerofield_coupling: Option<TensorSpecifier>,
   pub mean_fields: Option<bool>,
   pub pulses: HashMap::<String,CxMat>,
@@ -381,6 +389,10 @@ impl Config{
 
     if self.central_spin_frame.is_none(){
       self.central_spin_frame = Some(CentralSpinFrame::Eigen);
+    }
+
+    if self.drop_unpolarized_density_matrix.is_none(){
+      self.drop_unpolarized_density_matrix = Some(true);
     }
 
     if self.neighbor_cutoff_delta_zeeman.is_none(){
@@ -707,8 +719,9 @@ they were normalized to ({}).", label, original, sum, list(abundances));
   /// structure.file (the structure files and their weights).
   /// Files that are read during a run (cluster files and partition-table
   /// csv files) enter only by name; their contents are recorded separately.
-  /// For gCCE, the line `RAW_SIGNAL_MARKER` follows, so that outputs with
-  /// signals divided by their first point are not resumed.
+  /// For gCCE, the line `RAW_SIGNAL_MARKER` follows, and for CCE with a 
+  /// temperature the line `SCALED_SIGNAL_MARKER`, so that outputs of earlier
+  /// versions, with signals that start at 1, are not resumed.
   pub fn physics_fingerprint(&self) -> String{
     let mut config = self.clone();
 
@@ -737,6 +750,8 @@ they were normalized to ({}).", label, original, sum, list(abundances));
     match config.cluster_method{
       Some(ClusterMethod::GCCE) => format!("{}\n{}", fingerprint, 
           RAW_SIGNAL_MARKER),
+      Some(ClusterMethod::CCE) if config.temperature.is_some() 
+        => format!("{}\n{}", fingerprint, SCALED_SIGNAL_MARKER),
       _ => fingerprint,
     }
   }
@@ -1822,6 +1837,11 @@ impl Config{
       }
     }
 
+    if central_spin.drop_unpolarized_density_matrix.is_some(){
+      self.drop_unpolarized_density_matrix 
+        = central_spin.drop_unpolarized_density_matrix;
+    }
+
     // The rank limit also applies to the bath spins
     // (`build_spin_hamiltonian()`, `ClusterSpinOperators::new()`).
     if central_spin.max_spherical_tensor_rank.is_some(){
@@ -2109,6 +2129,36 @@ mod tests{
   use crate::structure::particle_filter::SecondaryParticleFilter;
   use crate::config::particle_config::ParticleProperties;
 
+  //----------------------------------------------------------------------------
+  // Outputs with another scale of the signals, or another initial state, are
+  // not resumed: the fingerprint names the scale of gCCE signals, and of CCE
+  // signals with a temperature, and contains the state.
+  #[test]
+  fn test_fingerprint_of_the_signal_convention(){
+    let fingerprint = |lines: &str|{
+      let mut config = Config::from_toml_string(lines).unwrap();
+      config.set_defaults().unwrap();
+      config.physics_fingerprint()
+    };
+    for (method, temperature, marker) in [
+      ("cce", "conditions.temperature = 50", 
+       Some("multiplied by the zero-delay amplitude")),
+      ("cce", "", None), ("appa", "", None), ("lce", "", None), 
+      ("gcce", "", Some("raw (not divided by the first point)"))]
+    {
+      let text = fingerprint(&format!("cluster_expansion.method = \"{}\"\n{}",
+            method, temperature));
+      let found = text.lines().filter_map(
+          |line| line.strip_prefix("signal_convention: "))
+        .collect::<Vec::<&str>>();
+      assert_eq!(found, marker.into_iter().collect::<Vec::<&str>>());
+    }
+
+    let drop_unpolarized = |value: &str| fingerprint(&format!(
+          "central_spin.drop_unpolarized_density_matrix = {}", value));
+    assert_eq!(fingerprint(""), drop_unpolarized("true"));
+    assert_ne!(fingerprint(""), drop_unpolarized("false"));
+  }
   //----------------------------------------------------------------------------
   #[test]
   fn test_config_from_toml(){

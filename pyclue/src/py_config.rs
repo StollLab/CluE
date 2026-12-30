@@ -39,8 +39,8 @@ impl PyConfig{
   /// the time columns of the run, in units.time, and the highest-order 
   /// signal, with one entry per time point each, and V(0), the signal at zero
   /// delay (complex). `signal/v0` is the normalized signal: `v0` is the 
-  /// zero-delay amplitude (`zero_delay.csv`) for "gcce", whose signals are
-  /// raw, and 1 for the other methods.
+  /// zero-delay amplitude (`zero_delay.csv`), which is 1 for "cce" without a
+  /// temperature, "appa", and "lce".
   /// V(0) can be zero within its tolerance, for example after two π/2 pulses;
   /// a warning is then printed, and dividing by it is meaningless.
   pub fn run(&self)

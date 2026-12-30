@@ -152,6 +152,7 @@ pub enum CluEError{
   NoClusterMethod,
   NoClusterSource,
   NoDetectionFrame,
+  NoDropUnpolarizedDensityMatrix,
   NoCentralSpinDensityMatrix,
   NoCentralSpinDetectionOperator,
   NoCentralSpinIdentity,
@@ -808,6 +809,9 @@ but there are {} headers and {} columns of data",filename,n_headers,n_cols),
 
       CluEError::NoDetectionFrame=> write!(f,
           "no frame for the central spin"),
+
+      CluEError::NoDropUnpolarizedDensityMatrix => write!(f,
+          "central_spin.drop_unpolarized_density_matrix is not set"),
 
       CluEError::NoCentralSpinDensityMatrix=> write!(f,
           "no density matrix for the central spin"),

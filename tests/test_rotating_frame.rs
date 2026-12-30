@@ -62,9 +62,8 @@ impl Input<'_>{
     Config::from_toml_string(&toml).unwrap()
   }
   //----------------------------------------------------------------------------
-  // The signals of orders 0, 1, ... of a run into an empty directory. The
-  // gCCE signals are divided by the zero-delay amplitude, so that they start
-  // at 1 like those of CCE.
+  // The signals of orders 0, 1, ... of a run into an empty directory, divided
+  // by the zero-delay amplitude, so that they start at 1.
   fn signals(&self) -> Vec::<Data>{
     self.signals_and_amplitude().0
   }
@@ -79,10 +78,7 @@ impl Input<'_>{
     let zero_delay = load_zero_delay(&format!("{}/zero_delay.csv", dir))
       .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    let v0 = match self.method{
-      "gcce" => zero_delay.amplitude,
-      _ => Complex::new(1.0, 0.0),
-    };
+    let v0 = zero_delay.amplitude;
     (signals.into_iter().map(|s| s.scale(1.0/v0).data).collect(), v0)
   }
   //----------------------------------------------------------------------------
@@ -200,8 +196,8 @@ fn int_test_sense_of_rotation_with_a_polarized_bath(){
 // the resonance frequencies, so the g-anisotropy stays in the FID: with two
 // orientations of equal weight, the bare signal is 
 // (a_0 exp(iπΔν t) + a_1 exp(-iπΔν t))/(a_0 + a_1). The amplitudes a_i of the
-// orientations are 1 for CCE, which gives cos(πΔν t). For gCCE, they follow
-// the polarization of the electron, tanh(hν_i/(2 k_B T))/2.
+// orientations follow the polarization of the electron,
+// tanh(hν_i/(2 k_B T))/2, for both methods.
 // The g-matrix is that of the nitroxide; its axes come from the structure, 
 // so ν_i is measured from the lab-frame signal of each orientation.
 #[test]
@@ -231,11 +227,9 @@ fn int_test_default_frequency_is_the_mean_over_orientations(){
     let delta_nu = (lab[0][1]*lab[1][1].conj()).arg()/(2.0*PI*DT);
     println!("{}: Δν = {} MHz", method, delta_nu*1e-6);
     assert!(delta_nu.abs() > 1e6);
-    if method == "gcce"{
-      // The polarizations differ by Δν/ν in the limit hν << k_B T.
-      let ratio = (amplitudes[0]/amplitudes[1] - 1.0).re;
-      assert!((ratio*33.6e9/delta_nu - 1.0).abs() < 1e-2, "{}", ratio);
-    }
+    // The polarizations differ by Δν/ν in the limit hν << k_B T.
+    let ratio = (amplitudes[0]/amplitudes[1] - 1.0).re;
+    assert!((ratio*33.6e9/delta_nu - 1.0).abs() < 1e-2, "{}", ratio);
     let expected = phase(0.5*delta_nu).iter().map(|p| 
         (amplitudes[0]*p + amplitudes[1]*p.conj())
         /(amplitudes[0] + amplitudes[1])).collect::<Data>();
@@ -254,8 +248,8 @@ fn int_test_resumed_run_uses_the_recorded_frequency(){
   let _ = std::fs::remove_dir_all(&dir);
   let mut config = input.config();
   config.rng_seed = Some(7);
-  let (_, first, _) = run(config.clone()).unwrap();
-  assert!(first.iter().all(|v| (v - 1.0).norm() < 1e-9));
+  let (_, first, v0) = run(config.clone()).unwrap();
+  assert!(first.iter().all(|v| (v/v0 - 1.0).norm() < 1e-9));
 
   // Another recorded frequency shows that it is read. The second instance
   // is computed, and the first is loaded.
@@ -270,7 +264,8 @@ fn int_test_resumed_run_uses_the_recorded_frequency(){
           "rotating_frame_frequency = {:?}", recorded - offset))).unwrap();
 
   config.number_runs = Some(2);
-  let (_, both, _) = run(config).unwrap();
+  let (_, both, v0) = run(config).unwrap();
+  let both = both.iter().map(|v| v/v0).collect::<Data>();
   let _ = std::fs::remove_dir_all(&dir);
   let expected = phase(offset).iter().map(|p| (p + 1.0)*0.5)
     .collect::<Data>();

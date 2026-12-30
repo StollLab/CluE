@@ -16,6 +16,7 @@ pub struct CentralSpinTOML{
   pub zerofield: Option<toml::Value>,
   pub density_matrix: Option<toml::Value>,
   pub detection_operator: Option<toml::Value>,
+  pub drop_unpolarized_density_matrix: Option<bool>,
   pub frame: Option<String>,
   //pub g_values: Option<Vec::<f64>>,
   //pub gx: Option<toml::Value>,

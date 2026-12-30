@@ -10,6 +10,8 @@
 //! (cluster_expansion.ensemble = true without central_spin.density_matrix),
 //! ρ_S is the thermal state of the bare central spin; the hyperfine 
 //! couplings, which change the amplitude of a cluster slightly, are left out.
+//! With central_spin.drop_unpolarized_density_matrix = true (default), ρ_S is
+//! replaced by ρ_S - Tr(ρ_S)/d in gCCE, for the amplitude as for the clusters.
 use crate::clue_errors::CluEError;
 use crate::clue_println;
 use crate::config::{CentralSpinPopulation,ClusterMethod,Config,DetectionOp};
@@ -17,7 +19,10 @@ use crate::config::pulse_sequence::PulseSequence;
 use crate::io::write_atomically;
 use crate::physical_constants::{ONE,ZERO};
 use crate::quantum::cluster_operators::ClusterSpinOperators;
-use crate::quantum::general_spin_hamiltonian::build_central_spin_hamiltonian;
+use crate::quantum::general_spin_hamiltonian::{
+  build_central_spin_hamiltonian,
+  remove_unpolarized_central_spin,
+};
 use crate::quantum::pulse_sequences::{
   PulseStep,
   generate_pulse_sequence,
@@ -43,6 +48,9 @@ const RELATIVE_TOLERANCE: f64 = 1e-6;
 // The same for rounding errors, relative to ‖ρ_S‖ ‖D‖; it applies if ρ_S has
 // almost no polarization.
 const ROUNDING_TOLERANCE: f64 = 1e-14;
+// A gCCE signal above this multiple of |a| has diverged 
+// (`warn_if_diverged()`). An exact signal is at most of the order of |a|.
+const DIVERGED_SIGNAL: f64 = 10.0;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// `ZeroDelay` is the zero-delay amplitude of an orientation or of an 
@@ -61,7 +69,8 @@ impl ZeroDelay{
     ZeroDelay{amplitude: ZERO, tolerance: 0.0}
   }
   //----------------------------------------------------------------------------
-  // This function returns the amplitude of signals that start at 1.
+  // This function returns the amplitude of methods without a temperature, 
+  // whose signals start at 1.
   fn one() -> Self{
     ZeroDelay{amplitude: ONE, tolerance: 0.0}
   }
@@ -78,16 +87,6 @@ impl ZeroDelay{
     self.amplitude.norm() <= self.tolerance
   }
   //----------------------------------------------------------------------------
-  /// This function returns the amplitude V(0) of the signals of `config`.
-  /// Only gCCE signals contain the zero-delay amplitude. The signals of the
-  /// other methods start at 1.
-  pub fn of_signals(&self, config: &Config) -> Self{
-    match config.cluster_method{
-      Some(ClusterMethod::GCCE) => *self,
-      _ => Self::one(),
-    }
-  }
-  //----------------------------------------------------------------------------
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
@@ -99,7 +98,9 @@ impl ZeroDelay{
 ///   `central_spin.detection_operator`.
 /// * CCE uses neither setting: its signal is the coherence of 
 ///   `central_spin.transition = [i, j]`, so ρ_S is the thermal state and
-///   D = |v_j⟩⟨v_i|. Without a temperature, the amplitude is 1.
+///   D = |v_j⟩⟨v_i|. The CCE signals of an orientation are multiplied by 
+///   this amplitude (`calculate_signal_at_orientation()`), which puts them
+///   on the scale of gCCE signals. Without a temperature, it is 1.
 /// * APPA and LCE have no temperature, so the amplitude is 1.
 pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors, 
     config: &Config) -> Result<ZeroDelay,CluEError>
@@ -130,9 +131,19 @@ pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors,
   // as those of the gCCE clusters.
   let central_spin = build_central_spin_hamiltonian(tensors)?;
   let multiplicity = central_spin.0.len();
+  // The whole density matrix gives the scale of the rounding errors in the 
+  // tolerance; its unpolarized part is dropped below.
+  let drop_unpolarized = config.drop_unpolarized_density_matrix;
+  config.drop_unpolarized_density_matrix = Some(false);
   let spin_ops = ClusterSpinOperators::new(central_spin, &[multiplicity], 1,
       &config)?;
-  let density_matrix = spin_ops.get_density_matrix(multiplicity, 1)?;
+  let whole_density_matrix = spin_ops.get_density_matrix(multiplicity, 1)?;
+  let density_matrix = match drop_unpolarized{
+    Some(true) => remove_unpolarized_central_spin(whole_density_matrix, 
+        multiplicity)?,
+    Some(false) => whole_density_matrix.clone(),
+    None => return Err(CluEError::NoDropUnpolarizedDensityMatrix),
+  };
 
   let Some(pulse_sequence) = &config.pulse_sequence else{
     return Err(CluEError::NoPulseSequence);
@@ -164,14 +175,15 @@ pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors,
   };
 
   Ok(ZeroDelay{
-    amplitude: amplitude_without_delays(&steps, density_matrix),
-    tolerance: amplitude_tolerance(density_matrix, 
+    amplitude: amplitude_without_delays(&steps, &density_matrix),
+    tolerance: amplitude_tolerance(whole_density_matrix, 
         spin_ops.get_detection_operator(multiplicity, 1)?),
   })
 }
 //------------------------------------------------------------------------------
 // This function returns the absolute value up to which an amplitude 
-// Tr[ρ P† D P] counts as zero.
+// Tr[ρ P† D P] counts as zero. `density_matrix` is ρ with its unpolarized 
+// part, whether or not this part is dropped.
 fn amplitude_tolerance(density_matrix: &CxMat, detection_op: &CxMat) -> f64{
   let norm = |mat: &CxMat| 
     mat.iter().map(|v| v.norm_sqr()).sum::<f64>().sqrt();
@@ -273,12 +285,22 @@ fn parse_zero_delay(text: &str) -> Option<ZeroDelay>{
   }
 }
 //------------------------------------------------------------------------------
-/// This function prints a warning if the zero-delay amplitude `zero_delay` 
-/// of the averaged signal is zero within its tolerance and the signals 
-/// contain it.
-pub fn warn_if_negligible(zero_delay: &ZeroDelay, config: &Config){
-  let v0 = zero_delay.of_signals(config);
-  if v0.is_negligible(){
+/// This function prints a warning if the zero-delay amplitude `v0` of the 
+/// averaged signal is zero within its tolerance.
+pub fn warn_if_negligible(v0: &ZeroDelay, config: &Config){
+  if !v0.is_negligible(){
+    return;
+  }
+  if config.cluster_method == Some(ClusterMethod::CCE){
+    // The CCE signals are multiplied by the amplitude of each orientation.
+    clue_println!("Warning: the zero-delay amplitude of the averaged signal \
+is zero ({} with the tolerance {}), so the signal cannot be normalized and \
+T_dec is not calculated. The signals of method = \"cce\" are multiplied by \
+this amplitude at each orientation: the two levels of central_spin.transition \
+have equal populations, as for conditions.magnetic_field = 0, or the \
+orientations cancel each other. Without conditions.temperature, the signals \
+start at 1, but the bath is then at infinite temperature as well.", v0.amplitude, v0.tolerance);
+  }else{
     clue_println!("Warning: the zero-delay amplitude of the averaged signal \
 is zero ({} with the tolerance {}), so the signal cannot be normalized and \
 T_dec is not calculated. The raw signal is saved. Its values can be \
@@ -287,6 +309,27 @@ no signal at any time, since every cluster signal is divided by that of the \
 empty cluster. Check central_spin.density_matrix, \
 central_spin.detection_operator, conditions.temperature, and the pulse \
 sequence.", v0.amplitude, v0.tolerance);
+  }
+}
+//------------------------------------------------------------------------------
+/// This function prints a warning if the averaged highest-order gCCE signal
+/// `signal` is not finite, or larger than `DIVERGED_SIGNAL` times its 
+/// zero-delay amplitude `v0`. The CCE product then diverges, as it can for 
+/// several coherence transfer pathways: their sum passes through zero, and
+/// cluster signals are divided by it. If `v0` is negligible, there is no
+/// scale, and `warn_if_negligible()` prints a warning.
+pub fn warn_if_diverged(signal: &[Complex64], v0: &ZeroDelay, config: &Config){
+  if config.cluster_method != Some(ClusterMethod::GCCE) || v0.is_negligible(){
+    return;
+  }
+  let limit = DIVERGED_SIGNAL*v0.amplitude.norm();
+  let number = signal.iter().map(|v| v.norm())
+    .filter(|v| v.is_nan() || *v > limit).count();
+  if number > 0{
+    clue_println!("Warning: the cluster correlation expansion diverges: {} \
+of the {} points of the averaged signal are not finite, or larger than {} \
+times the zero-delay amplitude. Do not use this signal.", number, 
+        signal.len(), DIVERGED_SIGNAL);
   }
 }
 //------------------------------------------------------------------------------
@@ -490,8 +533,38 @@ detection_operator = \"S+\"";
     }
   }
   //----------------------------------------------------------------------------
-  // Orientations with opposite amplitudes cancel up to rounding. The signals
-  // of CCE do not contain the amplitude, so V(0) = 1.
+  // Without its unpolarized part, a density matrix with equal populations is
+  // zero, also if the subtraction leaves a rounding error, and an identity 
+  // part of D adds nothing: for ρ = |0⟩⟨0| = 1/2 - Sz and D = S+ + 1, a Hahn
+  // echo gives 1/2, and with the unpolarized part 3/2.
+  #[test]
+  fn test_amplitude_without_the_unpolarized_part(){
+    let amplitude = |multiplicity: usize, lines: &str|{
+      let config = get_config("gcce", "\"hahn\"", None, &format!(
+            "multiplicity = {}\ntransition = [0, 1]\n{}", multiplicity, 
+            lines));
+      calculate_zero_delay_amplitude(&central_spin_tensors(multiplicity), 
+          &config).unwrap()
+    };
+    let ground = "density_matrix = [[0.0, 0.0], [0.0, 1.0]]
+detection_operator = [[1.0, 1.0], [0.0, 1.0]]";
+    let keep = "drop_unpolarized_density_matrix = false";
+    let dropped = amplitude(2, ground);
+    let kept = amplitude(2, &format!("{}\n{}", ground, keep));
+    assert!((dropped.amplitude - ONE*0.5).norm() < 1e-14, "{:?}", dropped);
+    assert!((kept.amplitude - ONE*1.5).norm() < 1e-14, "{:?}", kept);
+    assert_eq!(dropped.tolerance, kept.tolerance);
+
+    // Populations that do not sum exactly to 6 times their mean.
+    let rows = (0..6).map(|i| format!("[{}]", (0..6).map(|j| 
+            if i == j {"0.1"} else {"0.0"}).collect::<Vec::<&str>>().join(",")))
+      .collect::<Vec::<String>>().join(",");
+    let equal = format!("density_matrix = [{}]\ndetection_operator = \"S+\"",
+        rows);
+    assert!(amplitude(6, &equal).is_negligible());
+  }
+  //----------------------------------------------------------------------------
+  // Orientations with opposite amplitudes cancel up to rounding.
   #[test]
   fn test_average_of_amplitudes(){
     let a = |amplitude: f64| ZeroDelay{amplitude: ONE*amplitude, 
@@ -507,12 +580,6 @@ detection_operator = \"S+\"";
     cancelled.add_weighted(&a(0.3), 1.0/3.0);
     cancelled.add_weighted(&a(-0.15), 2.0/3.0);
     assert!(cancelled.is_negligible());
-
-    let lines = "transition = [0, 1]\ndetection_operator = \"S+\"";
-    let gcce = get_config("gcce", "\"hahn\"", Some(50.0), lines);
-    let cce = get_config("cce", "\"hahn\"", Some(50.0), lines);
-    assert_eq!(cancelled.of_signals(&gcce), cancelled);
-    assert_eq!(cancelled.of_signals(&cce), ZeroDelay::one());
   }
   //----------------------------------------------------------------------------
   // The file gives back the same floating point numbers. A missing file and

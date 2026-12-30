@@ -79,6 +79,12 @@ use ndarray::{Array1,Array2};
 type CxMat = Array2::<Complex64>;
 use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
 
+// The polarization of a bath spin is small compared with that of the central
+// spin if the ratio of their Zeeman frequencies is not above this value
+// (`polarized_bath_warning()`). It is a choice, not a derived limit: the ratio
+// is 0.0015 for a proton and an electron.
+const SMALL_POLARIZATION_RATIO: f64 = 0.01;
+
 //------------------------------------------------------------------------------
 /// This function calculates the signal of each input structure, averaged 
 /// over `number_runs` instances of building the system, and returns the
@@ -301,6 +307,9 @@ fn calculate_structure_signal(seed: u64, config: &Config,
 
   // Generate coupling tensors.
   let tensors = HamiltonianTensors::generate(&mut rng, &structure, config)?;
+  if let Some(warning) = polarized_bath_warning(&tensors, config){
+    output.warn_once(warning);
+  }
 
 
   // Determine if/where to save results.
@@ -449,11 +458,45 @@ fn calculate_structure_signal(seed: u64, config: &Config,
   Ok((order_n_signals, zero_delay))
 }
 //------------------------------------------------------------------------------
+// This function returns a warning if gCCE drops the unpolarized part of the
+// central spin 
+// (`general_spin_hamiltonian::remove_unpolarized_central_spin()`) although 
+// its signal is not small. This signal comes from the polarization of the 
+// bath and needs two π/2 pulses; relative to the main signal, it is of the 
+// order of the ratio of the polarizations, which is that of the Zeeman 
+// frequencies for hν << k_B T. The ratio is not small for electrons in the
+// bath, or for a nucleus as central spin. Without a temperature, the average
+// polarization of the bath is zero.
+fn polarized_bath_warning(tensors: &HamiltonianTensors, config: &Config)
+  -> Option<String>
+{
+  let number_half_pi_pulses = config.pulse_sequence.as_ref()?
+    .number_half_pi_pulses();
+  if config.cluster_method != Some(ClusterMethod::GCCE)
+    || config.drop_unpolarized_density_matrix != Some(true)
+    || config.temperature.is_none() || number_half_pi_pulses < 2
+  {
+    return None;
+  }
+  let frequency = |index: usize| tensors.spin1_tensors.get(index)
+    .map_or(0.0, |zeeman| zeeman.norm());
+  let bath = (1..tensors.len()).map(frequency).fold(0.0, f64::max);
+  if bath <= SMALL_POLARIZATION_RATIO*frequency(0){
+    return None;
+  }
+  Some(format!("the bath has spins whose polarization is not small compared \
+with that of the central spin (the ratio of the Zeeman frequencies is up to \
+{:.2}), and the pulse sequence has {} \"pi/2\" pulses, which can transfer it \
+to the central spin; this part of the signal is left out. Set \
+central_spin.drop_unpolarized_density_matrix = false to keep it", 
+        bath/frequency(0), number_half_pi_pulses))
+}
+//------------------------------------------------------------------------------
 // This function returns the zero-delay amplitude of an orientation whose 
 // signal is loaded from the directory `ori_path_opt`. If the directory has no
 // readable zero-delay file, as in outputs written before the file existed, 
-// the amplitude is calculated from the unrotated `tensors` and saved; the 
-// saved signal does not depend on it.
+// the amplitude is calculated from the unrotated `tensors` and saved. It is
+// the same as in the run that saved the signal, which already contains it.
 fn load_or_calculate_zero_delay(ori_path_opt: &Option<String>, 
     rot_dir: &UnitSpherePoint, tensors: &HamiltonianTensors, config: &Config)
   -> Result<ZeroDelay,CluEError>
@@ -645,7 +688,7 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
 
 
   // Calculate cluster signals.
-  let order_n_signals = match &config.cluster_method{
+  let mut order_n_signals = match &config.cluster_method{
     //Some(ClusterMethod::AnalyticRestricted2CCE) => 
     //  calculate_analytic_restricted_2cluster_signals(&mut cluster_set, &tensors,
     //      config,&save_path_opt,structure)?,
@@ -655,6 +698,17 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
     },
     None => return Err(CluEError::NoClusterMethod)
   };
+
+  // The CCE product starts at 1. The amplitude of the central spin is the 
+  // same for every cluster, so it multiplies the signal of each order once,
+  // as in the gCCE product (report_norm.md, 16.2). It depends on the
+  // orientation, so it must enter before the average. It is 1 without a 
+  // temperature.
+  if config.cluster_method == Some(ClusterMethod::CCE){
+    for signal in order_n_signals.iter_mut(){
+      signal.scale_mut(zero_delay.amplitude);
+    }
+  }
 
   if let Some(save_dir) =  &save_path_opt{
     if config.write_orientation_signals == Some(true){
@@ -1059,16 +1113,17 @@ mod tests{
     assert_eq!(drop.0, "signal_2");
 
     assert_eq!(sans.len(), drop.1.len());
+    let a = read_amplitude(&out_full).norm();
     for (v, v0) in sans.data.iter().zip(drop.1.data.iter()){
-      assert!((v - v0).norm() < 1e-12, "{} != {}", v, v0);
+      assert!((v - v0).norm() < 1e-12*a, "{} != {}", v, v0);
     }
 
-    // Removing the 14N changes the signal (by about 0.08 here), so the
-    // comparison above can tell the spin's sans-spin signal from the full
-    // signal.
+    // Removing the 14N changes the signal (by about 0.08 of the zero-delay
+    // amplitude here), so the comparison above can tell the spin's sans-spin
+    // signal from the full signal.
     let change = full.1.data.iter().zip(drop.1.data.iter())
       .map(|(v, v0)| (v - v0).norm()).fold(0.0, f64::max);
-    assert!(change > 1e-2, "{}", change);
+    assert!(change > 1e-2*a, "{}", change);
 
     for dir in [out_full, out_drop]{
       let _ = std::fs::remove_dir_all(dir);
@@ -1162,13 +1217,8 @@ mod tests{
           toml = toml.replace(old, new);
         }
         let config = Config::from_toml_string(&toml).unwrap();
-        let (_, mut signal, _) = crate::run(config).unwrap();
-        // CCE signals start at 1, and gCCE signals at the zero-delay 
-        // amplitude.
-        if method == "gcce"{
-          let v0 = read_amplitude(&dir);
-          signal.iter_mut().for_each(|v| *v /= v0);
-        }
+        let (_, mut signal, v0) = crate::run(config).unwrap();
+        signal.iter_mut().for_each(|v| *v /= v0);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(signal.len(), 301);
         signals.push(signal);

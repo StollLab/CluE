@@ -13,6 +13,7 @@ use crate::quantum::general_spin_hamiltonian::{
   get_gcce_product_density_matrix,
   propagate_custom_pulse_sequence,
   propagate_pulse_sequence,
+  remove_unpolarized_central_spin,
 };
 use crate::quantum::pulse_sequences::{
   get_standard_pulses,
@@ -130,7 +131,9 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
     return Err(CluEError::NoEnsembleCCE);
   };
 
-  // The cluster initial state (plan_populations.md, §2).
+  // The cluster initial state (plan_populations.md, §2), without the 
+  // unpolarized part of the central spin if drop_unpolarized_density_matrix
+  // is true (report_norm.md, 15).
   let density_matrix = match (ensemble_cce, &config.central_spin_population){
     // ρ_S ⊗ exp(-βH_C⁰)/Z, or ρ_S ⊗ 1/d_C without a temperature.
     (true, Some(_)) => {
@@ -142,8 +145,17 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
           &bath_ham, config.temperature)?
     },
     // exp(-βH_{S+C})/Z of the central spin and the cluster.
-    (true, None) => get_electron_cluster_thermal_density_matrix(
-          &h_eigvals, &h_eigvecs, config)?,
+    (true, None) => {
+      let rho = get_electron_cluster_thermal_density_matrix(
+          &h_eigvals, &h_eigvecs, config)?;
+      match config.drop_unpolarized_density_matrix{
+        // For a given ρ_S, `ClusterSpinOperators` has already subtracted it.
+        Some(true) => remove_unpolarized_central_spin(&rho, 
+            spin_multiplicities[0])?,
+        Some(false) => rho,
+        None => return Err(CluEError::NoDropUnpolarizedDensityMatrix),
+      }
+    },
     // ρ_S ⊗ a product of sampled one-spin eigenstates.
     (false, Some(_)) => {
       let rho = states.density_matrix_for(tensor_indices)?;

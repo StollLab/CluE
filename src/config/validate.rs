@@ -83,9 +83,10 @@ const STRUCTURE_FILE_KEYS: [&str; 2] = [
   "weight",
 ];
 
-const CENTRAL_SPIN_KEYS: [&str; 11] = [
+const CENTRAL_SPIN_KEYS: [&str; 12] = [
   "density_matrix",
   "detection_operator",
+  "drop_unpolarized_density_matrix",
   "frame",
   "g_matrix",
   "identity",
@@ -1132,8 +1133,40 @@ spin".to_string());
       if n > 1{
         warnings.push(format!("the pulse sequence has {} \"pi/2\" pulses, so \
 several coherence transfer pathways can contribute to the signal; the cluster \
-correlation expansion multiplies their sum as if it were one pathway, and the \
-error can be as large as the signal", n));
+correlation expansion multiplies their sum as if it were one pathway, so the \
+result is not reliable, and the signal can diverge", n));
+      }
+    }
+
+    // Only gCCE has operators of the central spin. CCE gives the coherence of
+    // the transition, for the thermal state (`signal::zero_delay`), and APPA 
+    // and LCE that of a spin-1/2 without a temperature.
+    let method = match self.cluster_method{
+      Some(ClusterMethod::CCE) => Some("cce"),
+      _ => self.analytic_pair_method(),
+    };
+    if let Some(method) = method{
+      let mut ignored = Vec::<&str>::with_capacity(3);
+      if self.detection_operator.is_some(){
+        ignored.push("central_spin.detection_operator");
+      }
+      if self.central_spin_population.is_some(){
+        ignored.push("central_spin.density_matrix");
+      }
+      // `true` is the default, so it cannot be told from an unset key.
+      if self.drop_unpolarized_density_matrix == Some(false){
+        ignored.push("central_spin.drop_unpolarized_density_matrix");
+      }
+      if !ignored.is_empty(){
+        let signal = match (method, self.temperature){
+          ("cce", Some(_)) => "is the coherence of central_spin.transition, \
+for the thermal state of the central spin",
+          ("cce", None) => "is the coherence of central_spin.transition, and \
+starts at 1 without conditions.temperature",
+          _ => "is the coherence of a spin-1/2, and starts at 1",
+        };
+        warnings.push(format!("cluster_expansion.method = \"{}\" does not \
+use {}; the signal {}", method, ignored.join(" and "), signal));
       }
     }
 
@@ -2467,6 +2500,58 @@ the orientations depends on arbitrary choices")).count()
     {
       assert_eq!(number_warnings(&spin, lebedev, zeeman, "gcce"), 0, "{}", 
           spin);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // Only gCCE uses the detection operator, the density matrix, and the key
+  // for its unpolarized part. The default `true` of the key is not reported.
+  #[test]
+  fn test_ignored_central_spin_keys_are_reported(){
+    let mut config = Config::from_toml_file(
+        "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
+    // APPA and LCE otherwise warn about sampled bath states.
+    assert_eq!(config.ensemble_cce, Some(true));
+    let coherence = "is the coherence of central_spin.transition";
+    let methods = [
+      (ClusterMethod::CCE, "cce", Some(50.0), 
+       format!("{}, for the thermal state of the central spin", coherence)),
+      (ClusterMethod::CCE, "cce", None, 
+       format!("{}, and starts at 1 without conditions.temperature", 
+         coherence)),
+      (ClusterMethod::APPA, "appa", None, 
+       "is the coherence of a spin-1/2, and starts at 1".to_string()),
+      (ClusterMethod::LCE, "lce", None, 
+       "is the coherence of a spin-1/2, and starts at 1".to_string()),
+    ];
+    for has_detection in [false, true]{
+      for has_state in [false, true]{
+        for drop_unpolarized in [true, false]{
+          config.detection_operator = has_detection.then_some(
+              DetectionOp::Transition(1,0));
+          config.central_spin_population = has_state.then_some(
+              CentralSpinPopulation::Thermal);
+          config.drop_unpolarized_density_matrix = Some(drop_unpolarized);
+          let names = [(has_detection, "central_spin.detection_operator"),
+            (has_state, "central_spin.density_matrix"), 
+            (!drop_unpolarized, 
+             "central_spin.drop_unpolarized_density_matrix")].iter()
+            .filter(|(is_set, _)| *is_set).map(|(_, name)| *name)
+            .collect::<Vec::<&str>>();
+          for (method, name, temperature, signal) in methods.iter(){
+            config.cluster_method = Some(method.clone());
+            config.temperature = *temperature;
+            let expected = if names.is_empty(){
+              Vec::<String>::new()
+            }else{
+              vec![format!("cluster_expansion.method = \"{}\" does not use \
+{}; the signal {}", name, names.join(" and "), signal)]
+            };
+            assert_eq!(config.warnings(), expected);
+          }
+          config.cluster_method = Some(ClusterMethod::GCCE);
+          assert_eq!(config.warnings(), Vec::<String>::new());
+        }
+      }
     }
   }
   //----------------------------------------------------------------------------

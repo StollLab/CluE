@@ -28,6 +28,13 @@ or a structure_<n>, run_<k>, or orientation directory inside of one.
 The pulse sequence and the unit of time are read from the clue_manifest.toml of
 the output. Without it, the signal is plotted against tau, with a warning.
 
+Scale of the signals
+  Signals are plotted as saved: "gcce", and "cce" with a temperature, start at
+  the zero-delay amplitude (about 0.008 for S = 1/2 at 1.2 T and 50 K), and the
+  others start at 1. With --normalize, each signal is divided by the amplitude
+  in the zero_delay.csv beside it before the real part is taken, so that all
+  start at 1 (if the sequence has no fixed delays).
+
 Options for all plots
   --font-size, --line-width (signals and contour lines), --fig-width,
   --fig-height, --dpi, and --format; --contour-levels and --contour-color are
@@ -60,6 +67,7 @@ From Python, the same options are keyword arguments:
       fig_width=5, fig_height=4)
     plot_clue.plot_directory('DIR1', kwargs_1d={'color': 'black'},
       image_format='svg')
+    plot_clue.load_signal('DIR1', normalize=True)  # also plot_directory()
 
 Requires Python 3.11 or later, numpy, pandas, and matplotlib.
 """
@@ -82,6 +90,7 @@ import numpy as np
 import pandas as pd
 
 SIGNAL_FILE = 'signal.csv'
+ZERO_DELAY_FILE = 'zero_delay.csv'
 MANIFEST_FILE = 'clue_manifest.toml'
 # An orientation directory is <output>/structure_<n>/run_<k>/ori_<...>.
 MAX_DEPTH = 3
@@ -102,6 +111,10 @@ LINE_WIDTH = 1.8
 CONTOUR_LINE_WIDTH = 1.0
 
 Y_LABEL = 'Re(signal)'
+Y_LABEL_NORMALIZED = 'Re(signal/V(0))'
+# A combined plot of signals whose scales differ by more than this factor prints
+# a hint to use --normalize.
+MAX_SCALE_RATIO = 10
 DPI = 200
 
 # The options that are not passed to Axes.plot or Axes.pcolormesh.
@@ -132,12 +145,17 @@ class Experiment:
 #-------------------------------------------------------------------------------
 @dataclass
 class Trace:
-  """A 1D signal; x is in units of `unit` seconds."""
+  """A 1D signal; x is in units of `unit` seconds.
+
+  scale is the absolute value of the signal at zero delay, or None if unknown.
+  """
   name: str
   x: np.ndarray
   y: np.ndarray
   x_label: str
   unit: float | None
+  signal_label: str = Y_LABEL
+  scale: float | None = None
 #-------------------------------------------------------------------------------
 @dataclass
 class Map:
@@ -152,6 +170,7 @@ class Map:
   x_label: str
   y_label: str
   unit: float | None
+  signal_label: str = Y_LABEL
 #-------------------------------------------------------------------------------
 def warn(message):
   print(f'warning: {message}', file=sys.stderr)
@@ -204,8 +223,27 @@ def read_experiment(manifest_file):
       experiment.steps = sequence[2]
   return experiment
 #-------------------------------------------------------------------------------
-def read_signal(directory):
-  """Return tau, tau2, and the real part of the highest-order signal."""
+def read_zero_delay(directory):
+  """Return the zero-delay amplitude (complex) and its tolerance.
+
+  Returns None if there is no zero_delay.csv.
+  """
+  file = directory/ZERO_DELAY_FILE
+  if not file.is_file():
+    return None
+  try:
+    data = pd.read_csv(file)
+    real, imag, tolerance = (float(data[column].item())
+      for column in ['re_zero_delay', 'im_zero_delay', 'tolerance'])
+  except (OSError, KeyError, ValueError) as err:
+    raise PlotError(f'cannot read {file}: {err}') from err
+  return complex(real, imag), tolerance
+#-------------------------------------------------------------------------------
+def read_signal(directory, amplitude=None):
+  """Return tau, tau2, and the real part of the highest-order signal.
+
+  With amplitude, the signal is divided by it before the real part is taken.
+  """
   file = directory/SIGNAL_FILE
   if not file.is_file():
     raise PlotError(f'there is no {SIGNAL_FILE}')
@@ -222,9 +260,17 @@ def read_signal(directory):
   if data.empty:
     raise PlotError(f'{file} has no time points')
 
-  columns = ['tau', 'tau2', f're_signal_{max(orders)}']
+  def values(column):
+    return data[column].to_numpy(dtype=float)
+
+  order = max(orders)
   try:
-    return tuple(data[column].to_numpy(dtype=float) for column in columns)
+    signal = values(f're_signal_{order}')
+    if amplitude is not None:
+      signal = ((signal + 1j*values(f'im_signal_{order}'))/amplitude).real
+    return values('tau'), values('tau2'), signal
+  except KeyError as err:
+    raise PlotError(f'{file} has no column {err}') from err
   except ValueError as err:
     raise PlotError(f'{file}: {err}') from err
 #-------------------------------------------------------------------------------
@@ -350,7 +396,7 @@ def plot_1d(trace, file, /, *, font_size=None, line_width=None, fig_width=None,
     draw_trace(ax, trace.x, trace.y, **(defaults | line))
     style_axes(ax)
     ax.set(**({'xlabel': with_unit(trace.x_label, trace.unit),
-      'ylabel': Y_LABEL} | axes))
+      'ylabel': trace.signal_label} | axes))
     fig.savefig(file, dpi=dpi)
 #-------------------------------------------------------------------------------
 def draw_contours(ax, colorbar, signal, levels, color, line_width):
@@ -412,7 +458,7 @@ def plot_2d(signal, file, /, *, contour_levels=None, contour_color=None,
       as (fig, ax):
     mesh = ax.pcolormesh(signal.x, signal.y, signal.z,
       **(defaults | mesh_options))
-    colorbar = fig.colorbar(mesh, ax=ax, label=Y_LABEL)
+    colorbar = fig.colorbar(mesh, ax=ax, label=signal.signal_label)
     draw_contours(ax, colorbar, signal, contour_levels, contour_color,
       line_width)
     ax.set(**({'xlabel': with_unit(signal.x_label, signal.unit),
@@ -441,6 +487,16 @@ def plot_all(traces, file=None, /, *, image_format='png', font_size=None,
     warn('the unit of time of some signals is unknown; the times in the '
       'combined plot are not converted to a common unit')
 
+  # A signal that is zero at zero delay has no scale.
+  scales = [trace.scale for trace in traces if trace.scale]
+  if scales and max(scales) > MAX_SCALE_RATIO*min(scales):
+    warn('the signals of the combined plot have different scales: they start '
+      f'at values from {min(scales):.2g} to {max(scales):.2g}; use --normalize '
+      '(normalize=True) to divide each by its zero-delay amplitude')
+
+  signal_labels = {trace.signal_label for trace in traces}
+  signal_label = signal_labels.pop() if len(signal_labels) == 1 else Y_LABEL
+
   same_label = len({trace.x_label for trace in traces}) == 1
 
   # The legend is below the axes, so that long directory names do not cover the
@@ -457,7 +513,8 @@ def plot_all(traces, file=None, /, *, image_format='png', font_size=None,
       draw_trace(ax, x, trace.y, **(defaults | line))
     style_axes(ax)
     x_label = traces[0].x_label if same_label else 'delay time'
-    ax.set(**({'xlabel': with_unit(x_label, unit), 'ylabel': Y_LABEL} | axes))
+    ax.set(**({'xlabel': with_unit(x_label, unit), 'ylabel': signal_label}
+      | axes))
     fig.legend(loc='outside lower center', frameon=False, fontsize='small')
 
     if file is not None:
@@ -478,7 +535,7 @@ def plot_all(traces, file=None, /, *, image_format='png', font_size=None,
     except FileExistsError:
       k += 1
 #-------------------------------------------------------------------------------
-def make_map(name, experiment, tau, tau2, signal):
+def make_map(name, experiment, tau, tau2, signal, signal_label):
   """Return the Map of a signal with both delays varied."""
   try:
     grid = pd.DataFrame({'tau': tau, 'tau2': tau2, 'signal': signal}).pivot(
@@ -493,12 +550,36 @@ def make_map(name, experiment, tau, tau2, signal):
   return Map(name, factor*grid.columns.to_numpy(),
     factor2*grid.index.to_numpy(), grid.to_numpy(),
     delay_label(factor, r'\tau'), delay_label(factor2, r'\tau_2'),
-    experiment.unit)
+    experiment.unit, signal_label)
 #-------------------------------------------------------------------------------
-def load_signal(directory):
-  """Return the highest-order signal of directory: a Trace (1D) or Map (2D)."""
+def load_signal(directory, normalize=False):
+  """Return the highest-order signal of directory: a Trace (1D) or Map (2D).
+
+  With normalize, the signal is divided by its zero-delay amplitude.
+  """
   directory = Path(directory)
-  tau, tau2, signal = read_signal(directory)
+  amplitude, scale, signal_label = None, None, Y_LABEL
+  if normalize:
+    zero_delay = read_zero_delay(directory)
+    if zero_delay is None:
+      raise PlotError(f'there is no {ZERO_DELAY_FILE}, so the scale of the '
+        'signal is unknown, and it cannot be normalized')
+    amplitude, tolerance = zero_delay
+    if not abs(amplitude) > tolerance:
+      raise PlotError(f'the zero-delay amplitude in {ZERO_DELAY_FILE} is zero '
+        f'({abs(amplitude):.2g} with the tolerance {tolerance:.2g}), so the '
+        'signal cannot be normalized')
+    scale, signal_label = 1.0, Y_LABEL_NORMALIZED
+  else:
+    # The scale is only used for a hint, so a file that is missing, or cannot be
+    # read, is no error.
+    try:
+      zero_delay = read_zero_delay(directory)
+    except PlotError:
+      zero_delay = None
+    if zero_delay is not None and abs(zero_delay[0]) > zero_delay[1]:
+      scale = abs(zero_delay[0])
+  tau, tau2, signal = read_signal(directory, amplitude)
 
   manifest_file = find_manifest(directory)
   experiment = read_experiment(manifest_file) if manifest_file else Experiment()
@@ -510,18 +591,19 @@ def load_signal(directory):
   # The "$" of a directory name would start math text in the legend.
   name = str(directory).replace('$', r'\$')
   if np.ptp(tau) > 0 and np.ptp(tau2) > 0:
-    return make_map(name, experiment, tau, tau2, signal)
+    return make_map(name, experiment, tau, tau2, signal, signal_label)
   x, label = delay_axis(experiment, tau, tau2)
-  return Trace(name, x, signal, label, experiment.unit)
+  return Trace(name, x, signal, label, experiment.unit, signal_label, scale)
 #-------------------------------------------------------------------------------
 def plot_directory(directory, kwargs_1d=None, kwargs_2d=None,
-    image_format='png'):
+    image_format='png', normalize=False):
   """Write fig_signal.<image_format> in directory; return the Trace or Map.
 
   kwargs_1d and kwargs_2d are the keyword arguments of plot_1d() and plot_2d();
-  the one for the kind of the signal is used.
+  the one for the kind of the signal is used. With normalize, the signal is
+  divided by its zero-delay amplitude.
   """
-  signal = load_signal(directory)
+  signal = load_signal(directory, normalize)
   file = Path(directory)/f'fig_signal.{image_format}'
   if isinstance(signal, Map):
     plot_2d(signal, file, **(kwargs_2d or {}))
@@ -575,6 +657,8 @@ def main():
     formatter_class=argparse.RawDescriptionHelpFormatter)
   parser.add_argument('directories', metavar='DIR', type=Path, nargs='+',
     help=f'directory with a {SIGNAL_FILE}')
+  parser.add_argument('--normalize', action='store_true',
+    help=f'divide each signal by its zero-delay amplitude ({ZERO_DELAY_FILE})')
   parser.add_argument('--contour-levels', metavar='V1,V2,...',
     type=parse_levels, help='signal values of the contour lines of 2D plots')
   parser.add_argument('--contour-color', metavar='COLOR', type=parse_color,
@@ -628,7 +712,8 @@ def main():
   failed = False
   for directory in directories.values():
     try:
-      signal = plot_directory(directory, kwargs_1d, kwargs_2d, args.format)
+      signal = plot_directory(directory, kwargs_1d, kwargs_2d, args.format,
+        args.normalize)
     except (PlotError, OSError) as err:
       print(f'error: {directory}: {err}', file=sys.stderr)
       failed = True

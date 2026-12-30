@@ -38,6 +38,7 @@ use crate::config::{
 };
 use crate::io::write_atomically;
 use crate::math::fnv1a_64;
+use crate::clue_println;
 use crate::signal::zero_delay::is_zero_delay_file;
 
 use rand_chacha::{rand_core::{RngCore,SeedableRng}, ChaCha20Rng};
@@ -1152,9 +1153,20 @@ pub struct OutputState{
   instance_outputs: Vec::<String>,
   orientation_outputs: Vec::<String>,
   structure_outputs: Vec::<String>,
+  // Not saved: the warnings that `warn_once()` has printed.
+  printed_warnings: Vec::<String>,
 }
 
 impl OutputState{
+  //----------------------------------------------------------------------------
+  /// This function prints `warning`, unless it has printed the same text
+  /// before in this run. It is for warnings that are found for each instance.
+  pub fn warn_once(&mut self, warning: String){
+    if !self.printed_warnings.contains(&warning){
+      clue_println!("Warning: {}.", warning);
+      self.printed_warnings.push(warning);
+    }
+  }
   //----------------------------------------------------------------------------
   /// This function starts the output of a run of `config` with the status
   /// `status` (from `inspect_output()`). `config` must have a seed.
@@ -1191,6 +1203,7 @@ impl OutputState{
       instance_outputs: instance_outputs(config),
       orientation_outputs: orientation_outputs(config),
       structure_outputs: structure_outputs(config),
+      printed_warnings: Vec::<String>::new(),
     };
 
     if let Some(dir) = &state.dir{
@@ -3381,11 +3394,14 @@ complete", out)));
   }
   //----------------------------------------------------------------------------
   // `run()` returns V(0) also if nothing is saved, and if the output is 
-  // loaded: the averaged zero-delay amplitude for gCCE, and 1 for CCE, whose
-  // signals start at 1.
+  // loaded: the averaged zero-delay amplitude, which is 1 for CCE without a
+  // temperature.
   #[test]
   fn test_run_returns_the_signal_at_zero_delay(){
-    for (method, changes) in [("cce", vec![]), ("gcce", GCCE.to_vec())]{
+    let infinite_temperature = ("  temperature = 50\n", "");
+    for (method, changes) in [("cce", vec![]), ("gcce", GCCE.to_vec()),
+      ("cce_infinite_temperature", vec![infinite_temperature])]
+    {
       let out = temp_dir(&format!("v0_{}", method));
       let mut changes = changes;
       changes.extend(TWO_ORIENTATIONS);
@@ -3400,7 +3416,8 @@ complete", out)));
       let (_, signal, v0) = result;
       let a = load_zero_delay(&format!("{}/{}", out, ZERO_DELAY_FILE)).unwrap()
         .amplitude;
-      assert_eq!(v0, if method == "gcce" {a} else {ONE});
+      assert_eq!(v0, a);
+      assert_eq!(v0 == ONE, method == "cce_infinite_temperature", "{}", v0);
       assert!((signal[0]/v0 - ONE).norm() < 1e-7, "{} {}", signal[0], v0);
       let _ = std::fs::remove_dir_all(&out);
     }

@@ -48,7 +48,8 @@ use crate::signal::decoherence_time::{
 };
 use crate::signal::{Signal,TauAxes,load_csv_to_vec_signals,write_vec_signals};
 use crate::signal::zero_delay::{
-  ZeroDelay,load_zero_delay,warn_if_negligible,write_zero_delay,
+  ZeroDelay,load_zero_delay,warn_if_diverged,warn_if_negligible,
+  write_zero_delay,
 };
 
 use num_complex::Complex;
@@ -74,8 +75,9 @@ pub type RunOutput = (TauAxes, Vec::<Complex::<f64>>, Complex::<f64>);
 /// highest-order signal, and V(0): `tau_axes.tau[i]` and `tau_axes.tau2[i]` 
 /// are the delays of `signal[i]`, as in the columns of the signal files.
 /// V(0) is the signal at zero delay, so `signal[i]/V(0)` is the normalized
-/// signal: the averaged zero-delay amplitude (`signal::zero_delay`) for gCCE,
-/// whose signals are raw, and 1 for the other methods.
+/// signal: the averaged zero-delay amplitude (`signal::zero_delay`), which is
+/// 1 for the methods without a temperature: APPA, LCE, and CCE if
+/// conditions.temperature is not set.
 /// V(0) can be zero within its tolerance, for example after two π/2 pulses;
 /// a warning is then printed, and dividing by V(0) is meaningless.
 pub fn run(mut config: Config) -> Result<RunOutput,CluEError>
@@ -121,8 +123,8 @@ needed.", dir);
       report_decoherence_time("Structure average", &signal, &zero_delay, 
           &config)?;
       warn_if_negligible(&zero_delay, &config);
-      let v0 = zero_delay.of_signals(&config).amplitude;
-      return Ok((tau_axes, signal.data, v0));
+      warn_if_diverged(&signal.data, &zero_delay, &config);
+      return Ok((tau_axes, signal.data, zero_delay.amplitude));
     }
     clue_println!("The signal in {} cannot be read; it is averaged again from \
 the saved instances.", dir);
@@ -171,8 +173,8 @@ the saved instances.", dir);
   warn_if_negligible(&zero_delay, &config);
 
   let signal = order_n_signals[max_size-1].data.clone();
-  let v0 = zero_delay.of_signals(&config).amplitude;
-  Ok((tau_axes, signal, v0))
+  warn_if_diverged(&signal, &zero_delay, &config);
+  Ok((tau_axes, signal, zero_delay.amplitude))
 }
 //------------------------------------------------------------------------------
 // This function loads the highest-order signal and the zero-delay amplitude 

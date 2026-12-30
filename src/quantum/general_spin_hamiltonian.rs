@@ -26,7 +26,7 @@ use crate::quantum::rotating_frame::RotatingFrame;
 use crate::quantum::tensors::HamiltonianTensors;
 
 use num_complex::Complex;
-use ndarray::{Array1,Array2};
+use ndarray::{Array1,Array2,s};
 use ndarray::linalg::kron;
 use ndarray_linalg::UPLO;
 use crate::ndarray_linalg_eigh_workaround::eigh_hermitian;
@@ -693,6 +693,30 @@ pub fn get_electron_cluster_thermal_density_matrix(
     return Err(CluEError::NoTemperature);
   };
   thermal_density_matrix_from_eig(h_eigvals, h_eigvecs, temperature)
+}
+//------------------------------------------------------------------------------
+/// This function returns ρ - (1_S/d_S) ⊗ Tr_S ρ for a state `rho` of the 
+/// central spin (the first factor, d_S = `d_s`) and a cluster; for a state 
+/// of the central spin alone, this is ρ_S - Tr(ρ_S)/d_S. 
+/// The removed part has an unpolarized central spin. An unpolarized bath 
+/// makes it commute with every propagator, so it gives a signal only through 
+/// the polarization of the bath, which a sampled bath state exaggerates
+/// (report_norm.md, 15). The rest has Tr_S = 0, and the same expectation 
+/// value of every operator O ⊗ B with Tr O = 0.
+pub fn remove_unpolarized_central_spin(rho: &CxMat, d_s: usize)
+  -> Result<CxMat,CluEError>
+{
+  let dim = rho.dim().0;
+  if d_s == 0 || dim % d_s != 0 || rho.dim().1 != dim{
+    return Err(CluEError::CentralSpinStateDoesNotFitCluster(dim, d_s));
+  }
+  let d_c = dim/d_s;
+
+  let mut rho_bath = CxMat::zeros((d_c,d_c));
+  for i in 0..d_s{
+    rho_bath += &rho.slice(s![i*d_c..(i+1)*d_c, i*d_c..(i+1)*d_c]);
+  }
+  Ok(rho - &(kron(&CxMat::eye(d_s), &rho_bath)/(d_s as f64)))
 }
 //------------------------------------------------------------------------------
 /// This function returns the initial state of an ensemble-gCCE cluster when
@@ -1473,5 +1497,54 @@ mod tests{
     // Dimension error.
     assert_eq!(get_gcce_product_density_matrix(&CxMat::eye(3), &bath_ham,
           None), Err(CluEError::CentralSpinStateDoesNotFitCluster(8,3)));
+  }
+  //----------------------------------------------------------------------------
+  // Two properties define the joint thermal state without its unpolarized 
+  // part: the trace over the central spin vanishes, and Tr[ρ (O ⊗ B)] is 
+  // unchanged for every traceless O and every B. The energies are of the 
+  // size of k_B T, so that ρ is far from a product state.
+  #[test]
+  fn test_remove_unpolarized_central_spin(){
+    use crate::quantum::cluster_operators::{spin_minus,spin_plus};
+    use ndarray_linalg::Norm;
+
+    let temperature = 1.0/(JOULES_TO_HERTZ*BOLTZMANN*0.01);
+    for d_s in [2, 3]{
+      let s = [spin_x(d_s), spin_y(d_s), spin_z(d_s)];
+      let i = [spin_x(2), spin_y(2), spin_z(2)];
+      let e = CxMat::eye(2);
+      let mut ham = kron(&kron(&s[2], &e), &e)*100.0;
+      for (k, (a1, a2, b)) in [(40.0, -25.0, 30.0), (15.0, 60.0, -15.0), 
+        (80.0, 35.0, -15.0)].into_iter().enumerate()
+      {
+        ham = ham + kron(&kron(&s[2], &i[k]), &e)*a1 
+          + kron(&kron(&s[0], &e), &i[k])*a2
+          + kron(&kron(&CxMat::eye(d_s), &i[k]), &i[k])*b;
+      }
+      let rho = thermal_density_matrix(&ham, temperature).unwrap();
+      let dropped = remove_unpolarized_central_spin(&rho, d_s).unwrap();
+
+      assert!(trace_detected(&dropped, d_s).norm() < 1e-14);
+      assert!(trace_detected(&rho, d_s).norm() > 0.1);
+      for o in [spin_z(d_s), spin_plus(d_s), spin_minus(d_s)]{
+        for row in 0..4{
+          for col in 0..4{
+            let mut b = CxMat::zeros((4,4));
+            b[[row,col]] = Complex::<f64>{re: 1.0, im: 0.0};
+            let op = kron(&o, &b);
+            let mean = |rho: &CxMat| rho.dot(&op).diag().sum();
+            assert!((mean(&dropped) - mean(&rho)).norm() < 1e-14);
+          }
+        }
+      }
+
+      // The central spin alone: ρ_S - Tr(ρ_S)/d_S.
+      let rho_s = trace_bath(&rho, d_s);
+      let expected = &rho_s - &(CxMat::eye(d_s)/(d_s as f64));
+      assert!((remove_unpolarized_central_spin(&rho_s, d_s).unwrap() 
+            - expected).norm() < 1e-14);
+    }
+    assert_eq!(remove_unpolarized_central_spin(&CxMat::eye(8), 3), 
+        Err(CluEError::CentralSpinStateDoesNotFitCluster(8,3)));
   }
 }
