@@ -19,6 +19,19 @@ NOTE:
   names.
 
 ADDED:
+  The script plot_clue.py (Python 3.11 or later with numpy, pandas, and 
+  matplotlib; pyCluE is not needed): plot_clue.py DIR [DIR ...] plots the 
+  real part of the highest-order signal of each output directory to 
+  <DIR>/fig_signal.png, against the total delay time (2 tau for a Hahn echo)
+  or, if tau and tau2 are both varied, as a color map with contour lines
+  over the two delay times. All 1D signals are plotted together in
+  fig_signals_<k>.png in the current directory. The options --mpl-1d,
+  --mpl-2d, and --mpl-all KEY=VALUE pass options to matplotlib; the options
+  --contour-levels, --contour-color, --font-size, --line-width, --fig-width,
+  --fig-height, --dpi, and --format set these for all plots. The plot
+  functions can also be imported, and take the same options as keyword
+  arguments.
+
   The key cluster_expansion.clustering.local (plan_lcce.md): local cluster
   correlation expansion (LCCE; G. Jeschke, DOI 10.21203/rs.3.rs-11846201/v1).
   It is false (default), true, or a table with the keys localizer =
