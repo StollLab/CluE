@@ -252,7 +252,7 @@ mod tests{
 rng_seed = 5\n",toml);
     let config = Config::from_toml_string(&toml).unwrap();
     assert_eq!(config.output_directory, Some(out.clone()));
-    let (_, signal_first) = crate::run(config.clone()).unwrap();
+    let (_, signal_first, _) = crate::run(config.clone()).unwrap();
 
     // There is one structure, one instance, and one orientation.
     let structure_dirs = structure_output_dirs(&out).unwrap();
@@ -271,7 +271,7 @@ rng_seed = 5\n",toml);
     // including the empty cluster's, through the checkpoint path.
     let ori_signal = format!("{}/signal.csv",ori_dir);
     std::fs::remove_file(&ori_signal).unwrap();
-    let (_, signal_second) = crate::run(config.clone()).unwrap();
+    let (_, signal_second, _) = crate::run(config.clone()).unwrap();
     assert_eq!(signal_first, signal_second);
     assert!(std::path::Path::new(&ori_signal).exists());
 

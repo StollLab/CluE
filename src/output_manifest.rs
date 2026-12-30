@@ -38,6 +38,7 @@ use crate::config::{
 };
 use crate::io::write_atomically;
 use crate::math::fnv1a_64;
+use crate::signal::zero_delay::is_zero_delay_file;
 
 use rand_chacha::{rand_core::{RngCore,SeedableRng}, ChaCha20Rng};
 use rand_distr::{Distribution,Uniform};
@@ -802,9 +803,9 @@ fn completeness(manifest: &Manifest, config: &Config, dir: &str)
   let ori_outputs = orientation_outputs(config);
   let struct_outputs = structure_outputs(config);
 
-  let mut complete = [RNG_SEED_FILE, SIGNAL_FILE, STRUCTURES_FILE, 
-    ZERO_DELAY_FILE].iter()
-    .all(|file| Path::new(dir).join(file).is_file());
+  let mut complete = [RNG_SEED_FILE, SIGNAL_FILE, STRUCTURES_FILE].iter()
+    .all(|file| Path::new(dir).join(file).is_file())
+    && is_zero_delay_file(&Path::new(dir).join(ZERO_DELAY_FILE));
 
   let mut summaries = Vec::<ResumeSummary>::new();
   // New structures get the numbers after the recorded ones, in input order,
@@ -850,7 +851,8 @@ fn completeness(manifest: &Manifest, config: &Config, dir: &str)
     if instances_complete < number_runs 
       || record.sources() != source_records(structure)
       || !Path::new(dir).join(&record.id).join(SIGNAL_FILE).is_file()
-      || !Path::new(dir).join(&record.id).join(ZERO_DELAY_FILE).is_file()
+      || !is_zero_delay_file(&Path::new(dir).join(&record.id)
+          .join(ZERO_DELAY_FILE))
       || !structure_files_are_written(record, &struct_outputs, 
           &Path::new(dir).join(&record.id))
     {
@@ -874,15 +876,15 @@ fn completeness(manifest: &Manifest, config: &Config, dir: &str)
 // complete, was written with at least the outputs `inst_outputs`, its 
 // files are present, and, if orientation directories are requested, each
 // orientation is complete with at least the outputs `ori_outputs`.
-// The zero-delay file is checked by name, since outputs written before it
-// existed do not record it.
+// The zero-delay file is read, since outputs written before it existed do not
+// record it, and those of its first version have no tolerance.
 fn instance_is_complete(instance: &InstanceRecord, inst_outputs: &[String],
     ori_outputs: &[String], instance_dir: &Path) -> bool
 {
   instance.complete
     && is_subset(inst_outputs, &instance.outputs)
     && files_exist(&instance.files, instance_dir)
-    && instance_dir.join(ZERO_DELAY_FILE).is_file()
+    && is_zero_delay_file(&instance_dir.join(ZERO_DELAY_FILE))
     && (!inst_outputs.iter().any(|o| o == OUT_ORIENTATION_SIGNALS)
         || (instance.orientations.len() == instance.orientation_seeds.len()
           && instance.orientations.iter()
@@ -1551,6 +1553,11 @@ mod tests{
      "vector_grid = [[0.67436015, 0.67436015, 0.3007936, 0.5], \
 [0.0, 0.0, 1.0, 0.5]]"),
   ];
+  // The settings of the 1omp gCCE input 
+  // (assets/1omp_K26R1_0.003228966616048703_gcce.toml): S+ in the eigen frame.
+  const GCCE: [(&str,&str); 2] = [("method = \"cce\"", "method = \"gcce\""),
+    ("g_matrix.values", "detection_operator = [[0.0,1.0],[0.0,0.0]]\n  \
+g_matrix.values")];
   //----------------------------------------------------------------------------
   // This function returns a path for test `name` under the system temp 
   // directory; nothing exists at the path.
@@ -1642,7 +1649,7 @@ mod tests{
     let config = small_config(&out, 
         "number_runs = 2\nrng_seed = 11\ncluster_batch_size = 4", 
         &[RANDOM[0], AUX]);
-    let (_, signal) = crate::run(config.clone()).unwrap();
+    let (_, signal, _) = crate::run(config.clone()).unwrap();
 
     // 1. Each instance has its own directory and checkpoints, and the 
     // average is over both instances (N04).
@@ -1670,7 +1677,7 @@ mod tests{
     // 2. A complete output is loaded, without calculations.
     assert_eq!(inspect_output(&config), Ok(OutputStatus::Complete(out.clone())));
     let before = tree_snapshot(&out);
-    let (_, signal_again) = crate::run(config.clone()).unwrap();
+    let (_, signal_again, _) = crate::run(config.clone()).unwrap();
     assert_eq!(signal, signal_again);
     assert_eq!(before, tree_snapshot(&out));
 
@@ -1689,7 +1696,7 @@ mod tests{
       },
       other => panic!("expected Resume, got {:?}", other),
     }
-    let (_, signal_resumed) = crate::run(config.clone()).unwrap();
+    let (_, signal_resumed, _) = crate::run(config.clone()).unwrap();
     assert_eq!(signal, signal_resumed);
     assert!(Path::new(&ori_signal).is_file());
     assert_eq!(top, read_signals(&format!("{}/{}", out, SIGNAL_FILE)));
@@ -1706,7 +1713,7 @@ mod tests{
     assert_eq!(config.rng_seed, None);
     assert_eq!(inspect_output(&config), Ok(OutputStatus::New(out.clone())));
 
-    let (_, signal) = crate::run(config.clone()).unwrap();
+    let (_, signal, _) = crate::run(config.clone()).unwrap();
     let seed = std::fs::read_to_string(format!("{}/{}", out, RNG_SEED_FILE))
       .unwrap().trim().parse::<u64>().unwrap();
     assert!(seed <= i64::MAX as u64);
@@ -1744,12 +1751,12 @@ mod tests{
       other => panic!("expected Resume, got {:?}", other),
     }
     let instance_1 = tree_snapshot(&instance_dir(&out_a, 1));
-    let (_, resumed) = crate::run(config_2).unwrap();
+    let (_, resumed, _) = crate::run(config_2).unwrap();
     assert_eq!(instance_1, tree_snapshot(&instance_dir(&out_a, 1)));
 
     let fresh_config = small_config(&out_b, "number_runs = 2\nrng_seed = 3", 
         &RANDOM);
-    let (_, fresh) = crate::run(fresh_config).unwrap();
+    let (_, fresh, _) = crate::run(fresh_config).unwrap();
     assert_eq!(resumed, fresh);
 
     let _ = std::fs::remove_dir_all(&out_a);
@@ -1837,7 +1844,7 @@ build uses"));
     let out = temp_dir("methyl");
     let without = small_config(&out, "rng_seed = 2", 
         &[("methyl_partitions = true","methyl_partitions = false")]);
-    let (_, signal) = crate::run(without).unwrap();
+    let (_, signal, _) = crate::run(without).unwrap();
     let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
     let methyl_dir = format!("{}/{}", ori_dir, 
         crate::config::SAVE_FILE_METHYL_PARTITIONS);
@@ -1847,7 +1854,7 @@ build uses"));
     assert_eq!(with.write_methyl_partitions, Some(true));
     assert!(matches!(inspect_output(&with), 
           Ok(OutputStatus::Resume(..))));
-    let (_, signal_with) = crate::run(with.clone()).unwrap();
+    let (_, signal_with, _) = crate::run(with.clone()).unwrap();
     assert_eq!(signal, signal_with);
     assert!(std::fs::read_dir(&methyl_dir).unwrap().count() > 0);
     assert_eq!(inspect_output(&with), Ok(OutputStatus::Complete(out.clone())));
@@ -1887,7 +1894,7 @@ build uses"));
     let changes = [RANDOM[0], TWO_ORIENTATIONS[0], 
       TWO_ORIENTATIONS[1]];
     let config = small_config(&out, "rng_seed = 8", &changes);
-    let (_, signal) = crate::run(config.clone()).unwrap();
+    let (_, signal, _) = crate::run(config.clone()).unwrap();
 
     let dirs = orientation_dirs(&instance_dir(&out, 1));
     assert_eq!(dirs.len(), 2);
@@ -1900,7 +1907,7 @@ build uses"));
     let ori_signal = format!("{}/{}", dirs[1], SIGNAL_FILE);
     std::fs::remove_file(&ori_signal).unwrap();
     let first = tree_snapshot(&dirs[0]);
-    let (_, signal_again) = crate::run(config).unwrap();
+    let (_, signal_again, _) = crate::run(config).unwrap();
     assert_eq!(read_signals(&ori_signal), signals[1]);
     assert_eq!(first, tree_snapshot(&dirs[0]));
     assert_eq!(signal, signal_again);
@@ -1947,7 +1954,7 @@ build uses"));
         ("partition_table = true","partition_table = false"),
         ("methyl_partitions = true","methyl_partitions = false")]);
     assert!(orientation_outputs(&config).is_empty());
-    let (_, signal) = crate::run(config.clone()).unwrap();
+    let (_, signal, _) = crate::run(config.clone()).unwrap();
     let dir_1 = instance_dir(&out, 1);
     assert!(std::fs::read_dir(&dir_1).unwrap().flatten()
         .all(|e| !e.file_name().to_string_lossy()
@@ -1960,7 +1967,7 @@ build uses"));
     edit_manifest(&out, |m| m.structures[0].instances[0].complete = false);
     std::fs::remove_file(format!("{}/{}", dir_1, SIGNAL_FILE)).unwrap();
     assert!(matches!(inspect_output(&config), Ok(OutputStatus::Resume(..))));
-    let (_, signal_again) = crate::run(config.clone()).unwrap();
+    let (_, signal_again, _) = crate::run(config.clone()).unwrap();
     assert_eq!(signal, signal_again);
     assert_eq!(inspect_output(&config), Ok(OutputStatus::Complete(out.clone())));
 
@@ -2051,7 +2058,7 @@ input has errors".to_string()));
     let out = temp_dir("batches");
     let config = small_config(&out, "rng_seed = 9\ncluster_batch_size = 4", 
         &[AUX]);
-    let (_, signal) = crate::run(config.clone()).unwrap();
+    let (_, signal, _) = crate::run(config.clone()).unwrap();
     let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
     let batch = format!("{}/auxiliary_signals/cluster_size_2_batch_1.csv", 
         ori_dir);
@@ -2069,7 +2076,7 @@ input has errors".to_string()));
     assert_eq!(inspect_output(&other_batch_size), 
         Err(CluEError::OutputBatchSizeMismatch(out.clone(), 4, 5)));
 
-    let (_, signal_again) = crate::run(config.clone()).unwrap();
+    let (_, signal_again, _) = crate::run(config.clone()).unwrap();
     assert_eq!(signal, signal_again);
     assert_eq!(std::fs::read_to_string(&batch).unwrap(), full_batch);
 
@@ -2588,7 +2595,7 @@ number_runs");
         &[("methyl_partitions = true", 
            "methyl_partitions = true\n  sans_spin_signals = true")]);
     let tau_axes = TauAxes::from_config(&config).unwrap();
-    let (returned_axes, signal) = crate::run(config.clone()).unwrap();
+    let (returned_axes, signal, _) = crate::run(config.clone()).unwrap();
     assert_eq!(returned_axes, tau_axes);
     assert_eq!(tau_axes.tau.len(), signal.len());
     assert_eq!(tau_axes.tau.len(), config.get_total_number_timesteps());
@@ -2653,7 +2660,7 @@ re_signal_1,im_signal_1,re_signal_2,im_signal_2\n"),
     }
 
     // A complete output returns the same time columns and signal.
-    let (axes_again, signal_again) = crate::run(config).unwrap();
+    let (axes_again, signal_again, _) = crate::run(config).unwrap();
     assert_eq!(axes_again, tau_axes);
     assert_eq!(signal_again, signal);
 
@@ -2668,7 +2675,7 @@ re_signal_1,im_signal_1,re_signal_2,im_signal_2\n"),
     let out = temp_dir("edited_time_columns");
     let config = small_config(&out, "number_runs = 1\nrng_seed = 6", &[]);
     let tau_axes = TauAxes::from_config(&config).unwrap();
-    let (_, signal) = crate::run(config.clone()).unwrap();
+    let (_, signal, _) = crate::run(config.clone()).unwrap();
 
     let run_signal = format!("{}/{}", instance_dir(&out, 1), SIGNAL_FILE);
     let top_signal = format!("{}/{}", out, SIGNAL_FILE);
@@ -2685,7 +2692,7 @@ re_signal_1,im_signal_1,re_signal_2,im_signal_2\n"),
       assert_eq!(load_csv_to_vec_signals(file).unwrap().0, Some(edited));
     }
 
-    let (axes_again, signal_again) = crate::run(config).unwrap();
+    let (axes_again, signal_again, _) = crate::run(config).unwrap();
     assert_eq!(axes_again, tau_axes);
     assert_eq!(signal_again, signal);
     assert_eq!(std::fs::read_to_string(&run_signal).unwrap(), run_text);
@@ -2714,7 +2721,7 @@ g_matrix.values")]);
     let n1 = config.get_tau_axis().unwrap().len();
     assert_eq!(config.get_total_number_timesteps(), n1*3);
     let tau_axes = TauAxes::from_config(&config).unwrap();
-    let (returned_axes, signal) = crate::run(config).unwrap();
+    let (returned_axes, signal, _) = crate::run(config).unwrap();
     assert_eq!(returned_axes, tau_axes);
     assert_eq!(signal.len(), n1*3);
     assert_eq!(tau_axes.tau.len(), n1*3);
@@ -2892,7 +2899,7 @@ g_matrix.values")]);
     let toml = output_toml(&out, "number_runs = 2\nrng_seed = 3", &[]);
     let mut config = Config::from_toml_string(&toml).unwrap();
     config.set_tau_axis().unwrap();
-    let (_, signal) = crate::run(config.clone()).unwrap();
+    let (_, signal, _) = crate::run(config.clone()).unwrap();
     let file = format!("{}/structure_1/primary_cell.pdb", out);
     let written = std::fs::read(&file).unwrap();
     assert!(!written.is_empty());
@@ -2928,7 +2935,7 @@ g_matrix.values")]);
       assert!(check_output_line(&toml, "primary_cell_check")
           .starts_with(&format!("output {}: a run resumes: 2 of 2 instances \
 complete", out)));
-      let (_, signal_again) = crate::run(config.clone()).unwrap();
+      let (_, signal_again, _) = crate::run(config.clone()).unwrap();
       assert_eq!(signal_again, signal);
       assert_eq!(std::fs::read(&file).unwrap(), written);
       assert_eq!(read_manifest(&out).unwrap().unwrap().structures[0].outputs,
@@ -2977,8 +2984,8 @@ complete", out)));
       assert_eq!(instance_outputs(&off), vec![key.to_string()]);
       assert_eq!(instance_outputs(&on), vec![OUT_ORIENTATION_SIGNALS]);
 
-      let (_, signal_off) = crate::run(off.clone()).unwrap();
-      let (_, signal_on) = crate::run(on.clone()).unwrap();
+      let (_, signal_off, _) = crate::run(off.clone()).unwrap();
+      let (_, signal_on, _) = crate::run(on.clone()).unwrap();
       assert_eq!(signal_off, signal_on, "{}", key);
 
       // Only the output of the switch, without signal.csv and 
@@ -3014,7 +3021,7 @@ complete", out)));
     let none = output_config(&out, run, &off_except(&[]));
     assert!(orientation_outputs(&none).is_empty());
     assert!(instance_outputs(&none).is_empty());
-    let (_, signal_none) = crate::run(none.clone()).unwrap();
+    let (_, signal_none, _) = crate::run(none.clone()).unwrap();
     assert!(orientation_dirs(&instance_dir(&out, 1)).is_empty());
 
     // The output of a run with all switches off is resumed, not complete,
@@ -3035,7 +3042,7 @@ complete", out)));
     let out = temp_dir("ori_signal_only");
     let config = output_config(&out, run, &off_except(&[
         "orientation_signals = true"]));
-    let (_, signal) = crate::run(config).unwrap();
+    let (_, signal, _) = crate::run(config).unwrap();
     assert_eq!(signal, signal_none);
     let dirs = orientation_dirs(&instance_dir(&out, 1));
     assert_eq!(entry_names(&dirs[0]), vec![SIGNAL_FILE, ZERO_DELAY_FILE]);
@@ -3046,7 +3053,7 @@ complete", out)));
     let out = temp_dir("ori_aux_resume");
     let config = output_config(&out, run, &off_except(&[
         "auxiliary_signals = true"]));
-    let (_, signal) = crate::run(config.clone()).unwrap();
+    let (_, signal, _) = crate::run(config.clone()).unwrap();
     let dir_1 = instance_dir(&out, 1);
     edit_manifest(&out, |m| m.structures[0].instances[0].complete = false);
     std::fs::remove_file(format!("{}/{}", dir_1, SIGNAL_FILE)).unwrap();
@@ -3058,7 +3065,7 @@ complete", out)));
       other => panic!("expected Resume, got {:?}", other),
     }
     let batches = tree_snapshot(&orientation_dirs(&dir_1)[0]);
-    let (_, signal_again) = crate::run(config.clone()).unwrap();
+    let (_, signal_again, _) = crate::run(config.clone()).unwrap();
     assert_eq!(signal, signal_again);
     assert_eq!(batches, tree_snapshot(&orientation_dirs(&dir_1)[0]));
     assert_eq!(inspect_output(&config), Ok(OutputStatus::Complete(out.clone())));
@@ -3085,7 +3092,7 @@ complete", out)));
       let mut lines = base.to_vec();
       lines.extend_from_slice(switches);
       let config = output_config(&out, run, &lines);
-      let (_, signal) = crate::run(config).unwrap();
+      let (_, signal, _) = crate::run(config).unwrap();
       let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
       let mut names = dirs.to_vec();
       names.push(SIGNAL_FILE);
@@ -3139,7 +3146,7 @@ complete", out)));
     lines.extend_from_slice(cases[2].0);
     let resumed = output_config(out, run, &lines);
     assert!(matches!(inspect_output(&resumed), Ok(OutputStatus::Resume(..))));
-    let (_, signal) = crate::run(resumed.clone()).unwrap();
+    let (_, signal, _) = crate::run(resumed.clone()).unwrap();
     assert_eq!(signal, signals[2]);
     assert_eq!(tree_snapshot(&ori_dir).into_iter()
         .filter(|(f,_)| f != SIGNAL_FILE && f != ZERO_DELAY_FILE)
@@ -3170,7 +3177,7 @@ complete", out)));
     crate::run(config.clone()).unwrap();
 
     let read = |dir: &str| load_zero_delay(
-        &format!("{}/{}", dir, ZERO_DELAY_FILE)).unwrap();
+        &format!("{}/{}", dir, ZERO_DELAY_FILE)).unwrap().amplitude;
     let structure_dir = format!("{}/structure_1", out);
     for k in 1..=2{
       let run_dir = instance_dir(&out, k);
@@ -3229,6 +3236,174 @@ complete", out)));
     assert_eq!(inspect_output(&config), Ok(OutputStatus::Complete(out.clone())));
 
     let _ = std::fs::remove_dir_all(&out);
+  }
+  //----------------------------------------------------------------------------
+  // A zero-delay file without the column `tolerance`, as commit 3f572da wrote
+  // it, cannot be loaded. --check must then say that a run resumes, whichever
+  // directory has the file; the run writes the same files again.
+  #[test]
+  fn test_check_reads_the_zero_delay_files(){
+    let out = temp_dir("zero_delay_check");
+    let run_keys = "number_runs = 2\nrng_seed = 5";
+    let config = small_config(&out, run_keys, &[]);
+    crate::run(config.clone()).unwrap();
+    let input_file = format!("{}.toml", out);
+    std::fs::write(&input_file, small_toml(&out, run_keys, &[])).unwrap();
+    let check = || crate::check(CommandLineInput::new(vec![
+          "clue_oxide".into(), "-c".into(), input_file.clone()]).unwrap())
+      .output.unwrap().unwrap();
+    let complete = OutputStatus::Complete(out.clone());
+    assert_eq!(check(), complete);
+
+    let without_manifest = |files: Vec::<(String,Vec::<u8>)>| files.into_iter()
+      .filter(|(f,_)| f != MANIFEST_FILE).collect::<Vec::<_>>();
+    let before = without_manifest(tree_snapshot(&out));
+    let remove_tolerance = |file: &str|{
+      let text = std::fs::read_to_string(file).unwrap();
+      let old = text.lines().map(|line| line.rsplit_once(',').unwrap().0)
+        .collect::<Vec::<&str>>().join("\n");
+      assert!(old.starts_with("re_zero_delay,im_zero_delay\n"), "{}", old);
+      std::fs::write(file, old).unwrap();
+    };
+
+    let instance = instance_dir(&out, 2);
+    let all = list_files(&out, None).unwrap().iter()
+      .filter(|f| f.ends_with(ZERO_DELAY_FILE))
+      .map(|f| format!("{}/{}", out, f)).collect::<Vec::<String>>();
+    // Top level, structure, two instances, one orientation each.
+    assert_eq!(all.len(), 6);
+    for (files, instances_complete) in [
+      (vec![format!("{}/{}", out, ZERO_DELAY_FILE)], 2),
+      (vec![format!("{}/structure_1/{}", out, ZERO_DELAY_FILE)], 2),
+      (vec![format!("{}/{}", instance, ZERO_DELAY_FILE)], 1),
+      (all, 0),
+    ]{
+      files.iter().for_each(|f| remove_tolerance(f));
+      match check(){
+        OutputStatus::Resume(_, summaries) => assert_eq!(
+            summaries[0].instances_complete, instances_complete, "{:?}", files),
+        other => panic!("expected Resume for {:?}, got {:?}", files, other),
+      }
+      crate::run(config.clone()).unwrap();
+      assert_eq!(without_manifest(tree_snapshot(&out)), before);
+      assert_eq!(check(), complete);
+    }
+
+    let _ = std::fs::remove_file(&input_file);
+    let _ = std::fs::remove_dir_all(&out);
+  }
+  //----------------------------------------------------------------------------
+  // The amplitude of several structures is averaged with their weights, like
+  // the signal. In the second structure, the coordinates (x, y, z) are 
+  // (y, z, x): the molecule is rotated relative to the field, so the 
+  // anisotropic g gives another amplitude.
+  #[test]
+  fn test_zero_delay_of_weighted_structures(){
+    let out = temp_dir("zero_delay_weights");
+    let files_dir = format!("{}_files", out);
+    let _ = std::fs::remove_dir_all(&files_dir);
+    std::fs::create_dir_all(&files_dir).unwrap();
+    let pdb = std::fs::read_to_string(
+        "assets/1omp_K26R1_0.003228966616048703.pdb").unwrap();
+    let rotated = pdb.lines().map(|line|{
+      if line.starts_with("ATOM") || line.starts_with("HETATM"){
+        // x, y, z are the columns 31-38, 39-46, 47-54.
+        format!("{}{}{}{}", &line[..30], &line[38..54], &line[30..38], 
+            &line[54..])
+      }else{
+        line.to_string()
+      }
+    }).collect::<Vec::<String>>().join("\n");
+    let (file_a, file_b) = (format!("{}/a.pdb", files_dir), 
+        format!("{}/b.pdb", files_dir));
+    std::fs::write(&file_a, pdb).unwrap();
+    std::fs::write(&file_b, rotated).unwrap();
+
+    let files = format!("file = [{{file = '{}', weight = 1.0}}, \
+{{file = '{}', weight = 3.0}}]", file_a, file_b);
+    let config = small_config(&out, "rng_seed = 5", &[GCCE[0], GCCE[1],
+        ("file = \"assets/1omp_K26R1_0.003228966616048703.pdb\"", &files)]);
+    let (_, _, v0) = crate::run(config).unwrap();
+
+    let read = |dir: &str| load_zero_delay(
+        &format!("{}/{}{}", out, dir, ZERO_DELAY_FILE)).unwrap();
+    let (a, b, top) = (read("structure_1/"), read("structure_2/"), read(""));
+    assert!((a.amplitude - b.amplitude).norm() > 1e-4*a.amplitude.norm(), 
+        "{:?} {:?}", a, b);
+    assert!((top.amplitude - (a.amplitude + b.amplitude*3.0)/4.0).norm() 
+        < 1e-15);
+    assert!((top.tolerance - (a.tolerance + b.tolerance*3.0)/4.0).abs()
+        < 1e-20);
+    assert_eq!(v0, top.amplitude);
+
+    let _ = std::fs::remove_dir_all(&out);
+    let _ = std::fs::remove_dir_all(&files_dir);
+  }
+  //----------------------------------------------------------------------------
+  // A gCCE output with one orientation of instance 1 and the average of 
+  // instance 2 missing is resumed with the same signals and amplitudes. The 
+  // bath states are sampled, so every orientation has another signal.
+  #[test]
+  fn test_resume_of_a_partly_finished_gcce_output(){
+    let out = temp_dir("resume_gcce");
+    let thermal = ("position =", "density_matrix = \"thermal\"\n  position =");
+    let config = small_config(&out, "number_runs = 2\nrng_seed = 5", &[
+        GCCE[0], GCCE[1], RANDOM[0], TWO_ORIENTATIONS[0], TWO_ORIENTATIONS[1],
+        thermal]);
+    let result = crate::run(config.clone()).unwrap();
+    let without_manifest = |files: Vec::<(String,Vec::<u8>)>| files.into_iter()
+      .filter(|(f,_)| f != MANIFEST_FILE).collect::<Vec::<_>>();
+    let before = without_manifest(tree_snapshot(&out));
+    let mut signals = (1..=2).flat_map(|k| orientation_dirs(
+          &instance_dir(&out, k)))
+      .map(|dir| std::fs::read(format!("{}/{}", dir, SIGNAL_FILE)).unwrap())
+      .collect::<Vec::<_>>();
+    signals.sort();
+    signals.dedup();
+    assert_eq!(signals.len(), 4);
+
+    std::fs::remove_file(format!("{}/{}", 
+          orientation_dirs(&instance_dir(&out, 1))[1], SIGNAL_FILE)).unwrap();
+    std::fs::remove_file(format!("{}/{}", instance_dir(&out, 2), SIGNAL_FILE))
+      .unwrap();
+    match inspect_output(&config){
+      Ok(OutputStatus::Resume(_, summaries)) => {
+        assert_eq!(summaries[0].instances_complete, 0);
+        assert_eq!(summaries[0].orientations_complete, 3);
+      },
+      other => panic!("expected Resume, got {:?}", other),
+    }
+    assert_eq!(crate::run(config.clone()).unwrap(), result);
+    assert_eq!(without_manifest(tree_snapshot(&out)), before);
+    assert_eq!(inspect_output(&config), Ok(OutputStatus::Complete(out.clone())));
+
+    let _ = std::fs::remove_dir_all(&out);
+  }
+  //----------------------------------------------------------------------------
+  // `run()` returns V(0) also if nothing is saved, and if the output is 
+  // loaded: the averaged zero-delay amplitude for gCCE, and 1 for CCE, whose
+  // signals start at 1.
+  #[test]
+  fn test_run_returns_the_signal_at_zero_delay(){
+    for (method, changes) in [("cce", vec![]), ("gcce", GCCE.to_vec())]{
+      let out = temp_dir(&format!("v0_{}", method));
+      let mut changes = changes;
+      changes.extend(TWO_ORIENTATIONS);
+      let saved = small_config(&out, "rng_seed = 5", &changes);
+      let not_saved = small_config("", "rng_seed = 5", &changes);
+      let result = crate::run(not_saved).unwrap();
+      assert_eq!(crate::run(saved.clone()).unwrap(), result);
+      assert_eq!(inspect_output(&saved), Ok(OutputStatus::Complete(
+              out.clone())));
+      assert_eq!(crate::run(saved).unwrap(), result);
+
+      let (_, signal, v0) = result;
+      let a = load_zero_delay(&format!("{}/{}", out, ZERO_DELAY_FILE)).unwrap()
+        .amplitude;
+      assert_eq!(v0, if method == "gcce" {a} else {ONE});
+      assert!((signal[0]/v0 - ONE).norm() < 1e-7, "{} {}", signal[0], v0);
+      let _ = std::fs::remove_dir_all(&out);
+    }
   }
   //----------------------------------------------------------------------------
 }

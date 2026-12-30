@@ -4,6 +4,7 @@ use clue_oxide::config::Config;
 use clue_oxide::io::FromTOMLString;
 use clue_oxide::run;
 use clue_oxide::signal::load_csv_to_vec_signals;
+use clue_oxide::signal::zero_delay::load_zero_delay;
 
 use num_complex::Complex;
 use std::f64::consts::PI;
@@ -61,15 +62,28 @@ impl Input<'_>{
     Config::from_toml_string(&toml).unwrap()
   }
   //----------------------------------------------------------------------------
-  // The signals of orders 0, 1, ... of a run into an empty directory.
+  // The signals of orders 0, 1, ... of a run into an empty directory. The
+  // gCCE signals are divided by the zero-delay amplitude, so that they start
+  // at 1 like those of CCE.
   fn signals(&self) -> Vec::<Data>{
+    self.signals_and_amplitude().0
+  }
+  //----------------------------------------------------------------------------
+  // The result of `signals()` and the amplitude by which it was divided.
+  fn signals_and_amplitude(&self) -> (Vec::<Data>, Complex::<f64>){
     let dir = self.directory();
     let _ = std::fs::remove_dir_all(&dir);
     run(self.config()).unwrap();
     let (_, signals) = load_csv_to_vec_signals(
         &format!("{}/signal.csv", dir)).unwrap();
+    let zero_delay = load_zero_delay(&format!("{}/zero_delay.csv", dir))
+      .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    signals.into_iter().map(|s| s.data).collect()
+    let v0 = match self.method{
+      "gcce" => zero_delay.amplitude,
+      _ => Complex::new(1.0, 0.0),
+    };
+    (signals.into_iter().map(|s| s.scale(1.0/v0).data).collect(), v0)
   }
   //----------------------------------------------------------------------------
 }
@@ -184,7 +198,10 @@ fn int_test_sense_of_rotation_with_a_polarized_bath(){
 //------------------------------------------------------------------------------
 // The frame has one frequency for all orientations, by default the mean of
 // the resonance frequencies, so the g-anisotropy stays in the FID: with two
-// orientations of equal weight, the bare signal is cos(πΔν t).
+// orientations of equal weight, the bare signal is 
+// (a_0 exp(iπΔν t) + a_1 exp(-iπΔν t))/(a_0 + a_1). The amplitudes a_i of the
+// orientations are 1 for CCE, which gives cos(πΔν t). For gCCE, they follow
+// the polarization of the electron, tanh(hν_i/(2 k_B T))/2.
 // The g-matrix is that of the nitroxide; its axes come from the structure, 
 // so ν_i is measured from the lab-frame signal of each orientation.
 #[test]
@@ -196,12 +213,13 @@ fn int_test_default_frequency_is_the_mean_over_orientations(){
     ("radius = 300", "radius = 8")];
 
   for method in ["cce", "gcce"]{
-    let lab = vectors.iter().map(|v|{
+    let (lab, amplitudes): (Vec::<Data>, Data) = vectors.iter().map(|v|{
       let new = format!("  grid = \"vector\"\n  vector = {}", v);
-      Input{name: "one_orientation", method, g_matrix: ANISOTROPIC, 
-        frequency: Some(0.0), edits: &[small[0], small[1], (vector, &new)]}
-        .signals().remove(0)
-    }).collect::<Vec::<Data>>();
+      let (mut signals, amplitude) = Input{name: "one_orientation", method, 
+        g_matrix: ANISOTROPIC, frequency: Some(0.0), 
+        edits: &[small[0], small[1], (vector, &new)]}.signals_and_amplitude();
+      (signals.remove(0), amplitude)
+    }).unzip();
 
     let new = "  grid = \"vector_grid\"\n  vector_grid = \
 [[1.0, 0.0, 0.0, 0.5], [0.0, 0.0, 1.0, 0.5]]";
@@ -213,8 +231,14 @@ fn int_test_default_frequency_is_the_mean_over_orientations(){
     let delta_nu = (lab[0][1]*lab[1][1].conj()).arg()/(2.0*PI*DT);
     println!("{}: Δν = {} MHz", method, delta_nu*1e-6);
     assert!(delta_nu.abs() > 1e6);
-    let expected = (0..301).map(|n| Complex::new(
-          (PI*delta_nu*(n as f64)*DT).cos(), 0.0)).collect::<Data>();
+    if method == "gcce"{
+      // The polarizations differ by Δν/ν in the limit hν << k_B T.
+      let ratio = (amplitudes[0]/amplitudes[1] - 1.0).re;
+      assert!((ratio*33.6e9/delta_nu - 1.0).abs() < 1e-2, "{}", ratio);
+    }
+    let expected = phase(0.5*delta_nu).iter().map(|p| 
+        (amplitudes[0]*p + amplitudes[1]*p.conj())
+        /(amplitudes[0] + amplitudes[1])).collect::<Data>();
     let difference = rmsd(&averaged, &expected);
     assert!(difference < 1e-6, "{}: {}", method, difference);
   }
@@ -230,7 +254,7 @@ fn int_test_resumed_run_uses_the_recorded_frequency(){
   let _ = std::fs::remove_dir_all(&dir);
   let mut config = input.config();
   config.rng_seed = Some(7);
-  let (_, first) = run(config.clone()).unwrap();
+  let (_, first, _) = run(config.clone()).unwrap();
   assert!(first.iter().all(|v| (v - 1.0).norm() < 1e-9));
 
   // Another recorded frequency shows that it is read. The second instance
@@ -246,7 +270,7 @@ fn int_test_resumed_run_uses_the_recorded_frequency(){
           "rotating_frame_frequency = {:?}", recorded - offset))).unwrap();
 
   config.number_runs = Some(2);
-  let (_, both) = run(config).unwrap();
+  let (_, both, _) = run(config).unwrap();
   let _ = std::fs::remove_dir_all(&dir);
   let expected = phase(offset).iter().map(|p| (p + 1.0)*0.5)
     .collect::<Data>();

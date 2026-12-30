@@ -47,9 +47,15 @@ use crate::signal::decoherence_time::{
   report_decoherence_time, report_if_no_decoherence_time,
 };
 use crate::signal::{Signal,TauAxes,load_csv_to_vec_signals,write_vec_signals};
-use crate::signal::zero_delay::write_zero_delay;
+use crate::signal::zero_delay::{
+  ZeroDelay,load_zero_delay,warn_if_negligible,write_zero_delay,
+};
 
 use num_complex::Complex;
+
+/// `RunOutput` is what `run()` returns: the time columns, the highest-order
+/// signal, and V(0).
+pub type RunOutput = (TauAxes, Vec::<Complex::<f64>>, Complex::<f64>);
 
 /// This function follows the config instruction to central simulate spin 
 /// decoherence.
@@ -64,11 +70,15 @@ use num_complex::Complex;
 /// If the output is saved, everything printed during the run is also 
 /// appended to `<output>/output_log.txt` (`output_log`); the caller ends 
 /// the log with `output_log::finish()`.
-/// It returns the time columns of the run (`TauAxes`, in units.time) and
-/// the highest-order signal: `tau_axes.tau[i]` and `tau_axes.tau2[i]` are
-/// the delays of `signal[i]`, as in the columns of the signal files.
-pub fn run(mut config: Config) 
-  -> Result<( TauAxes, Vec::<Complex::<f64>> ),CluEError>
+/// It returns the time columns of the run (`TauAxes`, in units.time), the
+/// highest-order signal, and V(0): `tau_axes.tau[i]` and `tau_axes.tau2[i]` 
+/// are the delays of `signal[i]`, as in the columns of the signal files.
+/// V(0) is the signal at zero delay, so `signal[i]/V(0)` is the normalized
+/// signal: the averaged zero-delay amplitude (`signal::zero_delay`) for gCCE,
+/// whose signals are raw, and 1 for the other methods.
+/// V(0) can be zero within its tolerance, for example after two π/2 pulses;
+/// a warning is then printed, and dividing by V(0) is meaningless.
+pub fn run(mut config: Config) -> Result<RunOutput,CluEError>
 {
 
   // Report missing settings and files before any work is done.
@@ -101,13 +111,18 @@ pub fn run(mut config: Config)
   if let OutputStatus::Complete(dir) = &status{
     output_log::open(&format!("{}/{}", dir, OUTPUT_LOG_FILE))?;
     clue_println!("Random number seed: {}.", main_seed);
-    if let Some(signal) = load_complete_signal(dir, &config, &tau_axes){
+    if let Some((signal, zero_delay)) 
+      = load_complete_signal(dir, &config, &tau_axes)
+    {
       clue_println!("Output in {} is already complete; no calculations are \
 needed.", dir);
       report_if_no_decoherence_time(&config)?;
       let signal = Signal{data: signal};
-      report_decoherence_time("Structure average", &signal, &config)?;
-      return Ok((tau_axes, signal.data));
+      report_decoherence_time("Structure average", &signal, &zero_delay, 
+          &config)?;
+      warn_if_negligible(&zero_delay, &config);
+      let v0 = zero_delay.of_signals(&config).amplitude;
+      return Ok((tau_axes, signal.data, v0));
     }
     clue_println!("The signal in {} cannot be read; it is averaged again from \
 the saved instances.", dir);
@@ -147,23 +162,26 @@ the saved instances.", dir);
       .map(|ii| format!("signal_{}",ii))
       .collect::<Vec::<String>>();
     write_vec_signals(&tau_axes, &order_n_signals, headers, &save_path)?;
-    write_zero_delay(zero_delay, &format!("{}/{}", save_dir, 
+    write_zero_delay(&zero_delay, &format!("{}/{}", save_dir, 
           ZERO_DELAY_FILE))?;
   }
 
   report_decoherence_time("Structure average", &order_n_signals[max_size-1],
-      &config)?;
+      &zero_delay, &config)?;
+  warn_if_negligible(&zero_delay, &config);
 
   let signal = order_n_signals[max_size-1].data.clone();
-  Ok((tau_axes, signal))
+  let v0 = zero_delay.of_signals(&config).amplitude;
+  Ok((tau_axes, signal, v0))
 }
 //------------------------------------------------------------------------------
-// This function loads the highest-order signal from the signal.csv of the
-// complete output in `dir`, or returns `None` if the file does not have the
-// signals of orders 0, ..., max_cluster_size with the run's number of time
+// This function loads the highest-order signal and the zero-delay amplitude 
+// from the signal.csv and the zero_delay.csv of the complete output in `dir`,
+// or returns `None` if the amplitude cannot be read, or if signal.csv does 
+// not have the signals of orders 0, ..., max_cluster_size with the run's number of time
 // points, or does not have the time columns `tau_axes` of the run.
 fn load_complete_signal(dir: &str, config: &Config, tau_axes: &TauAxes) 
-  -> Option<Vec::<Complex::<f64>>>
+  -> Option<(Vec::<Complex::<f64>>,ZeroDelay)>
 {
   let max_cluster_size = config.max_cluster_size?;
   let n_tot = config.get_total_number_timesteps();
@@ -175,7 +193,8 @@ fn load_complete_signal(dir: &str, config: &Config, tau_axes: &TauAxes)
   {
     return None;
   }
-  signals.last().map(|s| s.data.clone())
+  let zero_delay = load_zero_delay(&format!("{}/{}", dir, ZERO_DELAY_FILE))?;
+  signals.last().map(|s| (s.data.clone(), zero_delay))
 }
 //------------------------------------------------------------------------------
 /// `CheckReport` is the result of `check()`: the result of checking the 

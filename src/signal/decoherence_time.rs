@@ -12,6 +12,7 @@ use crate::physical_constants::{
   FEMTOSECOND,MICROSECOND,MILLISECOND,NANOSECOND,PICOSECOND,SECOND,
 };
 use crate::signal::Signal;
+use crate::signal::zero_delay::ZeroDelay;
 
 use num_complex::Complex64;
 
@@ -29,14 +30,14 @@ pub struct DecoherenceTime{
 impl DecoherenceTime{
   //----------------------------------------------------------------------------
   /// This function integrates `signal` over the total delay times `delays`
-  /// with the trapezoidal rule. V(0) is the first point.
+  /// with the trapezoidal rule. `v0` is V(0), the signal at zero delay; the
+  /// first delay should be 0.
   /// It returns the reason as an `Err` if V(0) is zero or if a value is not
   /// finite.
-  pub fn from_signal(delays: &[f64], signal: &[Complex64]) 
+  pub fn from_signal(delays: &[f64], signal: &[Complex64], v0: Complex64) 
     -> Result<Self,String>
   {
-    let (Some(&v0), Some(&v_last), Some(&delay_max)) 
-      = (signal.first(), signal.last(), delays.last()) 
+    let (Some(&v_last), Some(&delay_max)) = (signal.last(), delays.last()) 
     else{
       return Err("the signal has no points".to_string());
     };
@@ -45,7 +46,7 @@ impl DecoherenceTime{
             signal.len(), delays.len()));
     }
     if v0.norm() == 0.0{
-      return Err("the signal is zero at the first point".to_string());
+      return Err("the signal is zero at zero delay".to_string());
     }
 
     let t_dec = delays.windows(2).zip(signal.windows(2))
@@ -172,11 +173,28 @@ fn time_unit_name(unit: f64) -> String{
   format!("({} s)", unit)
 }
 //------------------------------------------------------------------------------
+// This function returns the total delay times of `get_total_delays()` if they
+// start at 0, and otherwise the reason why the run has no decoherence time: 
+// with a first delay t0 > 0, the integral from 0 to t0 is not known.
+fn get_delays_from_zero(config: &Config) 
+  -> Result<Result<Vec::<f64>,String>,CluEError>
+{
+  let Some(unit) = config.unit_of_time_to_seconds else{
+    return Err(CluEError::NoUnitOfTime);
+  };
+  Ok(get_total_delays(config)?.and_then(|delays| match delays.first(){
+    Some(&t0) if t0 != 0.0 => Err(format!("the first point of the signal has \
+the total delay time {} {}, not 0, and the signal at shorter delays is not \
+known", t0/unit, time_unit_name(unit))),
+    _ => Ok(delays),
+  }))
+}
+//------------------------------------------------------------------------------
 /// This function prints why the run has no decoherence times, if so 
-/// (`get_total_delays()`). It is called once per run; 
+/// (`get_delays_from_zero()`). It is called once per run; 
 /// `report_decoherence_time()` then prints nothing.
 pub fn report_if_no_decoherence_time(config: &Config) -> Result<(),CluEError>{
-  if let Err(reason) = get_total_delays(config)?{
+  if let Err(reason) = get_delays_from_zero(config)?{
     clue_println!("T_dec is not calculated: {}.", reason);
   }
   Ok(())
@@ -185,16 +203,25 @@ pub fn report_if_no_decoherence_time(config: &Config) -> Result<(),CluEError>{
 /// This function prints the decoherence time of `signal`, named `label`, or
 /// the reason why the signal has none.
 /// Times are in units.time. The highest-order signal is the one to report.
-pub fn report_decoherence_time(label: &str, signal: &Signal, config: &Config)
-  -> Result<(),CluEError>
+/// `zero_delay` is the zero-delay amplitude, averaged like `signal`; V(0) is
+/// this amplitude for the methods whose signals contain it, and 1 for the
+/// others (`ZeroDelay::of_signals()`).
+pub fn report_decoherence_time(label: &str, signal: &Signal, 
+    zero_delay: &ZeroDelay, config: &Config) -> Result<(),CluEError>
 {
   let Some(unit) = config.unit_of_time_to_seconds else{
     return Err(CluEError::NoUnitOfTime);
   };
-  let Ok(delays) = get_total_delays(config)? else{
+  let Ok(delays) = get_delays_from_zero(config)? else{
     return Ok(());
   };
-  match DecoherenceTime::from_signal(&delays, &signal.data){
+  let v0 = zero_delay.of_signals(config);
+  if v0.is_negligible(){
+    clue_println!("{}: T_dec is not calculated: the zero-delay amplitude is \
+zero ({} with the tolerance {}).", label, v0.amplitude, v0.tolerance);
+    return Ok(());
+  }
+  match DecoherenceTime::from_signal(&delays, &signal.data, v0.amplitude){
     Ok(time) => {
       let name = time_unit_name(unit);
       clue_println!("{}: T_dec = {} {}; delay_max = {} {}; \
@@ -285,6 +312,26 @@ ambiguous"),
 tau_increments = [1]").is_err());
   }
   //----------------------------------------------------------------------------
+  // With a fixed delay, the first point is not at zero delay.
+  #[test]
+  fn test_no_decoherence_time_after_a_fixed_delay(){
+    let delays = |fixed: &str|{
+      let mut config = Config::from_toml_string(&format!(r##"
+        [pulse_sequence]
+        sequence = [["pulse","pi/2"], {} ["delay","tau"], ["detect"]]
+        number_timepoints = [3]
+        tau_increments = [0.5]"##, fixed)).unwrap();
+      config.set_defaults().unwrap();
+      config.set_tau_axis().unwrap();
+      get_delays_from_zero(&config).unwrap()
+    };
+    assert_eq!(delays("[\"delay\",3],"), Err("the first point of the signal \
+has the total delay time 1.5 μs, not 0, and the signal at shorter delays is \
+not known".to_string()));
+    assert_close(&delays("").unwrap().iter().map(|t| t*1e6)
+        .collect::<Vec::<f64>>(), &[0.0,0.5,1.0]);
+  }
+  //----------------------------------------------------------------------------
   // For V = V0 exp(-t/T), the integral to t_max is T(1 - exp(-t_max/T)); the
   // error of the trapezoidal rule is about T(dt/T)²/12 for the steps dt.
   // The axis has two segments with different steps, and V0 is complex.
@@ -297,7 +344,7 @@ tau_increments = [1]").is_err());
     let v0 = Complex64::new(0.2,-0.7);
     let signal = delays.iter().map(|t| v0*(-t/t_c).exp())
       .collect::<Vec::<Complex64>>();
-    let time = DecoherenceTime::from_signal(&delays,&signal).unwrap();
+    let time = DecoherenceTime::from_signal(&delays,&signal,v0).unwrap();
     assert!((time.t_dec - t_c).abs() < 1e-5, "{}", time.t_dec);
     assert_eq!(time.delay_max, delays[delays.len() - 1]);
     assert!((time.remaining - (-time.delay_max/t_c).exp()).abs() < 1e-15);
@@ -307,8 +354,9 @@ tau_increments = [1]").is_err());
   #[test]
   fn test_t_dec_of_a_truncated_line(){
     let delays = [0.0,0.5,2.0];
+    let v0 = Complex64::new(1.0,0.0);
     let signal = delays.map(|t| Complex64::new(1.0 - 0.25*t,0.0));
-    let time = DecoherenceTime::from_signal(&delays,&signal).unwrap();
+    let time = DecoherenceTime::from_signal(&delays,&signal,v0).unwrap();
     assert!((time.t_dec - 1.5).abs() < 1e-15);
     assert_eq!((time.delay_max, time.remaining), (2.0,0.5));
   }
@@ -316,12 +364,14 @@ tau_increments = [1]").is_err());
   #[test]
   fn test_signals_without_a_decoherence_time(){
     let c = |re: f64| Complex64::new(re,0.0);
-    assert_eq!(DecoherenceTime::from_signal(&[0.0,1.0],&[c(0.0),c(1.0)]),
-        Err("the signal is zero at the first point".to_string()));
-    assert_eq!(DecoherenceTime::from_signal(&[0.0,1.0],&[c(1.0),c(f64::NAN)]),
+    assert_eq!(DecoherenceTime::from_signal(&[0.0,1.0],&[c(0.0),c(1.0)],
+          c(0.0)),
+        Err("the signal is zero at zero delay".to_string()));
+    assert_eq!(DecoherenceTime::from_signal(&[0.0,1.0],&[c(1.0),c(f64::NAN)],
+          c(1.0)),
         Err("the signal has values that are not finite".to_string()));
-    assert!(DecoherenceTime::from_signal(&[],&[]).is_err());
-    assert!(DecoherenceTime::from_signal(&[0.0],&[c(1.0),c(1.0)]).is_err());
+    assert!(DecoherenceTime::from_signal(&[],&[],c(1.0)).is_err());
+    assert!(DecoherenceTime::from_signal(&[0.0],&[c(1.0),c(1.0)],c(1.0)).is_err());
   }
   //----------------------------------------------------------------------------
   #[test]

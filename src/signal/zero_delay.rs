@@ -24,19 +24,76 @@ use crate::quantum::pulse_sequences::{
   get_standard_pulses,
 };
 use crate::quantum::tensors::HamiltonianTensors;
-use crate::signal::load_csv_to_vec_signals;
 
 use ndarray::Array2;
 use num_complex::Complex64;
+use std::path::Path;
 
 type CxMat = Array2::<Complex64>;
 
 // The headers of the columns of a zero-delay file.
-const ZERO_DELAY_HEADERS: [&str; 2] = ["re_zero_delay", "im_zero_delay"];
+const ZERO_DELAY_HEADERS: [&str; 3] = ["re_zero_delay", "im_zero_delay",
+  "tolerance"];
+
+// The amplitude is negligible below this fraction of ‖ρ_S - Tr(ρ_S)/d‖ ‖D‖ 
+// (Frobenius norms, d = 2S + 1). The ratio is 0.71 for S = 1/2, a π/2 pulse
+// and D = S+, and about 1e-8 for the residue that hyperfine couplings leave 
+// in the electron polarization at 50 K.
+const RELATIVE_TOLERANCE: f64 = 1e-6;
+// The same for rounding errors, relative to ‖ρ_S‖ ‖D‖; it applies if ρ_S has
+// almost no polarization.
+const ROUNDING_TOLERANCE: f64 = 1e-14;
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+/// `ZeroDelay` is the zero-delay amplitude of an orientation or of an 
+/// average, and the absolute value up to which it counts as zero. The 
+/// tolerance is averaged like the amplitude, so that orientations that
+/// cancel each other are recognized.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub struct ZeroDelay{
+  pub amplitude: Complex64,
+  pub tolerance: f64,
+}
+impl ZeroDelay{
+  //----------------------------------------------------------------------------
+  /// This function returns the start value of an average.
+  pub fn zero() -> Self{
+    ZeroDelay{amplitude: ZERO, tolerance: 0.0}
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the amplitude of signals that start at 1.
+  fn one() -> Self{
+    ZeroDelay{amplitude: ONE, tolerance: 0.0}
+  }
+  //----------------------------------------------------------------------------
+  /// This function adds `other` with the weight `weight`.
+  pub fn add_weighted(&mut self, other: &ZeroDelay, weight: f64){
+    self.amplitude += other.amplitude*weight;
+    self.tolerance += other.tolerance*weight.abs();
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns `true` if the amplitude is zero within the 
+  /// tolerance.
+  pub fn is_negligible(&self) -> bool{
+    self.amplitude.norm() <= self.tolerance
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the amplitude V(0) of the signals of `config`.
+  /// Only gCCE signals contain the zero-delay amplitude. The signals of the
+  /// other methods start at 1.
+  pub fn of_signals(&self, config: &Config) -> Self{
+    match config.cluster_method{
+      Some(ClusterMethod::GCCE) => *self,
+      _ => Self::one(),
+    }
+  }
+  //----------------------------------------------------------------------------
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
 //------------------------------------------------------------------------------
 /// This function returns the zero-delay amplitude at the orientation to 
-/// which `tensors` are rotated.
+/// which `tensors` are rotated, with its tolerance.
 /// * gCCE uses `central_spin.density_matrix` (or the thermal state of the
 ///   bare central spin if it is not set) and 
 ///   `central_spin.detection_operator`.
@@ -45,7 +102,7 @@ const ZERO_DELAY_HEADERS: [&str; 2] = ["re_zero_delay", "im_zero_delay"];
 ///   D = |v_j⟩⟨v_i|. Without a temperature, the amplitude is 1.
 /// * APPA and LCE have no temperature, so the amplitude is 1.
 pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors, 
-    config: &Config) -> Result<Complex64,CluEError>
+    config: &Config) -> Result<ZeroDelay,CluEError>
 {
   let mut config = config.clone();
   match config.cluster_method{
@@ -56,7 +113,7 @@ pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors,
     },
     Some(ClusterMethod::CCE) => {
       if config.temperature.is_none(){
-        return Ok(ONE);
+        return Ok(ZeroDelay::one());
       }
       let Some([level_i, level_j]) = config.central_spin_transition else{
         return Err(CluEError::NoCentralSpinTransition);
@@ -65,7 +122,7 @@ pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors,
       config.detection_operator 
         = Some(DetectionOp::Transition(level_j, level_i));
     },
-    Some(ClusterMethod::APPA) | Some(ClusterMethod::LCE) => return Ok(ONE),
+    Some(ClusterMethod::APPA) | Some(ClusterMethod::LCE) => return Ok(ZeroDelay::one()),
     None => return Err(CluEError::NoClusterMethod),
   }
 
@@ -106,7 +163,24 @@ pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors,
     },
   };
 
-  Ok(amplitude_without_delays(&steps, density_matrix))
+  Ok(ZeroDelay{
+    amplitude: amplitude_without_delays(&steps, density_matrix),
+    tolerance: amplitude_tolerance(density_matrix, 
+        spin_ops.get_detection_operator(multiplicity, 1)?),
+  })
+}
+//------------------------------------------------------------------------------
+// This function returns the absolute value up to which an amplitude 
+// Tr[ρ P† D P] counts as zero.
+fn amplitude_tolerance(density_matrix: &CxMat, detection_op: &CxMat) -> f64{
+  let norm = |mat: &CxMat| 
+    mat.iter().map(|v| v.norm_sqr()).sum::<f64>().sqrt();
+  let dim = density_matrix.dim().0;
+  let mean_population = density_matrix.diag().sum()/(dim as f64);
+  let polarization = density_matrix - &(CxMat::eye(dim)*mean_population);
+
+  norm(detection_op)*f64::max(RELATIVE_TOLERANCE*norm(&polarization),
+      ROUNDING_TOLERANCE*norm(density_matrix))
 }
 //------------------------------------------------------------------------------
 // This function returns Σ Tr[ρ P† D P] over the detection steps D of `steps`,
@@ -137,12 +211,13 @@ fn amplitude_without_delays(steps: &[PulseStep], density_matrix: &CxMat)
 }
 //------------------------------------------------------------------------------
 /// This function writes the zero-delay amplitude to the csv file `filename`:
-/// one row with the columns `re_zero_delay` and `im_zero_delay`.
-pub fn write_zero_delay(amplitude: Complex64, filename: &str)
+/// one row with the columns `re_zero_delay`, `im_zero_delay`, and 
+/// `tolerance`.
+pub fn write_zero_delay(zero_delay: &ZeroDelay, filename: &str)
   -> Result<(),CluEError>
 {
-  let text = format!("{}\n{},{}\n", ZERO_DELAY_HEADERS.join(","), 
-      amplitude.re, amplitude.im);
+  let text = format!("{}\n{},{},{}\n", ZERO_DELAY_HEADERS.join(","), 
+      zero_delay.amplitude.re, zero_delay.amplitude.im, zero_delay.tolerance);
   write_atomically(filename, |tmp_file|
     match std::fs::write(tmp_file, text){
       Ok(()) => Ok(()),
@@ -155,20 +230,63 @@ pub fn write_zero_delay(amplitude: Complex64, filename: &str)
 /// This function loads the zero-delay amplitude from a file written by 
 /// `write_zero_delay()`. It returns `None`, with a message, if the file 
 /// cannot be read or does not hold one amplitude; it is then calculated 
-/// again.
-pub fn load_zero_delay(filename: &str) -> Option<Complex64>{
-  match load_csv_to_vec_signals(filename){
-    Ok((None, signals)) if signals.len() == 1 && signals[0].len() == 1 
-      => Some(signals[0].data[0]),
-    Ok(_) => {
-      clue_println!("\"{}\" does not have one zero-delay amplitude; it is \
-calculated again.", filename);
-      None
-    },
+/// again. `is_zero_delay_file()` makes the same check without a message.
+pub fn load_zero_delay(filename: &str) -> Option<ZeroDelay>{
+  let text = match std::fs::read_to_string(filename){
+    Ok(text) => text,
     Err(err) => {
-      clue_println!("{}; it is calculated again.", err);
-      None
+      clue_println!("{}; it is calculated again.", CluEError::CannotOpenFile(
+            filename.to_string(), err.to_string()));
+      return None;
     },
+  };
+  let zero_delay = parse_zero_delay(&text);
+  if zero_delay.is_none(){
+    clue_println!("\"{}\" does not have one zero-delay amplitude with its \
+tolerance; it is calculated again.", filename);
+  }
+  zero_delay
+}
+//------------------------------------------------------------------------------
+/// This function returns `true` if `load_zero_delay()` can load the file 
+/// `filename`. It prints nothing.
+pub fn is_zero_delay_file(filename: &Path) -> bool{
+  std::fs::read_to_string(filename).ok()
+    .and_then(|text| parse_zero_delay(&text)).is_some()
+}
+//------------------------------------------------------------------------------
+// This function reads the text of a zero-delay file, or returns `None` if it
+// is not the header and one row of three numbers.
+fn parse_zero_delay(text: &str) -> Option<ZeroDelay>{
+  let mut lines = text.lines();
+  if lines.next()? != ZERO_DELAY_HEADERS.join(","){
+    return None;
+  }
+  let values = lines.next()?.split(',').map(|v| v.parse::<f64>().ok())
+    .collect::<Option<Vec::<f64>>>()?;
+  match (values.as_slice(), lines.next()){
+    (&[re, im, tolerance], None) => Some(ZeroDelay{
+      amplitude: Complex64{re, im}, 
+      tolerance,
+    }),
+    _ => None,
+  }
+}
+//------------------------------------------------------------------------------
+/// This function prints a warning if the zero-delay amplitude `zero_delay` 
+/// of the averaged signal is zero within its tolerance and the signals 
+/// contain it.
+pub fn warn_if_negligible(zero_delay: &ZeroDelay, config: &Config){
+  let v0 = zero_delay.of_signals(config);
+  if v0.is_negligible(){
+    clue_println!("Warning: the zero-delay amplitude of the averaged signal \
+is zero ({} with the tolerance {}), so the signal cannot be normalized and \
+T_dec is not calculated. The raw signal is saved. Its values can be \
+meaningless or NaN if the empty cluster (the central spin without a bath) has \
+no signal at any time, since every cluster signal is divided by that of the \
+empty cluster. Check central_spin.density_matrix, \
+central_spin.detection_operator, conditions.temperature, and the pulse \
+sequence.", v0.amplitude, v0.tolerance);
   }
 }
 //------------------------------------------------------------------------------
@@ -239,6 +357,8 @@ mod tests{
   // of transition = [i, j]. CCE uses this D by itself; gCCE with 
   // detection_operator = [j, i] must agree, with density_matrix = "thermal"
   // and without a density matrix.
+  // D† = |v_i⟩⟨v_j| gives the same a, since the pulses about y leave a real
+  // symmetric coherence. The test therefore cannot tell [i, j] from [j, i].
   #[test]
   fn test_amplitude_is_half_the_population_difference(){
     let temperature = 5.0;
@@ -264,7 +384,8 @@ mod tests{
         {
           let config = get_config(method, sequence, Some(temperature), 
               &central_spin);
-          let a = calculate_zero_delay_amplitude(&tensors, &config).unwrap();
+          let a = calculate_zero_delay_amplitude(&tensors, &config).unwrap()
+            .amplitude;
           assert!((a - ONE*sign*half_difference).norm() < 1e-14, 
               "{} {} {}: {}", method, sequence, central_spin, a);
         }
@@ -282,7 +403,7 @@ mod tests{
         &get_config("gcce", sequence, None, r##"
           transition = [0, 1]
           detection_operator = "S+"
-          density_matrix = [[-0.5, 0.0], [0.0, 0.5]]"##)).unwrap();
+          density_matrix = [[-0.5, 0.0], [0.0, 0.5]]"##)).unwrap().amplitude;
     for (sequence, expected) in [
       (r#""free_evolution""#, 0.0),
       (r#"[["detect"]]"#, 0.0),
@@ -313,8 +434,85 @@ mod tests{
     let tensors = central_spin_tensors(2);
     for method in ["cce", "appa", "lce"]{
       let config = get_config(method, "\"hahn\"", None, "transition = [0, 1]");
-      assert_eq!(calculate_zero_delay_amplitude(&tensors, &config), Ok(ONE));
+      assert_eq!(calculate_zero_delay_amplitude(&tensors, &config), Ok(ZeroDelay::one()));
     }
+  }
+  //----------------------------------------------------------------------------
+  // Amplitudes that are zero up to rounding are negligible, and small ones
+  // are not: the polarization of an electron at 33 GHz and 300 K is 2.6e-3.
+  #[test]
+  fn test_negligible_amplitudes(){
+    let is_negligible = |multiplicity: usize, lines: &str, sequence: &str|{
+      let config = get_config("gcce", sequence, Some(300.0), &format!(
+            "multiplicity = {}\ntransition = [0, 1]\n{}", multiplicity, 
+            lines));
+      calculate_zero_delay_amplitude(&central_spin_tensors(multiplicity), 
+          &config).unwrap().is_negligible()
+    };
+    let hahn = "\"hahn\"";
+    let two_pulses = r#"[["pulse","pi/2"], ["delay","tau"], ["pulse","pi/2"], 
+      ["detect"]]"#;
+    let two_echoes = r#"[["pulse","pi/2"], ["pulse","pi"], ["detect"], 
+      ["pulse","pi"], ["detect"]]"#;
+    let no_polarization = "density_matrix = [[0.5, 0.0], [0.0, 0.5]]\n\
+detection_operator = \"S+\"";
+    for (multiplicity, lines, sequence, expected) in [
+      (2, "detection_operator = \"S+\"", hahn, false),
+      (3, "detection_operator = [1, 0]", hahn, false),
+      // The state after an even number of π/2 pulses has no coherence.
+      (2, "detection_operator = \"S+\"", two_pulses, true),
+      // Two echoes with opposite signs.
+      (2, "detection_operator = \"S+\"", two_echoes, true),
+      // Not the pulsed transition.
+      (3, "detection_operator = [2, 1]", hahn, true),
+      (2, "detection_operator = \"Sz\"", hahn, true),
+      (2, no_polarization, hahn, true),
+    ]{
+      assert_eq!(is_negligible(multiplicity, lines, sequence), expected,
+          "{} {} {}", multiplicity, lines, sequence);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // For ρ = -Sz and D = Sz + ε S+, a Hahn echo gives a = ε/2: the echo of Sz
+  // is zero. The tolerance is RELATIVE_TOLERANCE ‖Sz‖ ‖Sz‖ = 1e-6/2, so a is
+  // negligible for ε below 1e-6.
+  #[test]
+  fn test_tolerance(){
+    let tensors = central_spin_tensors(2);
+    for (epsilon, expected) in [(1e-7, true), (1e-5, false)]{
+      let config = get_config("gcce", "\"hahn\"", None, &format!(r##"
+          transition = [0, 1]
+          detection_operator = [[0.5, {:e}], [0.0, -0.5]]
+          density_matrix = [[-0.5, 0.0], [0.0, 0.5]]"##, epsilon));
+      let a = calculate_zero_delay_amplitude(&tensors, &config).unwrap();
+      assert!((a.amplitude - ONE*0.5*epsilon).norm() < 1e-15, "{:?}", a);
+      assert_eq!(a.is_negligible(), expected, "{} {:?}", epsilon, a);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // Orientations with opposite amplitudes cancel up to rounding. The signals
+  // of CCE do not contain the amplitude, so V(0) = 1.
+  #[test]
+  fn test_average_of_amplitudes(){
+    let a = |amplitude: f64| ZeroDelay{amplitude: ONE*amplitude, 
+      tolerance: 1e-6};
+    let mut average = ZeroDelay::zero();
+    average.add_weighted(&a(0.1), 0.25);
+    average.add_weighted(&a(0.3), 0.75);
+    assert!((average.amplitude - ONE*0.25).norm() < 1e-15);
+    assert!((average.tolerance - 1e-6).abs() < 1e-20);
+    assert!(!average.is_negligible());
+
+    let mut cancelled = ZeroDelay::zero();
+    cancelled.add_weighted(&a(0.3), 1.0/3.0);
+    cancelled.add_weighted(&a(-0.15), 2.0/3.0);
+    assert!(cancelled.is_negligible());
+
+    let lines = "transition = [0, 1]\ndetection_operator = \"S+\"";
+    let gcce = get_config("gcce", "\"hahn\"", Some(50.0), lines);
+    let cce = get_config("cce", "\"hahn\"", Some(50.0), lines);
+    assert_eq!(cancelled.of_signals(&gcce), cancelled);
+    assert_eq!(cancelled.of_signals(&cce), ZeroDelay::one());
   }
   //----------------------------------------------------------------------------
   // The file gives back the same floating point numbers. A missing file and
@@ -326,16 +524,30 @@ mod tests{
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("zero_delay.csv").to_str().unwrap().to_string();
     assert_eq!(load_zero_delay(&file), None);
+    assert!(!is_zero_delay_file(Path::new(&file)));
 
-    let a = Complex64{re: -8.082633123456789e-3, im: 1.0/3.0*1e-17};
-    write_zero_delay(a, &file).unwrap();
+    let a = ZeroDelay{
+      amplitude: Complex64{re: -8.082633123456789e-3, im: 1.0/3.0*1e-17},
+      tolerance: 1.0/7.0*1e-8,
+    };
+    write_zero_delay(&a, &file).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap().lines().next(), 
-        Some("re_zero_delay,im_zero_delay"));
+        Some("re_zero_delay,im_zero_delay,tolerance"));
     assert_eq!(load_zero_delay(&file), Some(a));
+    assert!(is_zero_delay_file(Path::new(&file)));
 
-    std::fs::write(&file, "tau,tau2,re_signal_0,im_signal_0\n0,0,1,0\n")
-      .unwrap();
-    assert_eq!(load_zero_delay(&file), None);
+    for text in ["tau,tau2,re_signal_0,im_signal_0\n0,0,1,0\n",
+      // Without the tolerance.
+      "re_zero_delay,im_zero_delay\n1,0\n",
+      "re_zero_delay,im_zero_delay,tolerance\n",
+      "re_zero_delay,im_zero_delay,tolerance\n1,0\n",
+      "re_zero_delay,im_zero_delay,tolerance\n1,0,x\n",
+      "re_zero_delay,im_zero_delay,tolerance\n1,0,0\n1,0,0\n"]
+    {
+      std::fs::write(&file, text).unwrap();
+      assert_eq!(load_zero_delay(&file), None, "{}", text);
+      assert!(!is_zero_delay_file(Path::new(&file)), "{}", text);
+    }
     let _ = std::fs::remove_dir_all(&dir);
   }
   //----------------------------------------------------------------------------

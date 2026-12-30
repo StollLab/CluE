@@ -38,6 +38,10 @@ type CxMat = Array2::<Complex<f64>>;
 /// in that frame: each is transformed at its time in the sequence, to which
 /// the inverse delays count negatively. Without one, they are fixed in the
 /// lab frame.
+/// The signal is Tr[ρ U† D U], summed over the detection steps. It is not 
+/// normalized: a normalization of only some of the clusters would enter the 
+/// CCE product once per cluster. The amplitude of the empty cluster enters 
+/// the product exactly once (`signal::zero_delay`).
 pub fn propagate_custom_pulse_sequence(
     pulse_sequence: &[PulseStep],
     density_matrix: &CxMat, //hamiltonian: &CxMat, 
@@ -204,11 +208,6 @@ pub fn propagate_custom_pulse_sequence(
     }
   }
 
-  let v0 = signal[0];
-  for v in signal.iter_mut(){
-    *v /= v0;
-  }
-
   Ok(Signal{data: signal})
 }
 //------------------------------------------------------------------------------
@@ -217,6 +216,8 @@ pub fn propagate_custom_pulse_sequence(
 /// With a `rotating_frame`, the FID and the free evolution are detected in 
 /// that frame, and without one in the lab frame; the echo sequences ignore
 /// it.
+/// The signal is Tr[ρ U† D U], not normalized, as in 
+/// `propagate_custom_pulse_sequence()`.
 pub fn propagate_pulse_sequence(
     pulses: &[PulseStep],
     density_matrix: &CxMat, //hamiltonian: &CxMat, 
@@ -332,11 +333,6 @@ pub fn propagate_pulse_sequence(
     let it = std::iter::zip(density_matrix.t(),&detection_op);
     let v = it.map(|(rho_ji,u_ij)| rho_ji*u_ij).sum::<Complex<f64>>();
     signal.push(v);
-  }
-
-  let v0 = signal[0];
-  for v in signal.iter_mut(){
-    *v /= v0;
   }
 
   Ok(Signal{data: signal})
@@ -735,7 +731,7 @@ pub fn get_gcce_product_density_matrix(rho_s: &CxMat, bath_ham: &CxMat,
 mod tests{
   use super::*;
   use crate::io::FromTOMLString;
-  use crate::physical_constants::{I,SQRT2_INV};
+  use crate::physical_constants::{BOLTZMANN,I,JOULES_TO_HERTZ,SQRT2_INV};
   use crate::space_3d::{Vector3D,SymmetricTensor3D};
   use crate::quantum::tensors::*;
   use crate::quantum::block_diagonal_spin_hamiltonian::{
@@ -744,6 +740,22 @@ mod tests{
   use crate::cluster_methods::appa::appa_hahn;
 
 
+  //----------------------------------------------------------------------------
+  // This function returns Tr[ρ P† D P] with P = u_pi u_half_pi, the Hahn echo
+  // without delays. appa_hahn() starts at 1, the raw signals at this value.
+  // For the thermal state of a 33 GHz spin at 20 K, its size is 
+  // tanh(hν/(2 k_B T))/2.
+  fn hahn_amplitude(rho: &CxMat, u_half_pi: &CxMat, u_pi: &CxMat, d: &CxMat)
+    -> Complex::<f64>
+  {
+    let p = u_pi.dot(u_half_pi);
+    let p_dag = p.t().map(|v| v.conj());
+    let amplitude = rho.dot(&p_dag).dot(d).dot(&p).diag().sum();
+    let polarization = (33.0e9/(2.0*JOULES_TO_HERTZ*BOLTZMANN*20.0)).tanh();
+    assert!((amplitude.norm() - 0.5*polarization).abs() < 1e-7*polarization,
+        "{} {}", amplitude, polarization);
+    amplitude
+  }
   //----------------------------------------------------------------------------
   #[test]
   fn test_propagate_custom_pulse_sequence(){
@@ -803,7 +815,10 @@ mod tests{
     let ref_signal = appa_hahn(
         &spin_indices,&tensors,&config).unwrap().unwrap();
 
+    let amplitude = hahn_amplitude(&density_matrix, &u_half_pi, &u_pi, 
+        &detection_op0);
     for (ii,v) in signal.data.iter().enumerate(){
+      let v = v/amplitude;
       let v0 = ref_signal.data[ii];
       let err: f64 = if (v+v0).norm() < 1e12{
         (v-v0).norm()
@@ -867,7 +882,10 @@ mod tests{
     let ref_signal = appa_hahn(
         &spin_indices,&tensors,&config).unwrap().unwrap();
 
+    let amplitude = hahn_amplitude(&density_matrix, &u_half_pi, &u_pi, 
+        &detection_op0);
     for (ii,v) in signal.data.iter().enumerate(){
+      let v = v/amplitude;
       let v0 = ref_signal.data[ii];
       let err: f64 = if (v+v0).norm() < 1e12{
         (v-v0).norm()
@@ -1069,7 +1087,7 @@ mod tests{
   //----------------------------------------------------------------------------
   // Standard sequences with two-segment time axes, for one spin-1/2 with
   // H = ν Sz, ρ = Sx + Sy, D = Sx, and identity pulses: the sequence is a
-  // free evolution for T, and Tr[ρ D(T)]/Tr[ρ D(0)] = cos(φ) - sin(φ), with
+  // free evolution for T, and Tr[ρ D(T)] = (cos(φ) - sin(φ))/2, with 
   // φ = 2πνT (see test_signal_is_trace_of_rho_times_detection_operator).
   // T = τ (FID), 2τ (Hahn echo), 2τ + 2τ2 (refocused Hahn echo, τ outer).
   #[test]
@@ -1088,7 +1106,7 @@ mod tests{
 
     let f = |t: f64| {
       let phi = 2.0*crate::physical_constants::PI*nu*t;
-      phi.cos() - phi.sin()
+      0.5*(phi.cos() - phi.sin())
     };
 
     for sequence in ["fid", "hahn", "refocused_hahn_echo"]{
@@ -1126,8 +1144,8 @@ mod tests{
   // when ρ is not real-symmetric.
   // One spin-1/2 with H = ν Sz, ρ = Sx + Sy, D = Sx, and identity pulses:
   // U^† Sx U = Sx cos(φ) - Sy sin(φ), with φ = 2πνt, so
-  // Tr[ρ D(t)]/Tr[ρ D(0)] = cos(φ) - sin(φ).
-  // Tr[ρ^T D(t)] would give cos(φ) + sin(φ).
+  // Tr[ρ D(t)] = (cos(φ) - sin(φ))/2, the raw signal.
+  // Tr[ρ^T D(t)] would give (cos(φ) + sin(φ))/2.
   #[test]
   fn test_signal_is_trace_of_rho_times_detection_operator(){
     let mut config = Config::from_toml_string(r##"
@@ -1153,7 +1171,7 @@ mod tests{
     let expected: Vec::<f64> = config.get_tau_axis().unwrap().iter()
       .map(|t| {
         let phi = 2.0*crate::physical_constants::PI*nu*t;
-        phi.cos() - phi.sin()
+        0.5*(phi.cos() - phi.sin())
       }).collect();
 
     // Standard pulse sequence (FID).

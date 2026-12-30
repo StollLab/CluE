@@ -35,13 +35,18 @@ impl PyConfig{
     println!("{:?}",self);
   }
   //----------------------------------------------------------------------------
-  /// This function runs the simulation and returns `(tau, tau2, signal)`:
+  /// This function runs the simulation and returns `(tau, tau2, signal, v0)`:
   /// the time columns of the run, in units.time, and the highest-order 
-  /// signal, with one entry per time point each.
+  /// signal, with one entry per time point each, and V(0), the signal at zero
+  /// delay (complex). `signal/v0` is the normalized signal: `v0` is the 
+  /// zero-delay amplitude (`zero_delay.csv`) for "gcce", whose signals are
+  /// raw, and 1 for the other methods.
+  /// V(0) can be zero within its tolerance, for example after two π/2 pulses;
+  /// a warning is then printed, and dividing by it is meaningless.
   pub fn run(&self)
       -> Result<
           (Py<PyArray<f64,Ix1>>,Py<PyArray<f64,Ix1>>,
-           Py<PyArray<Complex::<f64>,Ix1>>),
+           Py<PyArray<Complex::<f64>,Ix1>>, Complex::<f64>),
           PyCluEError
          >
   {
@@ -49,7 +54,7 @@ impl PyConfig{
     // that the next run starts a new log.
     let result = clue_oxide::run(self.config.clone());
     clue_oxide::output_log::finish();
-    let (tau_axes,signal) = result?;
+    let (tau_axes, signal, v0) = result?;
 
     let tau = Array1::from_vec(tau_axes.tau);
     let tau2 = Array1::from_vec(tau_axes.tau2);
@@ -63,7 +68,7 @@ impl PyConfig{
     let signal = Python::with_gil(|py|{
         PyArray::from_owned_array(py, signal).unbind()
     });
-    Ok( (tau, tau2, signal) )
+    Ok( (tau, tau2, signal, v0) )
   }
   //----------------------------------------------------------------------------
   #[staticmethod]

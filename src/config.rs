@@ -62,6 +62,10 @@ pub use local_clustering::{LocalClustering,LocalClusteringSetting,Localizer};
 
 
 // Define the directory and file names used to save outputs.
+// The line of the physics fingerprint that names the scale of gCCE signals.
+const RAW_SIGNAL_MARKER: &str 
+  = "signal_convention: raw (not divided by the first point)";
+
 pub const SAVE_DIR_AUXILIARY_SIGNALS: &str = "auxiliary_signals";
 pub const SAVE_DIR_CLUSTER_SIGNALS: &str = "cluster_signals";
 pub const SAVE_FILE_BATH: &str = "bath";
@@ -703,6 +707,8 @@ they were normalized to ({}).", label, original, sum, list(abundances));
   /// structure.file (the structure files and their weights).
   /// Files that are read during a run (cluster files and partition-table
   /// csv files) enter only by name; their contents are recorded separately.
+  /// For gCCE, the line `RAW_SIGNAL_MARKER` follows, so that outputs with
+  /// signals divided by their first point are not resumed.
   pub fn physics_fingerprint(&self) -> String{
     let mut config = self.clone();
 
@@ -727,7 +733,12 @@ they were normalized to ({}).", label, original, sum, list(abundances));
     config.structure_files = None;
     config.resolved_structures = None;
 
-    format!("{:#?}", config)
+    let fingerprint = format!("{:#?}", config);
+    match config.cluster_method{
+      Some(ClusterMethod::GCCE) => format!("{}\n{}", fingerprint, 
+          RAW_SIGNAL_MARKER),
+      _ => fingerprint,
+    }
   }
   //----------------------------------------------------------------------------
   /// This function returns the input structures of the run, each with the

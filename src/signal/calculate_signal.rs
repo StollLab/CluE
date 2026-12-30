@@ -36,7 +36,7 @@ use crate::cluster::partition::{
 };
 use crate::HamiltonianTensors;
 use crate::integration_grid::IntegrationGrid;
-use crate::physical_constants::{ANGSTROM,ONE,PI,ZERO};
+use crate::physical_constants::{ANGSTROM,ONE,PI};
 use crate::signal::{
   Signal,
   TauAxes,
@@ -45,6 +45,7 @@ use crate::signal::{
   cluster_signals::calculate_cluster_signals,
   decoherence_time::report_decoherence_time,
   zero_delay::{
+    ZeroDelay,
     calculate_zero_delay_amplitude,
     load_zero_delay,
     write_zero_delay,
@@ -95,7 +96,7 @@ use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
 /// loaded only if its time columns equal them.
 pub fn calculate_signals(config: &Config, output: &mut OutputState,
     tau_axes: &TauAxes) 
-  -> Result<(Vec::<Signal>,Complex64),CluEError>
+  -> Result<(Vec::<Signal>,ZeroDelay),CluEError>
 {
   let Some(max_cluster_size) = config.max_cluster_size else {
     return Err(CluEError::NoMaxClusterSize);
@@ -114,7 +115,7 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
 
   let mut signals = (0..=max_cluster_size).map(|_ii| Signal::zeros(n_tot))
     .collect::<Vec::<Signal>>();
-  let mut zero_delay = ZERO;
+  let mut zero_delay = ZeroDelay::zero();
 
   for (i_structure, structure_input) in structures.iter().enumerate(){
 
@@ -138,7 +139,7 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
     let mut structure_signals = (0..=max_cluster_size)
       .map(|_ii| Signal::zeros(n_tot))
       .collect::<Vec::<Signal>>();
-    let mut structure_zero_delay = ZERO;
+    let mut structure_zero_delay = ZeroDelay::zero();
 
     for (ii,&seed) in new_seeds.iter().enumerate(){
 
@@ -163,12 +164,13 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
       };
 
       report_decoherence_time("Orientation average", 
-          &inst_signals[max_cluster_size], config)?;
+          &inst_signals[max_cluster_size], &inst_zero_delay, config)?;
 
       for (order_idx, sig) in inst_signals.iter().enumerate(){
         structure_signals[order_idx] = &structure_signals[order_idx] + sig;
       }
-      structure_zero_delay += inst_zero_delay;
+      structure_zero_delay.add_weighted(&inst_zero_delay, 
+          1.0/(number_runs as f64));
     }
 
     // If every instance was loaded, the files of the structure directory
@@ -186,15 +188,14 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
     for sig in structure_signals.iter_mut(){
       sig.scale_mut(ONE/(number_runs as f64));
     }
-    structure_zero_delay *= ONE/(number_runs as f64);
 
     report_decoherence_time("System instance average", 
-        &structure_signals[max_cluster_size], config)?;
+        &structure_signals[max_cluster_size], &structure_zero_delay, config)?;
 
     if let Some(structure_dir) = output.structure_dir(s_idx){
       write_signals(tau_axes, &structure_signals, 
           &format!("{}/{}", structure_dir, SIGNAL_FILE))?;
-      write_zero_delay(structure_zero_delay,
+      write_zero_delay(&structure_zero_delay,
           &format!("{}/{}", structure_dir, ZERO_DELAY_FILE))?;
     }
 
@@ -203,7 +204,7 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
     for (order_idx, sig) in structure_signals.iter().enumerate(){
       signals[order_idx] = &signals[order_idx] + &sig.scale(weight);
     }
-    zero_delay += structure_zero_delay*weight;
+    zero_delay.add_weighted(&structure_zero_delay, weight.re);
   }
 
   output.write_structures_index(&structures)?;
@@ -266,7 +267,7 @@ fn write_signals(tau_axes: &TauAxes, signals: &[Signal], filename: &str)
 fn calculate_structure_signal(seed: u64, config: &Config, 
     structure_input: &StructureInput, s_idx: usize, k: usize,
     output: &mut OutputState, tau_axes: &TauAxes) 
-  -> Result<(Vec::<Signal>,Complex64),CluEError>
+  -> Result<(Vec::<Signal>,ZeroDelay),CluEError>
 {
   let mut rng = ChaCha20Rng::seed_from_u64(seed);
   output.begin_instance(s_idx, k)?;
@@ -285,7 +286,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
     (0..=max_cluster_size).map(|_| Signal::zeros(n_tot))
     .collect::<Vec::<Signal>>()
   };
-  let mut zero_delay = ZERO;
+  let mut zero_delay = ZeroDelay::zero();
 
 
   // Build input structure.
@@ -422,7 +423,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
     };
 
     report_decoherence_time("Orientation", &ori_sigs[max_cluster_size], 
-        config)?;
+        &ori_zero_delay, config)?;
 
     let weight = Complex64{ re: integration_grid.weight(iori), im: 0.0};
 
@@ -431,7 +432,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
       order_n_signals[size_idx] 
         = &order_n_signals[size_idx] + &ori_sigs[size_idx];
     }
-    zero_delay += ori_zero_delay*weight;
+    zero_delay.add_weighted(&ori_zero_delay, weight.re);
 
   }
 
@@ -440,7 +441,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
   if let Some(save_dir) =  &save_dir_opt{
     write_signals(tau_axes, &order_n_signals, 
         &format!("{}/{}", save_dir, SIGNAL_FILE))?;
-    write_zero_delay(zero_delay, 
+    write_zero_delay(&zero_delay, 
         &format!("{}/{}", save_dir, ZERO_DELAY_FILE))?;
   }
   output.finish_instance(s_idx, k)?;
@@ -455,7 +456,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
 // saved signal does not depend on it.
 fn load_or_calculate_zero_delay(ori_path_opt: &Option<String>, 
     rot_dir: &UnitSpherePoint, tensors: &HamiltonianTensors, config: &Config)
-  -> Result<Complex64,CluEError>
+  -> Result<ZeroDelay,CluEError>
 {
   let file_opt = ori_path_opt.as_ref()
     .map(|dir| format!("{}/{}", dir, ZERO_DELAY_FILE));
@@ -466,7 +467,7 @@ fn load_or_calculate_zero_delay(ori_path_opt: &Option<String>,
   rotated_tensors.rotate_pasive(rot_dir)?;
   let zero_delay = calculate_zero_delay_amplitude(&rotated_tensors, config)?;
   if let Some(file) = &file_opt{
-    write_zero_delay(zero_delay, file)?;
+    write_zero_delay(&zero_delay, file)?;
   }
   Ok(zero_delay)
 }
@@ -520,7 +521,7 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
     mut tensors: HamiltonianTensors, rotating_frame_frequency: Option<f64>,
     structure: &Structure, config: &Config, save_dir: &str, save_path_opt: &Option<String>,
     tau_axes: &TauAxes)
-  -> Result<(Vec::<Signal>,Complex64),CluEError>
+  -> Result<(Vec::<Signal>,ZeroDelay),CluEError>
 {
 
   // Rotate the coupling tensor to the specified orientation.
@@ -663,7 +664,7 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
         .collect::<Vec::<String>>();
 
       write_vec_signals(tau_axes, &order_n_signals, headers, &save_path)?;
-      write_zero_delay(zero_delay, 
+      write_zero_delay(&zero_delay, 
           &format!("{}/{}", save_dir, ZERO_DELAY_FILE))?;
     }
 
@@ -1074,10 +1075,18 @@ mod tests{
     }
   }
   //----------------------------------------------------------------------------
+  // This function returns the averaged zero-delay amplitude of the output in 
+  // `dir`.
+  fn read_amplitude(dir: &str) -> Complex64{
+    load_zero_delay(&format!("{}/{}", dir, ZERO_DELAY_FILE)).unwrap()
+      .amplitude
+  }
+  //----------------------------------------------------------------------------
   // At max_cluster_size = 0, gCCE has only the empty cluster: the central
   // spin without a bath. For a spin-1/2 with a static Hamiltonian H_S and
   // π pulses on the transition between the eigenstates of H_S, the Hahn
-  // echo refocuses exactly, so the normalized signal is 1 at every τ.
+  // echo refocuses exactly, so the signal is the zero-delay amplitude, and
+  // the normalized signal is 1, at every τ.
   // The asset has an anisotropic g and a field orientation off the
   // molecular axes, so the eigenstates of H_S depend on the orientation:
   // the signal is 1 only if the state, the detection operator and the
@@ -1108,11 +1117,12 @@ mod tests{
     let config = Config::from_toml_string(&toml).unwrap();
     assert_eq!(config.number_timepoints, vec![301]);
 
-    let (_, signal) = crate::run(config).unwrap();
+    let (_, signal, _) = crate::run(config).unwrap();
+    let v0 = read_amplitude(&dir);
     let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(signal.len(), 301);
-    for v in signal.iter(){
+    for v in signal.iter().map(|v| v/v0){
       assert!((v - ONE).norm() < 1e-12, "{}", v);
     }
   }
@@ -1152,7 +1162,13 @@ mod tests{
           toml = toml.replace(old, new);
         }
         let config = Config::from_toml_string(&toml).unwrap();
-        let (_, signal) = crate::run(config).unwrap();
+        let (_, mut signal, _) = crate::run(config).unwrap();
+        // CCE signals start at 1, and gCCE signals at the zero-delay 
+        // amplitude.
+        if method == "gcce"{
+          let v0 = read_amplitude(&dir);
+          signal.iter_mut().for_each(|v| *v /= v0);
+        }
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(signal.len(), 301);
         signals.push(signal);

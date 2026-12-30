@@ -19,19 +19,28 @@ NOTE:
   names.
 
 ADDED:
-  The output file zero_delay.csv beside every signal.csv (step 1 of
-  plan_norm.md): the zero-delay amplitude a = Tr[rho_S P^dagger D P], the
-  signal of the bare central spin with all delays set to zero, with the 
-  columns re_zero_delay and im_zero_delay. It is calculated at each
-  orientation, for named and custom pulse sequences, and averaged with the
-  weights of the signal. gCCE uses central_spin.density_matrix (or the 
-  thermal state of the bare central spin) and detection_operator; CCE uses
-  the thermal state and the coherence of central_spin.transition. It is 1
-  for CCE without a temperature, APPA, and LCE. The signals do not change.
-  Outputs without these files are resumed: saved orientation signals are
-  loaded and only the amplitudes are calculated; without saved orientation 
-  signals (output.orientation_signals = false), the instances are computed 
-  again.
+  The output file zero_delay.csv beside every signal.csv (plan_norm.md): 
+  the zero-delay amplitude a = Tr[rho_S P^dagger D P], the signal of the 
+  bare central spin with all delays set to zero, with the columns 
+  re_zero_delay, im_zero_delay, and tolerance (a counts as zero if |a| is 
+  not larger). It is calculated at each orientation, for named and custom 
+  pulse sequences, and averaged with the weights of the signal. gCCE uses 
+  central_spin.density_matrix (or the thermal state of the bare central 
+  spin) and detection_operator; CCE uses the thermal state and the coherence
+  of central_spin.transition. It is 1 for CCE without a temperature, APPA, 
+  and LCE. CCE, APPA, and LCE signals do not contain it and do not change.
+  Outputs of these methods without the file are resumed: saved orientation 
+  signals are loaded and only the amplitudes are calculated; without saved
+  orientation signals (output.orientation_signals = false), the instances 
+  are computed again.
+
+  Warnings for gCCE: a custom sequence with two or more "pi/2" pulses (the
+  cluster correlation expansion does not hold for the sum of several
+  coherence transfer pathways), an averaged zero-delay amplitude that is
+  zero, and averages over orientations that depend on arbitrary choices of 
+  the code (central_spin.frame = "zeeman" with a matrix or an operator name
+  as detection_operator or density_matrix, and S > 1/2 or a strongly
+  anisotropic g_matrix; see "frame and orientation averages" in config.md).
 
   The script plot_clue.py (Python 3.11 or later with numpy, pandas, and 
   matplotlib; pyCluE is not needed): plot_clue.py DIR [DIR ...] plots the 
@@ -468,6 +477,40 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  clue_oxide::run and pyCluE (breaking) return V(0), the signal at zero
+  delay, as an additional last value: the averaged zero-delay amplitude for
+  gCCE, and 1 for the other methods, so signal/V(0) is always the normalized
+  signal. It is also returned with output.directory = "" and for loaded
+  outputs. Scripts that unpack three values stop with an error; the new 
+  line for run() and Config.run() of pyCluE is
+    tau, tau2, signal, v0 = config.run()
+  In Rust, clue_oxide::run returns (TauAxes, signal, V(0)) (RunOutput). V(0) 
+  can be zero within its tolerance (a warning is printed); dividing by it is
+  then meaningless.
+
+  conditions.temperature must be finite and positive for every method, which
+  Config::check_completeness, and so --check, reports. Before, CCE with
+  ensemble = false accepted temperature = 0, but did not sample the bath 
+  states correctly.
+
+  --check reads zero_delay.csv: an output in which it cannot be read or has
+  no tolerance is no longer reported as complete.
+
+  gCCE signals are raw (plan_norm.md): Tr[rho U^dagger D U], no longer 
+  divided by their first point. This applies to signal.csv, 
+  cluster_signals, the auxiliary signal of the empty cluster, 
+  sans_spin_signals.csv, the methyl partition that holds the empty cluster,
+  and the signal returned by clue_oxide::run (and pyCluE). To get signals 
+  that start at 1, divide them by the amplitude in zero_delay.csv of the 
+  same directory. The decay during fixed delays is now kept, and averages 
+  over orientations weight each orientation by its polarization and its
+  matrix element of the detection operator. gCCE outputs of earlier versions
+  are not resumed.
+
+  T_dec of gCCE signals uses the zero-delay amplitude as V(0). It is not
+  calculated if the first total delay time is not 0 (fixed delays), where it
+  was wrong before, or if the zero-delay amplitude is zero.
+
   The frame of the FID (report_issues.md FD1, FD2). The CCE FID had the
   electron Larmor phase once per cluster, with alternating signs; it now has
   the phase of the central spin relative to the rotating frame once. The 

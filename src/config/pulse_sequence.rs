@@ -1,4 +1,5 @@
 use crate::CluEError;
+use crate::quantum::pulse_sequences::PI_OVER_2_PULSE_NAME;
 
 use std::str::FromStr;
 use substring::Substring;
@@ -177,6 +178,18 @@ impl PulseSequence{
       PulseSequence::CarrPurcell(n_pi) => *n_pi == 0,
       PulseSequence::RefocusedHahnEcho => false,
       PulseSequence::FreeEvolution | PulseSequence::Custom(_) => true,
+    }
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the number of π/2 pulses. More than one gives
+  /// several coherence transfer pathways.
+  pub fn number_half_pi_pulses(&self) -> usize{
+    match self{
+      PulseSequence::FreeEvolution => 0,
+      PulseSequence::CarrPurcell(_) | PulseSequence::RefocusedHahnEcho => 1,
+      PulseSequence::Custom(steps) => steps.iter().filter(|step| 
+          matches!(step, PulseStepSpecifier::Pulse(name) 
+            if name == PI_OVER_2_PULSE_NAME)).count(),
     }
   }
   //----------------------------------------------------------------------------

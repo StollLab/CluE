@@ -72,7 +72,8 @@ under the rug, hallucinated, or did not complete.
 ```
 src/
   main.rs            CLI entry point: parse args -> Config -> clue_oxide::run
-  lib.rs             `run(config)`: time axis, output dir, calculate signals, write CSVs;
+  lib.rs             `run(config)`: time axis, output dir, calculate signals, write CSVs,
+                     return the time axes, the signal, and V(0);
                      `check(input)` for `--check`
   output_manifest.rs output-directory record (`clue_manifest.toml`), seeds of
                      structures/instances/orientations, resume decision
@@ -116,6 +117,8 @@ src/
   quantum/           spin Hamiltonian construction and coupling tensors
     rotating_frame.rs  frame of the FID (conditions.rotating_frame_frequency)
   signal/            signal calculation, CCE, analytic 2-cluster signals
+    zero_delay.rs    `ZeroDelay`: zero-delay amplitude of the bare central spin, the
+                     reference V(0) of raw gCCE signals; reads and writes `zero_delay.csv`
   clue_errors.rs     `CluEError` enum: the single error type for the crate
   isotopes.rs, elements.rs, physical_constants.rs  physical data tables
   space_3d.rs, math.rs, kmeans.rs, integration_grid.rs, symmetric_list_2d.rs
@@ -123,6 +126,7 @@ src/
 build.rs             records the rustc version (`CLUE_RUSTC_VERSION`) for the manifest
 tests/test_1omp.rs   integration test: compares a full run to a reference signal
 tests/test_gcce.rs   integration test: gCCE run against the same reference (looser tolerance)
+tests/test_raw_gcce.rs  integration test: raw gCCE signals and their zero-delay amplitude
 tests/test_1omp_mmcif.rs  integration test: the 1omp run read from the mmCIF copy of the PDB file
 tests/test_rotating_frame.rs  integration test: FID of CCE and gCCE in the lab and rotating frames
 assets/              structures, TOML configs, and reference CSVs used by tests

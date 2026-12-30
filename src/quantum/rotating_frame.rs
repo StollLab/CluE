@@ -201,6 +201,7 @@ mod tests{
   use crate::quantum::spin_states::SpinStates;
   use crate::quantum::tensors::{construct_zeeman_tensor,Spin1Tensors,
     Spin2Tensors,SpinSphericalTensors};
+  use crate::signal::zero_delay::calculate_zero_delay_amplitude;
   use crate::space_3d::{SymmetricTensor3D,Vector3D};
 
   use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
@@ -260,7 +261,14 @@ mod tests{
     config
   }
   //----------------------------------------------------------------------------
-  // The gCCE signal of the cluster `cluster`; the frame is not set if 
+  // The zero-delay amplitude of the bare central spin.
+  fn amplitude(config: &Config) -> Complex64{
+    calculate_zero_delay_amplitude(&tensors([2.0023; 3]), config).unwrap()
+      .amplitude
+  }
+  //----------------------------------------------------------------------------
+  // The gCCE signal of the cluster `cluster`, divided by the zero-delay 
+  // amplitude, so that the bare signals start at 1; the frame is not set if
   // `frequency` is `None`.
   fn gcce_signal(cluster: &[usize], config: &Config, frequency: Option<f64>)
     -> Vec::<Complex64>
@@ -275,7 +283,8 @@ mod tests{
     }
     let mut rng = ChaCha20Rng::seed_from_u64(0);
     let states = SpinStates::generate(&mut rng, &tensors, config).unwrap();
-    gcce(cluster, &states, &spin_ops, &tensors, config).unwrap().unwrap().data
+    gcce(cluster, &states, &spin_ops, &tensors, config).unwrap().unwrap()
+      .scale(ONE/amplitude(config)).data
   }
   //----------------------------------------------------------------------------
   fn resonance() -> f64{
@@ -379,11 +388,14 @@ mod tests{
     let difference = rmsd(&named(CUSTOM_HAHN), &hahn);
     assert!(difference < 1e-3, "{}", difference);
 
-    // A delay followed by its inverse returns to the start.
+    // A delay followed by its inverse returns to the start. The amplitude of
+    // the cluster is not exactly that of the bare central spin (5e-9 when 
+    // written), since the hyperfine coupling enters the joint thermal state.
     let there_and_back = named(r##"[["pulse","pi/2"], ["delay","tau"], 
       ["delay","-tau"], ["delay",3], ["delay",-3], ["detect"]]"##);
     for v in there_and_back.iter(){
-      assert!((v - ONE).norm() < 1e-9, "{}", v);
+      assert!((v/there_and_back[0] - ONE).norm() < 1e-9, "{}", v);
+      assert!((v - ONE).norm() < 1e-7, "{}", v);
     }
   }
   //----------------------------------------------------------------------------
@@ -434,7 +446,7 @@ mod tests{
       let u4 = expm(&h, t4 - t3).dot(&u3);
       measure(&u2, t2) + measure(&u4, t4)
     }).collect::<Vec::<Complex64>>();
-    let v0 = expected[0];
+    let v0 = amplitude(&config);
     for v in expected.iter_mut(){ *v /= v0; }
 
     // The signal is not trivial.

@@ -3,16 +3,28 @@
 //! (`Config::check_completeness`).
 use crate::clue_errors::CluEError;
 use crate::config::{
-  ClusterMethod, ClusterSource, Config, InferBondsSetting,
-  LocalClusteringSetting,
+  CentralSpinFrame, ClusterMethod, ClusterSource, Config, InferBondsSetting,
+  LocalClusteringSetting, OrientationAveraging,
   CentralSpinPopulation, DetectionOp, PartitionTableConfig,
 };
 use crate::cluster::partition::PartitioningMethod;
+use crate::config::particle_config::TensorSpecifier;
 use crate::config::pulse_sequence::PulseSequence;
 use crate::config::toml_keys::*;
 use crate::isotopes::Isotope;
+use crate::ndarray_linalg_eigh_workaround::eigh_hermitian;
+use crate::physical_constants::ONE;
 
+use ndarray::array;
+use ndarray_linalg::UPLO;
 use std::path::Path;
+
+// A ratio of the largest to the smallest absolute principal value of
+// central_spin.g_matrix above this counts as strongly anisotropic
+// (`Config::zeeman_frame_warning()`). Below it, averages of the zero-delay
+// amplitude change by less than about 6e-4 with the arbitrary choices named 
+// there (plan_norm.md, Q18).
+const STRONG_G_ANISOTROPY: f64 = 1.1;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 // Keys of the tables of the input file.
@@ -852,6 +864,16 @@ built".to_string());
     // Settings required by other settings.
     let has_temperature = self.temperature.is_some();
 
+    // β = 1/(k_B T) must be finite and positive. An infinite temperature is
+    // an unset one.
+    if let Some(temperature) = self.temperature{
+      if !(temperature.is_finite() && temperature > 0.0){
+        problems.push(format!("conditions.temperature must be a finite \
+positive number, but it is {} K (without it, the temperature is infinite)", 
+              temperature));
+      }
+    }
+
     // The sign of the rotation follows from central_spin.transition.
     if let Some(frequency) = self.rotating_frame_frequency{
       if !(frequency.is_finite() && frequency >= 0.0){
@@ -1100,7 +1122,114 @@ the pulse sequence is an echo, which refocuses the phase of the central \
 spin".to_string());
       }
     }
+
+    // The CCE product holds for one coherence transfer pathway. A sum of
+    // pathways is not a product (report_norm.md, 8.3).
+    if let (Some(ClusterMethod::GCCE), Some(pulse_sequence)) 
+      = (&self.cluster_method, &self.pulse_sequence)
+    {
+      let n = pulse_sequence.number_half_pi_pulses();
+      if n > 1{
+        warnings.push(format!("the pulse sequence has {} \"pi/2\" pulses, so \
+several coherence transfer pathways can contribute to the signal; the cluster \
+correlation expansion multiplies their sum as if it were one pathway, and the \
+error can be as large as the signal", n));
+      }
+    }
+
+    if let Some(warning) = self.zeeman_frame_warning(){
+      warnings.push(warning);
+    }
     warnings
+  }
+  //----------------------------------------------------------------------------
+  // This function returns a warning if the average of the gCCE signals over
+  // the orientations depends on arbitrary choices of the code, and `None` 
+  // otherwise (report_audit_norm_1_2.md, F1).
+  // Matrices and operator names in the Zeeman frame are fixed in the lab, 
+  // while the ideal pulses are defined by the eigenvectors of the central
+  // spin. If the levels are not Zeeman states, the average depends on the
+  // phases of the eigenvectors (`fix_eigenvector_phases()`) and on the 
+  // rotation about B0, which a field direction does not set. Operators
+  // built from the eigenvectors (level indices, "thermal") are not affected.
+  fn zeeman_frame_warning(&self) -> Option<String>{
+    if self.cluster_method != Some(ClusterMethod::GCCE)
+      || self.central_spin_frame != Some(CentralSpinFrame::Zeeman)
+      || !self.has_several_orientations()
+    {
+      return None;
+    }
+
+    let mut lab_operators = Vec::<&str>::with_capacity(2);
+    if let Some(DetectionOp::Matrix(_)) | Some(DetectionOp::S(_))
+      = &self.detection_operator
+    {
+      lab_operators.push("central_spin.detection_operator");
+    }
+    if let Some(CentralSpinPopulation::Matrix(_)) 
+      | Some(CentralSpinPopulation::S(_)) = &self.central_spin_population
+    {
+      lab_operators.push("central_spin.density_matrix");
+    }
+    if lab_operators.is_empty(){
+      return None;
+    }
+
+    let mixed_levels = if self.central_spin_multiplicity > Some(2){
+      "a central spin with S > 1/2"
+    }else if self.g_anisotropy()? > STRONG_G_ANISOTROPY{
+      "a strongly anisotropic central_spin.g_matrix"
+    }else{
+      return None;
+    };
+
+    let detect = match self.central_spin_transition{
+      Some([i, j]) => format!("central_spin.detection_operator = [{}, {}] for \
+central_spin.transition = [{}, {}]", j, i, i, j),
+      None => "central_spin.detection_operator = [j, i] for \
+central_spin.transition = [i, j]".to_string(),
+    };
+    Some(format!("the average over the orientations depends on arbitrary \
+choices of the code, the phases of the central-spin eigenvectors and the \
+rotation angle about the magnetic field, and can be wrong by as much as the \
+signal: {} given as a matrix or an operator name with central_spin.frame = \
+\"{}\", and {}. Level indices and \"{}\" are not affected: use {}, and \
+central_spin.density_matrix = \"{}\"", 
+          lab_operators.join(" and "), KEY_CENTRAL_SPIN_FRAME_ZEEMAN, 
+          mixed_levels, KEY_DENSITY_MATRIX_THERMAL, detect, 
+          KEY_DENSITY_MATRIX_THERMAL))
+  }
+  //----------------------------------------------------------------------------
+  // This function returns `true` if the signal is an average over more than 
+  // one orientation. Every Lebedev grid has several.
+  fn has_several_orientations(&self) -> bool{
+    match &self.orientation_grid{
+      Some(OrientationAveraging::Grid(grid)) => grid.len() > 1,
+      Some(OrientationAveraging::Lebedev(_)) => true,
+      Some(OrientationAveraging::Random(n)) => *n > 1,
+      None => false,
+    }
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the ratio of the largest to the smallest absolute 
+  // principal value of central_spin.g_matrix, or `None` if they are not 
+  // known.
+  fn g_anisotropy(&self) -> Option<f64>{
+    let values = match self.central_spin_g_matrix.as_ref()?{
+      TensorSpecifier::Eig(specifier) => specifier.values?.to_vec(),
+      TensorSpecifier::SymmetricTensor3D(g) => {
+        let mat = array![
+          [ONE*g.xx(), ONE*g.xy(), ONE*g.xz()],
+          [ONE*g.yx(), ONE*g.yy(), ONE*g.yz()],
+          [ONE*g.zx(), ONE*g.zy(), ONE*g.zz()],
+        ];
+        eigh_hermitian(&mat, UPLO::Lower).ok()?.0.to_vec()
+      },
+      TensorSpecifier::Unspecified => return None,
+    };
+    let abs_values = values.iter().map(|g| g.abs());
+    let max = abs_values.clone().fold(0.0, f64::max);
+    Some(max/abs_values.fold(f64::INFINITY, f64::min))
   }
   //----------------------------------------------------------------------------
 }
@@ -2230,6 +2359,115 @@ of one structure", key);
     config.cluster_source = Some(ClusterSource::Structure);
     config.partition_table = None;
     assert_eq!(problems_of(&config), Vec::<String>::new());
+  }
+  //----------------------------------------------------------------------------
+  // β = 1/(k_B T) must be finite and positive, for every method. APPA and LCE
+  // also reject a valid temperature.
+  #[test]
+  fn test_invalid_temperatures(){
+    let mut config = Config::from_toml_file(
+        "assets/1omp_K26R1_0.003228966616048703_gcce.toml").unwrap();
+    config.partitioning = Some(PartitioningMethod::Particles);
+    for method in [ClusterMethod::CCE, ClusterMethod::GCCE, 
+      ClusterMethod::APPA, ClusterMethod::LCE]
+    {
+      config.cluster_method = Some(method);
+      let number_errors = |config: &Config| problems_of(config).iter()
+        .filter(|p| p.starts_with("conditions.temperature must be a finite \
+positive number")).count();
+      for ensemble in [true, false]{
+        config.ensemble_cce = Some(ensemble);
+        for temperature in [0.0, -1.0, f64::NAN, f64::INFINITY]{
+          config.temperature = Some(temperature);
+          assert_eq!(number_errors(&config), 1, "{:?} {}", 
+              config.cluster_method, temperature);
+        }
+        for temperature in [Some(50.0), None]{
+          config.temperature = temperature;
+          assert_eq!(number_errors(&config), 0, "{:?} {:?}", 
+              config.cluster_method, temperature);
+        }
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // The average over orientations is ambiguous only for operators fixed in
+  // the lab, levels that are not Zeeman states, and more than one orientation
+  // (report_audit_norm_1_2.md, F1). Changing any one of the conditions removes
+  // the warning.
+  #[test]
+  fn test_zeeman_frame_averages_are_reported(){
+    let asset = std::fs::read_to_string(
+        "assets/1omp_K26R1_0.003228966616048703_gcce.toml").unwrap();
+    // The number of these warnings for the central spin `spin`, the
+    // orientation table `orientations`, the frame, and the method.
+    let number_warnings = |spin: &str, orientations: &str, frame: &str, 
+        method: &str|
+    {
+      let mut table: toml::Table = asset.parse().unwrap();
+      let parse = |text: &str| text.parse::<toml::Table>().unwrap();
+      let central_spin = table["central_spin"].as_table_mut().unwrap();
+      for key in ["detection_operator", "g_matrix"]{
+        central_spin.remove(key);
+      }
+      central_spin.extend(parse(spin));
+      central_spin.extend(parse(frame));
+      table.insert("orientations".into(), parse(orientations).into());
+      table["cluster_expansion"].as_table_mut().unwrap()
+        .insert("method".into(), method.into());
+      let config = Config::from_toml_string(&table.to_string()).unwrap();
+      assert_eq!(problems_of(&config), Vec::<String>::new());
+      config.warnings().iter().filter(|w| w.starts_with("the average over \
+the orientations depends on arbitrary choices")).count()
+    };
+
+    let lebedev = "grid = \"lebedev\"\nnumber = 6";
+    let zeeman = "frame = \"zeeman\"";
+    let axes = "g_matrix.axes = {x = [1.0,0.0,0.0], y = [0.0,1.0,0.0]}";
+    let g = |values: &str| format!("g_matrix.values = {}\n{}", values, axes);
+    let s_plus = "detection_operator = \"S+\"";
+    let triplet = "multiplicity = 3\ntransition = [0, 1]";
+    let s1 = format!("{}\n{}", triplet, s_plus);
+
+    // Inputs that warn.
+    let s_half = |g: &str| format!("{}\n{}", s_plus, g);
+    let rho = "density_matrix = [[0.0,0.0],[0.0,1.0]]";
+    for spin in [s1.clone(), 
+      s_half(&g("[1.0, 1.0, 6.0]")), s_half(&g("[-2.0, 2.0, 2.3]")),
+      // Principal values 1.8 and 2.2 of a tensor with equal diagonal elements.
+      s_half("g_matrix = [2.0, 0.2, 0.0, 2.0, 0.0, 2.0]"),
+      format!("detection_operator = [[0.0,1.0],[0.0,0.0]]\n{}", 
+          g("[1.0, 1.0, 6.0]")),
+      format!("detection_operator = [1, 0]\n{}\n{}", rho, 
+          g("[1.0, 1.0, 6.0]"))]
+    {
+      assert_eq!(number_warnings(&spin, lebedev, zeeman, "gcce"), 1, "{}", 
+          spin);
+    }
+    for orientations in ["grid = \"random\"\nnumber = 2", "grid = \
+\"vector_grid\"\nvector_grid = [[0.0,0.0,1.0,0.5],[1.0,0.0,0.0,0.5]]"]
+    {
+      assert_eq!(number_warnings(&s1, orientations, zeeman, "gcce"), 1);
+    }
+
+    // One condition changed.
+    assert_eq!(number_warnings(&s1, lebedev, zeeman, "cce"), 0);
+    assert_eq!(number_warnings(&s1, lebedev, "", "gcce"), 0);
+    assert_eq!(number_warnings(&s1, lebedev, "frame = \"eigen\"", "gcce"), 0);
+    for orientations in ["grid = \"random\"\nnumber = 1",
+      "grid = \"vector\"\nvector = [1.0, 0.0, 0.0]"]
+    {
+      assert_eq!(number_warnings(&s1, orientations, zeeman, "gcce"), 0);
+    }
+    for spin in [format!("{}\ndetection_operator = [1, 0]", triplet),
+      format!("{}\ndetection_operator = [1, 0]\ndensity_matrix = \
+\"thermal\"", triplet),
+      s_plus.to_string(), s_half(&g("[-2.0, 2.0, 2.1]")),
+      s_half("g_matrix = [2.0, 0.05, 0.0, 2.0, 0.0, 2.0]")]
+    {
+      assert_eq!(number_warnings(&spin, lebedev, zeeman, "gcce"), 0, "{}", 
+          spin);
+    }
   }
   //----------------------------------------------------------------------------
   #[test]

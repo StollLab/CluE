@@ -2,6 +2,9 @@ use clue_oxide::config::{Config,ClusterMethod};
 use clue_oxide::io::FromTOMLString;
 use clue_oxide::run;
 use clue_oxide::signal::Signal;
+use clue_oxide::signal::zero_delay::load_zero_delay;
+
+use num_complex::Complex;
 
 const ASSET_GCCE: &str = "assets/1omp_K26R1_0.003228966616048703_gcce.toml";
 
@@ -10,6 +13,14 @@ fn rmsd(signal: &Signal, ref_signal: &Signal) -> f64{
   assert_eq!(signal.len(),ref_signal.len());
   let c = 1.0/(signal.len() as f64).sqrt();
   c*(signal - ref_signal).norm()
+}
+
+// This function returns the signal of a gCCE run with the output directory 
+// `dir`, divided by the zero-delay amplitude. The gCCE signals are raw; CCE
+// signals and the reference files start at 1.
+fn normalized(signal: Vec::<Complex::<f64>>, dir: &str) -> Signal{
+  let zero_delay = load_zero_delay(&format!("{}/zero_delay.csv", dir)).unwrap();
+  Signal{data: signal}.scale(1.0/zero_delay.amplitude)
 }
 
 #[test]
@@ -25,13 +36,20 @@ fn int_test_gcce(){
  let _ = std::fs::remove_dir_all(&out_dir);
  config.output_directory = Some(out_dir.to_str().unwrap().to_string());
 
- let (_tau_axes,signal) = run(config).unwrap();
+ let (_tau_axes, signal, _) = run(config).unwrap();
+ let signal = normalized(signal, out_dir.to_str().unwrap());
  let _ = std::fs::remove_dir_all(&out_dir);
 
- let signal = Signal{data: signal};
+ // The first point of this Hahn echo is at zero delay. It differs from the
+ // zero-delay amplitude of the bare central spin only by the hyperfine 
+ // couplings in the joint thermal state (relative difference 1.9e-9 when 
+ // written).
+ let v0 = signal.data[0];
+ assert!((v0 - 1.0).norm() < 1e-7, "{}", v0);
+ let signal = signal.scale(1.0/v0);
 
  // Regression: the gCCE signal of this input (detection_operator = S+),
- // written by commit 0db497d.
+ // written by commit 0db497d, which divided the signal by its first point.
  let ref_gcce = Signal::read_from_csv(
      "assets/1omp_K26R1_0.003228966616048703_gcce_signal.csv").unwrap();
  let rmsd_gcce = rmsd(&signal, &ref_gcce);
@@ -80,10 +98,13 @@ fn int_test_gcce_agrees_with_cce_without_14n(){
       toml = toml.replace(old, &new);
     }
     let config = Config::from_toml_string(&toml).unwrap();
-    let (_, signal) = run(config).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
+    let (_, signal, _) = run(config).unwrap();
     assert_eq!(signal.len(), 301);
-    signals.push(Signal{data: signal});
+    signals.push(match method{
+      "gcce" => normalized(signal, &dir),
+      _ => Signal{data: signal},
+    });
+    let _ = std::fs::remove_dir_all(&dir);
   }
 
   let rmsd_cce_gcce = rmsd(&signals[1], &signals[0]);
@@ -133,9 +154,12 @@ fn int_test_cce_and_gcce_drive_the_same_levels_of_a_triplet(){
         assert_eq!(toml.matches(old).count(), 1, "{}", old);
         toml = toml.replace(old, &new);
       }
-      let (_, signal) = run(Config::from_toml_string(&toml).unwrap()).unwrap();
+      let (_, signal, _) = run(Config::from_toml_string(&toml).unwrap()).unwrap();
+      signals.push(match method{
+        "gcce" => normalized(signal, &dir),
+        _ => Signal{data: signal},
+      });
       let _ = std::fs::remove_dir_all(&dir);
-      signals.push(Signal{data: signal});
     }
     let difference = rmsd(&signals[1], &signals[0]);
     println!("{}: RMSD CCE vs gCCE = {}", transition, difference);
