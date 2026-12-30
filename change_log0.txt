@@ -1,0 +1,2009 @@
+--------------------------------------------------------------------------------
+CluE Oxide: 1.0.0-dev
+
+NOTE:
+  This version changes the layout of the input file (see the CHANGED
+  entries "The input file has a new layout" and "In [[groups]], the table
+  selection is replaced"). The entries of this version that were written
+  before that change name input keys by their old names, such as
+  cluster_method, ensemble_cce, selection.within_distance, and cell_type;
+  those two entries give the new name of each key. Some of the old keys,
+  such as cell_ids and primary_cell, were removed (see REMOVED).
+  The group tables include and exclude were later renamed to require and
+  forbid (see the CHANGED entry "The group tables include and exclude are
+  renamed"); entries written before that name them include and exclude.
+  Later, detected_spin was renamed central_spin, the user-facing names 
+  exchange_groups were renamed rotors, and the isotope key abundance was
+  replaced by the group key isotopes (see the CHANGED entry 
+  "detected_spin is renamed central_spin"); older entries use the old
+  names.
+
+ADDED:
+  The script plot_clue.py (Python 3.11 or later with numpy, pandas, and 
+  matplotlib; pyCluE is not needed): plot_clue.py DIR [DIR ...] plots the 
+  real part of the highest-order signal of each output directory to 
+  <DIR>/fig_signal.png, against the total delay time (2 tau for a Hahn echo)
+  or, if tau and tau2 are both varied, as a color map with contour lines
+  over the two delay times. All 1D signals are plotted together in
+  fig_signals_<k>.png in the current directory. The options --mpl-1d,
+  --mpl-2d, and --mpl-all KEY=VALUE pass options to matplotlib; the options
+  --contour-levels, --contour-color, --font-size, --line-width, --fig-width,
+  --fig-height, --dpi, and --format set these for all plots. The plot
+  functions can also be imported, and take the same options as keyword
+  arguments.
+
+  The key cluster_expansion.clustering.local (plan_lcce.md): local cluster
+  correlation expansion (LCCE; G. Jeschke, DOI 10.21203/rs.3.rs-11846201/v1).
+  It is false (default), true, or a table with the keys localizer =
+  "distance" (default) or "coupling_xx_yy", number (default 1), and tolerance
+  (default 1e-12, relative). For each block, only the clusters of the block 
+  and its max_cluster_size - 1 lowest-cost neighbors, with their connected
+  subclusters, are used, together with every connected pair. The signals of
+  the lower orders of an LCCE run are not the LCCE signals of these orders
+  (see config.md). The setting enters the physics fingerprint, so outputs of
+  earlier versions are not resumed.
+
+  The decoherence time T_dec, the integral of Re[V(t)/V(0)] over the total
+  delay time (2 tau for a Hahn echo), is printed for the highest-order signal
+  of each orientation and of the averages over orientations, instances, and
+  structures.
+
+  The key conditions.rotating_frame_frequency (units.energy;
+  plan_rotating_frame.md): the frequency of the frame in which "fid",
+  "free_evolution", and custom sequences are detected, with CCE and gCCE;
+  0 is the lab frame. The default is the mean resonance frequency of the
+  central spin over the orientations. It is one number for the whole run,
+  printed and recorded in clue_manifest.toml, so the g-anisotropy stays in
+  the FID. The setting enters the physics fingerprint, so outputs of
+  earlier versions are not resumed.
+
+  The key structure.serials = "file" (default) or "sequential"
+  (plan_pdb_max.md). With "sequential", the atoms are numbered 1, 2, ... in
+  file order through the selected model: every PDB ATOM/HETATM record or
+  mmCIF _atom_site row, including records whose element cannot be read
+  (virtual sites), takes a number; TER records do not. PDB files with more
+  than 100 000 atoms, with serials that wrap after 99999, or with serials
+  that are not decimal (hybrid-36, *****, blank) are then read instead of
+  stopping with an error, and mmCIF _atom_site.id may repeat. Messages
+  report serials of the file that repeat or are not decimal, and atoms
+  whose number differs from the serial of the file, since serials 
+  selections, central_spin.position = [serials], and partition_table name
+  atoms by the new numbers. PDB CONECT records still name atoms by the
+  serials of the file; a CONECT record that names a serial that occurs more
+  than once, or has a field that is not a decimal number, is the new error
+  AmbiguousConectSerial, unless structure.infer_bonds.where = "replace",
+  with which such records are skipped. Hybrid-36 serials are not decoded.
+  Core CIF files are not affected. The setting enters the physics
+  fingerprint.
+
+  The error SerialNotANumberInPDB: with structure.serials = "file", a PDB
+  serial (columns 7-11) that is not a decimal number names the line and
+  the key; before, it was the general "cannot parse line" error.
+
+  central_spin.position accepts rows ["group", ..., weight]
+  (plan_epos.md): the central spin has spin density weight (a float) at
+  the centroid of the atoms of each row's groups, e.g.
+  position = [["nitroxide_N", 0.4], ["nitroxide_O", 0.6]]. The groups
+  follow the rules of the ["group", ...] form; the weights must sum to 1
+  within central_spin.weight_tolerance and are normalized, and negative
+  weights are allowed. The default point-dipole hyperfine couplings are
+  the weighted sum over the sites, and the origin is the weighted mean of
+  the sites, as for rows [x, y, z, weight]. An atom at a site (here the
+  14N, spin 1 and active by default) has no point-dipole coupling to it;
+  give it a hyperfine tensor or drop_probability = 1.0 in its group.
+
+  A bath nucleus exactly at a point of central_spin.position stops the
+  run with an error that names the nucleus and the remedies (a hyperfine
+  tensor, or drop_probability = 1.0 in its group); before, the error only
+  said that its hyperfine tensor contains NaNs.
+
+  The key structure.residue_numbers = "file" (default) or "sequential"
+  (plan_seq_res.md). With "sequential", residues are numbered 1, 2, ... in
+  file order through the selected model, and PDB files with more than 9999
+  residues in a chain, or with residue numbers that are not decimal
+  (written by programs such as GROMACS for large systems), are read instead
+  of stopping with an error. In PDB files a new residue starts where
+  columns 18-27 change or after a TER record; for the residue number
+  "****", also where an atom name with its alternate location repeats (with
+  a message). PDBx/mmCIF files are numbered by residue instance; core CIF
+  files have no residue numbers. A message reports residues whose number
+  differs from the file, since require.residue_numbers and
+  bonded_to.residue_numbers select by the new numbers. Elements read from
+  atom names use these residues to find single-atom residues (ions such as
+  CL), so wrapped residue numbers do not turn chloride into carbon. The
+  setting enters the physics fingerprint. The errors for too many residues
+  and for non-decimal residue numbers name the key.
+
+  Expansion to space group P 1 from a space group symbol 
+  (plan_pdb_symmetry.md). A PDB file without REMARK 290 SMTRY records whose
+  CRYST1 space group is not P 1, and a CIF block without an operator loop
+  that gives a Hall symbol (_space_group_name_Hall) or a Hermann-Mauguin
+  symbol, are expanded with the operators of the symbol, if the file has 
+  a unit cell. The 530 settings and the Hall-symbol generator follow cctbx
+  sgtbx (src/structure/space_group.rs, checked against spglib). Symbols 
+  are read with or without spaces, in any case, with "_" or parentheses
+  for screw axes, as short monoclinic symbols, and with the settings :1,
+  :2, :H, :R. Errors: an unknown symbol, a group with two origin choices
+  without :1 or :2, operators that do not fit the cell metric, and a CIF
+  space group number that is not that of the symbol. A PDB file with both
+  SMTRY records and a CRYST1 symbol uses the SMTRY operators and prints a
+  message if the two differ. A CIF block with only a space group number
+  is not expanded (message), so replicating its cell is an error.
+  Overlapping symmetry images (closer than 0.5 angstroms to an image of 
+  another atom) are reported; with operators from a symbol and at least
+  10% of the atoms overlapping, it is an error (the file likely holds more
+  than the asymmetric unit, or another origin choice).
+  PDB MTRIX and SCALE checks: an MTRIX operator whose copies are not in 
+  the file (iGiven not 1, not the identity) is an error; SCALE records that
+  do not fit the CRYST1 cell are an error when the cell is used (expansion,
+  making molecules whole, replication), and a warning with
+  structure.replicate_unit_cell = false, where molecules are then not
+  made whole.
+  Group key value cells = "asymmetric": the atoms of the structure file, 
+  without the symmetry images of an expansion to P 1 (the whole primary
+  cell for a structure that was not expanded); not applied to the 
+  periodic copies.
+  structure.infer_bonds (plan_inferbonds.md): bonds inferred from 
+  interatomic distances, added to the bonds of the structure file before
+  molecules, methyl groups, [[groups]] selections and cosubstitution are
+  built from the bonds. Atoms i and j are bonded if 
+  min_distance <= d < fudge_factor*(r_i + r_j) + tolerance, with the
+  minimum-image distance if the file was expanded to P 1 with its
+  symmetry operators (Structure::symmetry_expanded) and fits its unit
+  cell, and the plain distance otherwise (no bonds across the cell
+  boundary of boxes packed without a margin); not between two
+  hydrogens, atoms of different alternate locations, electrons, free 
+  cations (Li, Na, K, Rb, Cs, Mg, Ca, Sr, Ba) or atoms whose element has
+  no radius (a message names them); a hydrogen with several inferred
+  bonds keeps the shortest. A warning names carbon and nitrogen atoms
+  with more than four bonds, at least one of them inferred, since such
+  an atom is not the centre of a methyl or NH3+ rotor. The value is false, true or a table with the keys where 
+  ("missing", the default: only bonds to atoms without a bond in the 
+  file; "add"; "replace"), radii ("covalent", the default: Cordero et
+  al. 2008; "van-der-waals": Mantina et al. 2009, and Alvarez 2013,
+  Table 1, for the elements Mantina lacks), fudge_factor and tolerance
+  (1.0 and 0.45 Å with covalent radii, 0.55 and 0 with van der Waals
+  radii), min_distance (0.4 Å) and metal_radii ("low-spin" or "high-spin"
+  Cordero radii of Mn, Fe, Co; covalent radii only). Covalent radii are
+  the default because 0.55 times the van der Waals radii misses S-S bonds
+  longer than 1.98 Å, such as that of the spin label R1. For a
+  symmetry-expanded file, a unit cell narrower than twice the largest
+  cutoff is an error (new error CellTooSmallForBondInference).
+  One message per structure gives the number of inferred bonds. New
+  modules structure::atomic_radii, structure::infer_bonds, 
+  structure::bins (the binning of extended_structure.rs, moved), and
+  config::infer_bonds.
+
+  Particle::alt_loc: the alternate location, read from PDB column 17
+  (altLoc), mmCIF _atom_site.label_alt_id, and core CIF 
+  _atom_site_disorder_group (group 0, ".", "?" and negative groups are no
+  alternate location; atoms with negative groups are reported). Atoms of
+  different alternate locations get no inferred bonds.
+
+  output.primary_cell (plan_output.md, default true):
+  primary_cell.pdb, written once per structure in structure_<n>/. It 
+  holds the detected
+  spin (serial 0, no CONECT record), every particle of the primary cell,
+  active or not, and CONECT records for the bonds read from the structure
+  file, each listed from both atoms. With more than 99 999 particles (the
+  five-digit PDB serials), the CONECT records are left out and a message
+  is printed; the run goes on. An existing output without the file is
+  resumed: the complete instances are loaded and the file is written from
+  the structure alone. New function Structure::write_primary_cell_pdb.
+  clue_manifest.toml records the files of a structure directory in a new
+  outputs list of each structure (older records read as empty).
+
+  output.cluster_signals (plan_output.md, default false): the switch of cluster_signals/, the signals of the clusters
+  before the empty-cluster and subcluster signals are divided out, one
+  file per batch. Before, these files were written with
+  output.auxiliary_signals. A resumed run with output.cluster_signals
+  loads a saved batch of auxiliary_signals/ only if its cluster_signals/
+  file exists too, so every batch gets its cluster signals.
+
+  CIF structure files (plan_cif.md). structure.file can name a PDBx/mmCIF
+  file or a core (small-molecule) CIF file, in CIF 1.1 or CIF 2.0 syntax.
+  A file is read as CIF if its name ends in .cif or .mmcif (any case) or
+  if its first line that is not blank or a comment starts with "data_";
+  every other file is read as PDB, as before. Compressed files (.gz) are
+  not read (new error CompressedStructureFile). The CIF reader is written
+  in CluE and adds no dependency.
+  * PDBx/mmCIF: a data block is mmCIF if it has _atom_site.Cartn_x and
+    _atom_site.label_atom_id, _atom_site.auth_atom_id or
+    _atom_site.group_PDB. The particle fields are those a PDB file of the
+    same entry gives: auth_atom_id, auth_comp_id, auth_seq_id and
+    auth_asym_id, or the label_* items if those are missing; the serial is
+    _atom_site.id (atoms are numbered from 1 if an ID is not a number);
+    the element is type_symbol, or else it is read from the atom name with
+    the rules for PDB files. structure.pdb_model_index selects the n-th
+    distinct _atom_site.pdbx_PDB_model_num (0 for the first). All alternate
+    locations are read, as for PDB files, and their number is printed.
+    Bonds are only those written in the file: _chem_comp_bond rows apply
+    to every residue instance of their component (rows with atoms that an
+    instance does not have are skipped), and _struct_conn rows with
+    conn_type_id covale, covale_base, covale_phosphate, covale_sugar,
+    disulf or metalc are bonds (hydrog and mismat are not). Residues
+    without bonds are reported. The cell (_cell) has the convention of the
+    PDB CRYST1 record; if _atom_sites.fract_transf_matrix does not match
+    it, the run stops (CifCellConventionMismatch).
+  * Core CIF: the data block with _atom_site items is used (an error if
+    several blocks have them); structure.pdb_model_index must be 0.
+    Atoms are the _atom_site rows with fractional coordinates; the name is
+    _atom_site_label, the serial the row number from 1, and residue and
+    chain are not set. The element is _atom_site_type_symbol without a
+    charge ("O2-" is O), or else the start of the label ("Cl1" is Cl,
+    "C12A" is C). Dummy atoms (_atom_site_calc_flag dum) are left out.
+    Bonds are the _geom_bond rows, with their site symmetry codes ("4_565";
+    "." or a missing code is the identity). Hydrogen atoms without bonds
+    are reported: SHELXL leaves out bonds to riding hydrogen atoms by
+    default, and CluE uses only the bonds of the file.
+  * Core CIF data names are read in the DDL1 (_cell_length_a) and the
+    dotted (_cell.length_a) spelling; mmCIF names are dotted. CIF 2.0 files (first line "#\#CIF_2.0")
+    are read with the CIF 2.0 rules: strict UTF-8, quoted strings that end
+    at the first matching quote, triple-quoted strings, and lists and
+    tables. A list or table where CluE expects one value is an error
+    (CifUnexpectedValueType).
+  Generated test files: assets/TEMPO.cif and
+  assets/1omp_K26R1_0.003228966616048703.cif were written by a script (not
+  in the repository) from the PDB files of the same name; they keep the
+  coordinate strings, and their bonds are the CONECT bonds of the PDB
+  files, written as _chem_comp_bond rows where a bond is the same in every
+  instance of the component and as _struct_conn rows (covale) otherwise.
+  Both give the same particles and bonds as the PDB files, and the 1omp
+  run from the mmCIF file gives the reference signal
+  (tests/test_1omp_mmcif.rs). assets/VO(TCPP-Zn2-bpy)_cif2.cif is the core
+  CIF file assets/VO(TCPP-Zn2-bpy).cif converted to CIF 2.0 by a script
+  (magic line, dotted names, _atom_site.site_symmetry_order, one
+  triple-quoted value).
+  New errors: CifCellConventionMismatch, CifInvalidCell, CifMissingItem,
+  CifModelNotFound, CifMultipleAtomBlocks, CifNoAtomBlock, CifSyntax,
+  CifUnexpectedValueType, CifUnknownBondAtom, CifValueNotANumber,
+  CompressedStructureFile.
+
+  Expansion of structure files to space group P 1. If a structure file
+  lists symmetry operators that are not all the identity, CluE applies
+  them to every atom and builds the full unit cell; there is no setting to
+  turn this off. Operators are read from CIF files
+  (_space_group_symop_operation_xyz or _symmetry_equiv_pos_as_xyz, in
+  either spelling) and from the REMARK 290 SMTRY records of PDB files (see
+  CHANGED). The expansion needs a unit cell, and the operators must
+  contain the identity, be distinct, and be closed under composition.
+  * The atoms of the file keep their coordinates and serials; the images
+    under the other operators are moved into the unit cell (fractional
+    coordinates in [0,1)) and numbered after the largest serial, by
+    operator and then by atom. Images keep the name, residue, chain and
+    element of their atom, so groups select all equivalent atoms. The
+    space group becomes "P 1", so structure.replicate_unit_cell works.
+  * Symmetry images of one atom closer than the site tolerance are one
+    atom (atoms on special positions). The site tolerance is
+    structure.clash_distance_pbc if it is set, finite and positive, and
+    0.01 angstroms otherwise (see CHANGED). Images of different atoms are
+    never merged. Images of one atom that are kept but are closer than
+    0.5 angstroms are listed as possible disorder about a symmetry element.
+  * In core CIF files, the number of images of each atom is checked
+    against its site symmetry, if the file gives it:
+    _atom_site_site_symmetry_order (images = number of operators / order)
+    or _atom_site_site_symmetry_multiplicity (images = multiplicity). The
+    deprecated _atom_site_symmetry_multiplicity and SHELXL-97's misspelled
+    _atom_site_symetry_multiplicity are used with whichever of the two
+    meanings fits every atom of the file.
+  * Bonds are added between the images of their atoms for every operator,
+    using the symmetry codes of the file. Bonds of an atom to its own
+    image are counted and not added. Without operators, or with only the
+    identity, bonds to other unit cells (codes such as 1_556) are kept if
+    the file has a unit cell, and bonds with other operators are counted
+    and not added.
+  * For an mmCIF entry that lists operators, the result is the full unit
+    cell, not the asymmetric unit.
+  New errors: InvalidSymmetryCode, InvalidSymmetryOperation,
+  SymmetryCodeUnknownOperator, SymmetryImageCountMismatch,
+  SymmetryOperatorsNotAGroup, SymmetryOperatorsRepeated,
+  SymmetryOperatorsWithoutIdentity, SymmetryWithoutCell.
+
+  For the detected-spin operators per orientation (plan_populations.md,
+  Stage 2): ClusterSpinOperators::set_detected_spin, which rebuilds the
+  detected-spin density matrix, detection operator and pulses from the
+  detected-spin Hamiltonian of one orientation and keeps the bath spin
+  operators; math::fix_eigenvector_phases; and the error
+  DetectedSpinMultiplicityChanged.
+
+  Functions for the initial states (plan_populations.md, Stage 1):
+  build_single_spin_hamiltonian (one-spin Hamiltonian of any spin),
+  build_bath_cluster_hamiltonian and get_bath_thermal_density_matrix (CCE
+  bath state), build_bath_spin_hamiltonian and
+  get_gcce_product_density_matrix (ensemble gCCE with a detected-spin
+  state), thermal_density_matrix and thermal_density_matrix_from_eig, and
+  ndarray_linalg_eigh_workaround::eigh_hermitian (see CHANGED). New errors
+  NoSpinWithIndex and DetectedSpinStateDoesNotFitCluster.
+
+  Several weighted input structures (plan_multistructures.md, stage 2).
+  structure.file accepts a path, a glob ("frames/*.pdb", matches sorted
+  lexicographically; a path that names an existing file is that file, also
+  if it contains *, ? or [), a weights csv file (header file,weight; blank
+  weight = 1; lines starting with # and blank lines are skipped; paths may
+  be globs; errors name the line of the file), or an array of paths and
+  tables, e.g. [{file = "a.pdb", weight = 0.1}, "b.pdb"]. Relative paths,
+  also those in a weights csv file, are relative to the working directory,
+  not to the csv file.
+  Weights are relative (default 1), must be finite and > 0, and a weight on
+  a glob applies to each matched file. The signal is the weighted average
+  over the files. Files with identical contents share one structure_<n>/
+  directory and are simulated once with the sum of their weights. A file
+  given twice (also via different paths), a glob without a match, or a
+  weight on a csv entry is an error, reported by --check. A cluster file,
+  a directory of orientation directories, or a partition-table csv file
+  cannot be combined with several structure files. All files use the same
+  config: serial numbers and groups must mean the same atoms in each file,
+  and a detected_spin.position given as coordinates is the same point in
+  every file. Multi-model PDB files are not expanded into structures;
+  structure.pdb_model_index applies to every file. number_runs applies to
+  every structure.
+  structures.csv has one row per structure file (files of one structure
+  share a directory); clue_manifest.toml records the files and weights of
+  each structure (sources). A change of files or weights re-averages
+  without recomputing instances. Outputs written before this change do not
+  resume, because the fingerprint of the settings changed: with
+  output.directory set, a run into such an output stops with an "output
+  config" mismatch (set a different output.directory); with the default
+  directory, whose name CluE-<hash> is derived from the fingerprint, a run
+  starts a new simulation in a new directory and leaves the old one
+  unchanged.
+
+  Output directories can be resumed. Each output directory has a record,
+  clue_manifest.toml, with the CluE version, the version of the Rust 
+  compiler that built CluE, the main seed, run.cluster_batch_size, a 
+  fingerprint of the settings that affect the computed signals, the 
+  hashes of the files read during the run (cluster files and 
+  partition-table csv files), and the progress of every structure, 
+  instance, and orientation. A run into an existing output directory
+  * loads the saved signal and prints "Output in <dir> is already 
+    complete; no calculations are needed." if everything is computed and
+    every requested file is present;
+  * otherwise resumes it: complete instances and orientations are loaded,
+    saved auxiliary-signal batches are reused, and the rest is computed.
+    Instances or orientations whose requested files are missing (for 
+    example methyl_partitions = true after a run without it) are computed
+    again, with the same result;
+  * stops with an error if the directory holds the output of a different
+    simulation: another CluE version, other settings or input-file 
+    contents (the differing settings are listed; if the output was 
+    written by a build with another Rust compiler, the message says that
+    the differences may be formatting only), another or a missing 
+    run.rng_seed (the message gives the recorded seed), a structure that 
+    is no longer an input or whose file contents changed, fewer 
+    run.number_runs than recorded, or a different run.cluster_batch_size
+    while the output is incomplete. A directory that is not empty but has
+    no clue_manifest.toml (for example the output of an earlier version)
+    is also an error.
+  run.number_runs can be increased to add instances to an output; the 
+  first instances are the same as before. Changing output switches does 
+  not start a new simulation.
+
+  The main seed is always written to <output>/rng_seed.txt and printed. 
+  Without run.rng_seed, it is drawn from the operating system's entropy
+  (at most 2^63 - 1, so that it can be given as rng_seed in the input).
+
+  clue_oxide -c (--check) now also checks the existing output directory
+  after the input file, without writing anything, and prints one line for
+  each, for example
+    in.toml: input OK
+    in.toml: output out: complete; a run will do no calculations
+  The output line says whether a run would start a new simulation, find a
+  complete output, resume (with the number of complete instances and 
+  orientations), or stop, with the error the run would give. If the input
+  has errors, the output is not checked. The exit code is 0 only if both
+  are fine. Previously the only output line was "<file>: OK".
+  Library: clue_oxide::check() and CheckReport.
+
+  Library: output_manifest::inspect_output() reports what a run would do
+  with its output directory, io::structure_output_dirs() lists the 
+  structures of an output directory with their directories, 
+  Config::physics_fingerprint(), Config::structure_inputs(),
+  Structure::build_structure_from_file(), io::write_atomically(), and
+  math::fnv1a_64() (64-bit FNV-1a hash).
+
+  A build script (build.rs) records the version of the Rust compiler 
+  (CLUE_RUSTC_VERSION) for clue_manifest.toml.
+
+  The key kmeans_iter_cap (default 1000, must be at least 1) sets the
+  maximum number of k-means iterations for partitioning = "kmeans" and
+  "restricted_kmeans". If k-means has not converged by then, a warning is
+  printed and the last assignment, which is a valid partition, is used.
+
+  The key detected_spin.weight_tolerance (default 1e-9) sets how far the 
+  sum of the weights of a detected spin probability grid may differ from 
+  one.
+
+  CluEError implements std::error::Error, so library users can return it
+  as Box<dyn Error> or pass it to other error-handling code.
+
+  The group key abundance_tolerance (default 1e-9) sets how far the sum 
+  of a group's isotope abundances may differ from one.
+
+  The key orientations.weight_tolerance (default 1e-9) sets how far the 
+  sum of the weights of an orientation grid given by a file or by 
+  vector_grid may differ from one. Weights that differ by more are an 
+  error; weights within the tolerance are normalized. Previously the 
+  weights were used as given, and the signal was scaled by their sum.
+
+  The command line option -c, --check reads and checks an input file
+  without running it: it reports unknown or misplaced keys, missing
+  settings, and missing files, prints "<file>: OK" or the errors, and
+  exits with 0 or 1. Errors that depend on the structure (group names,
+  overlapping groups, empty selections) are still found only by a run.
+
+  A run that saves its output writes everything it prints to the 
+  terminal, stdout and stderr, to <output>/output_log.txt, in the order
+  printed: the title, the notes on the input and the structure, the 
+  random seed, the progress, and the final "CluE successfully completed
+  in ... s." or "CluE Error: ...". The text printed before the output
+  directory is known is written at the top of the log once the directory
+  exists. Each run into the directory appends a new section, which starts
+  with the title; a run into a complete output appends its messages. A 
+  run that stops before it uses the directory (for example with a 
+  different run.rng_seed) writes nothing, and with output.directory = ""
+  no log is written. The log is not part of the record 
+  clue_manifest.toml; a missing or edited log is never a reason to 
+  compute again. If writing the log fails, CluE prints a warning and 
+  continues without it. The text printed by --help, --license, 
+  --version, --warranty, and --check is not logged. pyCluE's 
+  Config.run() and run() write the same log. Library: the module 
+  output_log (macros clue_print!, clue_println!, clue_eprintln!; 
+  functions open, discard, finish); a program that calls 
+  clue_oxide::run more than once should call output_log::finish() after
+  each run. The log is one per process, so runs at the same time in one 
+  process (threads) write into the log opened last.
+
+CHANGED:
+  The frame of the FID (report_issues.md FD1, FD2). The CCE FID had the
+  electron Larmor phase once per cluster, with alternating signs; it now has
+  the phase of the central spin relative to the rotating frame once. The 
+  gCCE FID, free_evolution, and custom sequences were in the lab frame and
+  are now in the rotating frame, unless
+  conditions.rotating_frame_frequency = 0. In custom sequences, the pulses
+  are fixed in that frame too, so custom echoes change slightly by default,
+  through the non-secular terms. The named echo sequences change only by
+  rounding: the electron Zeeman term was removed from the CCE m_S blocks,
+  and the reference of test_1omp and test_1omp_mmcif 
+  (assets/1omp_K26R1_0.003228966616048703_signal_bath_thermal.csv) was
+  regenerated for it (RMSD 7.8e-11 to the previous reference).
+
+  CCE reads the levels of central_spin.transition in the order of their
+  energies (0 = ground state), as gCCE does and config.md states
+  (report_issues.md FD3, FR1); before, it read them in the order of m_S.
+  Nothing changes for an electron whose zero-field splitting does not
+  reorder the m_S states, which includes every S = 1/2 electron. For a
+  central spin with a positive gyromagnetic ratio, the Hahn echo and the
+  on-resonance FID were the complex conjugates. For S >= 1 with a zero-field
+  splitting larger than the Zeeman splitting, CCE could simulate another
+  transition than the one requested.
+
+  Config::check_completeness, and so --check, reports a
+  pulse_sequence.sequence that cluster_expansion.method does not support:
+  "free_evolution" and custom sequences with "cce", and all but "hahn"
+  (= "cp-1") with "appa" and "lce". Before, a run found this after the bath
+  was built, and CCE without bath clusters returned a signal (report_issues.md
+  FR2). The error of the CCE propagation named the unsupported sequence as
+  the only supported one; it is now PulseSequenceNotImplemented.
+
+  A cluster file (cluster_expansion.clustering.file) whose first list is not
+  the empty cluster alone is the new error ClusterFileWithoutEmptyCluster;
+  before, it panicked or used another cluster as the empty cluster.
+
+  Every message CluE prints to the terminal ends with an empty line, so
+  that consecutive messages are separate paragraphs; before, most messages
+  were printed on consecutive lines. Messages that start or end with an
+  empty line of their own (the title, "System instance", "Structure") are
+  now followed by two empty lines. output_log.txt holds the same text as
+  the terminal (print_and_record in src/output_log.rs).
+  PDB files with structure.serials = "file" (default) are read up to
+  100 000 ATOM/HETATM records in the selected model (the serials 0...99999
+  that five columns hold); before, the limit was 99 999, so a
+  primary_cell.pdb with 99 999 particles and the central spin could not be
+  read back. The error for more records (TooManyAtomsInPDB) and the error
+  for a repeated serial (DuplicateSerial, now with the file name, also
+  from mmCIF files) name structure.serials = "sequential".
+
+  With structure.serials = "file", a PDB atom whose element cannot be read
+  (a virtual site such as MW) that shares a serial with another record is
+  the error DuplicateSerial, whichever comes first. Before, a virtual site
+  after the atom replaced its serial silently, so CONECT records lost
+  their bonds to the atom, and a virtual site before it made the atom an
+  error.
+
+  Written PDB files (output.primary_cell, output.bath_spins) write serials
+  above 99999 modulo 100000 in their five columns; before, a sixth digit
+  shifted every later column of the line. Such files read back with
+  structure.serials = "sequential".
+
+  Output directories of earlier builds are not resumed, since the new
+  setting structure.serials enters the physics fingerprint 
+  (OutputConfigMismatch), and the default directory name CluE-<hash>
+  changes.
+
+  A group-based central_spin.position (["group", ...] or rows
+  ["group", ..., weight]) of a structure expanded to P 1 is checked over
+  all its groups together (plan_epos.md, report_audit.md finding 2): the
+  atoms must be of one symmetry image, or else of one bonded molecule
+  (error CentralSpinSpansMolecules, which replaces
+  CentralSpinGroupSpansSymmetryImages). Before, each group was checked
+  alone and had to be of one image: several groups could spread the spin
+  over two molecules, and a molecule on a special position (half of it an
+  image) could not be given by a group. Its images are one molecule if
+  they are bonded across the symmetry element (by the file or by
+  structure.infer_bonds; for a PDB file with CONECT records for every
+  atom, use structure.infer_bonds.where = "add"). The message and the errors about the weights of
+  a central spin distribution name central_spin.position instead of "the
+  central spin grid".
+
+  Written PDB files (output.primary_cell, output.bath_spins) write residue
+  numbers above 9999 modulo 10000 in their four columns; before, a fifth
+  digit shifted every later column of the line.
+
+  detected_spin is renamed central_spin (plan_toml.md): the table 
+  [central_spin], the output switch output.central_spin, its file 
+  central_spin.xyzw (was detected_spin.xyzw), and the manifest key 
+  info.central_spin. The residue name of the central spin in
+  primary_cell.pdb and bath_spins.pdb is CEN (was DET). The pyclue method 
+  get_average_detected_spin_position is renamed 
+  get_average_central_spin_position.
+  The user-facing names exchange_groups are renamed rotors: 
+  cluster_expansion.clustering.partitioning = "rotors" (was 
+  "exchange_groups"), cluster_expansion.clustering.connect_rotors (was
+  connect_exchange_groups), the output switch output.rotors (was 
+  output.exchange_groups), its file rotors.csv (was exchange_groups.csv) 
+  with the first column rotor (was exchange_group), and the manifest key 
+  info.rotors.
+  The isotope abundances of a group are given by the group key isotopes, 
+  for example isotopes = {1H = 0.9, 2H = 0.1}, instead of one key 
+  abundance per isotope table (1H.abundance = 0.9, 2H.abundance = 0.1).
+  The abundances may be integers, as in isotopes = {13C = 1}.
+  The old keys and the old partitioning value are errors that name the
+  new ones.
+  The Config fields detected_spin_* and detected_population are renamed 
+  central_spin_* and central_spin_population, so the default output 
+  directory CluE-<hash> of an input changes, and an output directory 
+  written before this change cannot be resumed (the settings differ).
+  A group name given in more than one [[groups]] entry is an error; 
+  entries with the same name are no longer merged. Put all keys of a group
+  in one entry.
+  CCE (cluster_expansion.method = "cce") returns <S+> of the detected-spin
+  transition for every pulse sequence (report_issues.md AP2). The Hahn
+  echo and CP-n with an odd number of pi pulses returned <S->, while the
+  FID, CP-n with an even number of pi pulses and the refocused Hahn echo
+  returned <S+>. The Hahn and odd CP-n signals are now the complex
+  conjugates of the earlier ones: the real part is unchanged, the
+  imaginary part changes sign (propagate_pulse_sequence_block_diag).
+  gCCE matches CCE with detected_spin.detection_operator = "S+".
+  assets/1omp_K26R1_0.003228966616048703_gcce.toml now uses
+  detection_operator = [[0.0,1.0],[0.0,0.0]] (S+ in the eigen frame; was
+  S-), so that its gCCE signal has the convention of CCE.
+  primary_cell.pdb starts with a CRYST1 record of the unit cell, always
+  with the space group P 1: for a structure expanded to P 1 the file is
+  the P 1 unit cell, and reading it again does not expand it a second 
+  time; for a structure that was not expanded, it holds the atoms of the
+  structure file, which reading it again does not expand either.
+  A detected_spin.position given by groups is an error if a group selects
+  atoms of more than one symmetry image of an expanded structure (the 
+  images have the atom names, residues, and chains of their atoms); set
+  cells = "asymmetric" in the group or give serials.
+  CIF bonds with symmetry codes of operators other than 1 in a block 
+  without an operator loop are left out with a message.
+  Output directories written by 1.0.0-dev before these changes may hold
+  results of structures that are now expanded differently (PDB files with
+  a CRYST1 space group and no SMTRY records, CIF blocks without an 
+  operator loop) and can still be resumed; start them anew.
+  Bonds are inferred by default (structure.infer_bonds, where = 
+  "missing"): atoms without a bond in the structure file (standard 
+  residues of wwPDB files, riding hydrogens of SHELXL files, files without
+  CONECT records) get bonds from distances, so their molecules, methyl
+  groups and bonded_to selections change. Files in which every atom has a
+  bond are unchanged; the reference tests (test_1omp, test_gcce, 
+  test_1omp_mmcif) give the same signals. structure.infer_bonds = false
+  restores the old behavior. The new setting enters the physics 
+  fingerprint, so output directories of earlier builds are not resumed 
+  (OutputConfigMismatch), and the default output directory name changes.
+  The message about hydrogens without _geom_bond bonds in core CIF files
+  says that their bonds are inferred.
+
+  structure_pdb.pdb is renamed bath_spins.pdb, and the key
+  output.structure_pdb is renamed output.bath_spins; it is now off by
+  default. The contents are unchanged: the detected spin and the active
+  bath particles of the instance, without CONECT records. An input with
+  output.structure_pdb is rejected with a hint (plan_output.md).
+
+  The [output] switches bath, detected_spin, exchange_groups and tensors
+  no longer need output.info = true (output.info is removed, see
+  REMOVED). Each [output] switch has its own default: true for bath,
+  detected_spin, exchange_groups, orientation_grid, orientation_signals
+  and primary_cell; false for the others. The test inputs
+  assets/1omp_K26R1_0.003228966616048703.toml, its _gcce copy and
+  assets/solvent_box.toml no longer set info = true; the reference
+  signals of the integration tests are unchanged.
+
+  output.auxiliary_signals writes only auxiliary_signals/ (see ADDED,
+  output.cluster_signals).
+
+  output.auxiliary_signals, cluster_signals, clusters, partition_table,
+  sans_spin_signals and methyl_partitions no longer need
+  output.orientation_signals = true: each creates the orientation
+  directory it writes into, and sans_spin_signals and methyl_partitions
+  now run whenever they are set. output.orientation_signals selects only
+  signal.csv of the orientation directories. An orientation is recorded
+  as complete in clue_manifest.toml only with its signal.csv, so an
+  instance written without orientation signals is computed again as a
+  whole when it is resumed (saved auxiliary_signals/ batches are loaded);
+  such an instance is complete only if it was written with every
+  orientation-directory switch that is now on.
+
+  PDB files with REMARK 290 SMTRY records are expanded to space group
+  P 1 (see ADDED, "Expansion of structure files to space group P 1").
+  Before, CluE read only the atoms of the file. A PDB file of a wwPDB
+  entry holds the asymmetric unit, so the structure now has one copy of it
+  per operator (for 1CRN, P 1 21 1: 654 atoms instead of 327), with
+  serials after the largest serial of the file. The SMTRY rotations and
+  translations act on the Cartesian coordinates of the file; they are
+  converted to fractional coordinates of the CRYST1 cell, and a rotation
+  that does not become an integer matrix there is an error. Operators
+  other than the identity need a CRYST1 unit cell (SymmetryWithoutCell).
+  PDB files without SMTRY records, or with only the identity, give the
+  same structure as before. A file that already holds the full unit cell
+  but keeps the REMARK 290 records of its source would be expanded again,
+  with images of different atoms on top of each other; remove the
+  REMARK 290 records from such a file. The wwPDB mmCIF file of the same
+  entry may list no symmetry operators (1CRN lists none), and is then not
+  expanded, so the PDB and mmCIF files of one entry can give different
+  structures. CONECT records are read as before, including a record that
+  names its own atom.
+
+  structure.clash_distance_pbc has a second use: when a structure file is
+  expanded with its symmetry operators, symmetry images of one atom closer
+  than it are one atom. If it is not set, or not finite, or not positive,
+  that distance is 0.01 angstroms (the default of clash_distance); zero or
+  a negative value does not turn the merging off. Its first use, with
+  structure.replicate_unit_cell, is unchanged, and it still has no default
+  there.
+
+  cluster_expansion.method = "appa" and "lce" now run. Every run stopped
+  with "analytic 2-CCE cannot work with clusters of size 1": the cluster
+  expansion evaluates the empty cluster and the single spins, and
+  appa_hahn and lce_hahn_2spin_2order rejected every cluster that was not
+  a pair. Only the secular hyperfine couplings and the flip-flop coupling
+  of pairs enter these methods, so the signal of the empty cluster and of
+  a single spin is now one, and the signal is the product of the pair
+  signals. A pair without a coupling tensor now also gives a signal of
+  one; it gave an empty signal, which would have stopped the run.
+  The input check (Config::check_completeness, also used by --check) now
+  reports "appa" and "lce" with cluster_expansion.max_cluster_size > 2,
+  or with a cluster_expansion.clustering.partitioning other than
+  "singles", since their clusters must be single spins and spin pairs.
+  The input check also reports "appa" and "lce" with
+  detected_spin.multiplicity > 2, since their pair formulas are those of
+  an S = 1/2 detected spin, and with conditions.temperature, since they
+  give the infinite-temperature bath. A run with "appa" or "lce" and
+  cluster_expansion.ensemble not true (the default is false) prints a
+  warning and continues: the result is the ensemble average, and the
+  sampled bath states are not used.
+  "appa" and "lce" now stop with the new errors 
+  AnalyticCCEPairNotSpinHalf for a pair with a bath spin that is not
+  spin-1/2 (e.g. 2H, 14N, 63Cu), and AnalyticCCEPairZeemanMismatch for a
+  pair whose nuclear Zeeman vectors differ by more than 1e-12 relative 
+  (different isotopes or chemical shifts; such pairs are not neighbors 
+  with the default cluster_expansion.clustering.pair_cutoffs.delta_zeeman,
+  but can come from a looser cutoff or a cluster file). Their pair 
+  formulas contain no Zeeman mismatch and hold for spin-1/2 pairs only.
+  The error for a cluster of more than two spins 
+  (WrongClusterSizeForAnalyticCCE) now names the method and the
+  partition table or cluster file that can cause it.
+  "lce": a pair whose secular hyperfine couplings are equal (ΔA = 0) gave
+  a NaN signal (k = (2b/ΔA)^2 = ∞ times sin^4 = 0). The exponent
+  -(2b/ΔA)^2 sin^4(2π ΔA 2τ/8) is now evaluated as
+  -(2b·c·2τ·sinc(x))^2 sin^2(x), x = c·ΔA·2τ, c = 2π/8, which is the same
+  for ΔA ≠ 0 (results change at rounding level) and gives the limit, a
+  signal of one, as ΔA → 0. The second-order LCE still assumes 
+  |b| ≪ |ΔA|; pairs with 0 < |ΔA| ≲ |b| are not reported.
+
+  gCCE: the detected-spin state, the detection operator and the pulses
+  now follow the orientation (report.md N05; plan_populations.md, Stage 2).
+  They were built once, from the detected-spin Hamiltonian H_S (Zeeman and
+  zero-field terms) of the unrotated tensors, and used for every
+  orientation. They are now rebuilt at each orientation from H_S of the 
+  rotated tensors, before the mean fields are set, so that H_S has no 
+  coupling to the bath. For an anisotropic g or a zero-field splitting the
+  results change at every orientation other than the field along the 
+  molecular z-axis, by about Δg/g in the operators. For the 1omp gCCE test
+  (one orientation, see below for the detection operator) the real part of
+  the signal changes by 5.7e-5 (RMSD).
+  The eigenvectors of H_S now have a fixed phase (fix_eigenvector_phases:
+  the largest-magnitude component of each is real and positive). eigh
+  leaves the phases arbitrary, and every eigen-frame input with
+  off-diagonal elements, and the pulse axes, depended on them.
+  detected_spin.density_matrix = "thermal" with frame = "eigen" (the
+  default) was transformed into the eigenframe a second time, which,
+  among other errors, inverted the polarization of a spin-1/2. The thermal
+  state exp(-βH_S)/Z is now used as is in both frames. For a spin-1/2 with
+  secular dynamics the sign cancelled in the gCCE signal, which divides
+  each cluster signal by its first point; for S > 1/2 or a tilted
+  eigenframe the results change.
+  detected_spin.frame has a new convention (plan_populations.md, S2-E
+  (d)). Level indices (detected_spin.transition and detection_operator =
+  [i, j]) name energy levels, 0 = ground state, in both frames: [i, j] is
+  |v_i><v_j|, and the transition pulses rotate within the levels
+  {v_i, v_j}, with v_l the eigenvector of level l. In the Zeeman frame
+  they named the Zeeman states m_S = -S + l before; the two agree when the
+  eigenstates are the Zeeman states in the order of m_S. In the eigen 
+  frame, matrices and operator names (density_matrix, detection_operator,
+  pulses) are now read in descending energy order: index i is level
+  m-1-i, so [[0,0],[0,1]] is the ground state. Before, index 0 was the 
+  ground state, so eigen-frame matrices and names are now read mirrored:
+  for an isotropic electron "Sz" is +S_z (was -S_z), "Sp" is S+ (was S-),
+  and the eigen and Zeeman frames are the same. With degenerate levels the
+  eigen frame is not well defined, and no error is reported.
+  assets/1omp_K26R1_0.003228966616048703_gcce.toml was changed in Stage 1
+  to detection_operator = [[0.0,0.0],[1.0,0.0]], which is S- under the new
+  convention (it was read as S+ until now). The imaginary part of its
+  signal therefore changes sign. Against the CCE signal of the same system
+  (assets/..._signal_bath_thermal.csv) the RMSD of the imaginary part goes
+  from 4.2e-4 to 2.0e-4; against the older reference of test_gcce (made
+  before the eigh fix below, which changed the sign of the CCE imaginary
+  part) the RMSD goes from 1.7811e-2 to 1.7828e-2 (tolerance 2e-2).
+
+  The Zeeman term of a bath spin with a g_matrix (isotope settings in
+  [[groups]]) now follows the orientation (report.md N15;
+  plan_populations.md, Stage 1.5). It was built once for a field along
+  the molecular z-axis and used for every orientation, while the couplings
+  were rotated. HamiltonianTensors stores the molecular-frame gamma matrix
+  of these spins (new field bath_gamma_matrices) and rotate_pasive rebuilds
+  their Zeeman vector as for the detected spin. Results change for runs
+  with a bath g_matrix at any orientation other than the field along the
+  molecular z-axis: the dynamics, the sampled bath states, and the Zeeman
+  neighbor cutoffs (neighbor_cutoff_delta_zeeman,
+  neighbor_cutoff_average_zeeman). Bath spins without a g_matrix are
+  unchanged.
+
+  Eigenvectors of complex Hermitian matrices are now correct. ndarray-linalg
+  eigh (0.17.0, and the latest release 0.18.1) returns the eigenvectors of
+  the complex conjugate H* for a complex matrix in C (row-major) layout
+  (upstream issue rust-ndarray/ndarray-linalg#307). CluE called it on every
+  Hamiltonian, so all propagators, thermal density matrices, the detected-
+  spin eigenframe, and the spin rotations (expmap_spin, wigner_dir,
+  wigner_euler, expmap_spin_axis_angle) used H* instead of H. CluE now calls
+  eigh through ndarray_linalg_eigh_workaround::eigh_hermitian, which passes
+  a Fortran-layout copy (report.md N26). Results change where the
+  Hamiltonian has imaginary parts, i.e. any Sy term: for the 1omp CCE test,
+  the imaginary part of the signal changes by about its own size (RMSD
+  4.8e-4) and the real part by 3.9e-7. expmap_spin(Sy, θ) is now
+  exp(iθSy), as for Sx and Sz; it was exp(-iθSy).
+
+  The initial bath state is set by cluster_expansion.method,
+  cluster_expansion.ensemble and conditions.temperature
+  (plan_populations.md, Stage 1); cluster_expansion.populations and
+  cluster_expansion.thermalize_cluster_populations are removed (see
+  REMOVED). H_n below is the interaction-free Hamiltonian of bath spin n:
+  Zeeman, quadrupole and zero-field terms, and, for gCCE only, the
+  spherical/Stevens terms up to max_spherical_tensor_rank; it has no mean
+  field and no hyperfine coupling. H_C is the bath-only Hamiltonian of a
+  cluster: the H_n of its spins and their couplings within the cluster.
+    CCE, ensemble = false: each bath spin starts in an eigenstate of H_n,
+      drawn with probability exp(-βE_k)/Z (β = h/k_B T), or uniformly
+      without a temperature; one draw per spin per orientation sample.
+      Previously the default (populations = "uniform") was the coherent
+      product state |+x>|+x>..., which differs from the ensemble result by
+      about 10 % (report.md N03).
+    CCE, ensemble = true: exp(-βH_C)/Z, or 1/d without a temperature.
+      Previously populations = "thermal" used
+      (exp(-βH_α) - exp(-βH_β))/Tr, which includes the hyperfine coupling
+      and the electron polarization. For the 1omp test (50 K) the real
+      part of the signal changes by an RMSD of 1.4e-5.
+    gCCE, ensemble = false: ρ_S ⊗ (sampled eigenstates as for CCE).
+      Previously populations = "thermal" gave random-phase superpositions
+      (report.md N09).
+    gCCE, ensemble = true: with detected_spin.density_matrix,
+      ρ_S ⊗ exp(-βH_C)/Z, or ρ_S ⊗ 1/d without a temperature; without
+      it, the thermal state exp(-βH_{S+C})/Z of the detected spin and the
+      cluster, which requires conditions.temperature.
+  detected_spin.density_matrix is now optional for gCCE with
+  ensemble = true and required with ensemble = false; --check reports the
+  missing settings. A single non-ensemble sample has a larger variance
+  than before, because each bath spin is in a sharp eigenstate: average
+  over run.number_runs or orientations.
+  Thermal density matrices are computed with the energies shifted by their
+  minimum, which avoids overflow (for example a large zero-field splitting
+  at low temperature); results change only by rounding.
+  The test test_1omp compares with a new reference,
+  assets/1omp_K26R1_0.003228966616048703_signal_bath_thermal.csv (the
+  Stage 1 bath state and the eigh fix above); the old reference csv is
+  unchanged and is still used by test_gcce. The gCCE test asset no longer
+  sets populations, thermalize_cluster_populations or density_matrix (so it
+  uses the joint thermal state), and its detection_operator is
+  [[0,0],[1,0]].
+
+  Signal files store each complex signal as two columns of real numbers,
+  the real part and the imaginary part, instead of one column of a+bi
+  strings (breaking change of the output format; report_todo.md #24). A
+  signal with the header X is written as the columns re_X and im_X:
+  signal.csv files (tau,tau2,re_signal_0,im_signal_0,...),
+  sans_spin_signals.csv (tau,tau2,re_sans_<i>,im_sans_<i>,...), the
+  methyl_partitions/<key>.csv files (tau,tau2,re_signal,im_signal), the
+  checkpoint batch files in auxiliary_signals/ and cluster_signals/
+  (re_clu_<i>_<j>,im_clu_<i>_<j>,...), and pyCluE Signal.write_to_csv.
+  The values are the same numbers as before and are read back bit for
+  bit. Files in the a+bi layout, such as the test reference signals and
+  the files of outputs written before this change, are still read: a
+  file is read in the new layout if a signal header (after tau and tau2)
+  starts with re_ or im_, and then every signal header must be part of a
+  pair re_X, im_X in adjacent columns; otherwise the file is read in the
+  a+bi layout. Resuming an output written before this change loads its
+  saved signals and checkpoint batches; files written by the resumed run
+  are in the new layout. examples/simple_mbp/plot.py reads the new layout.
+
+  New layout of output directories. Each instance of run.number_runs has
+  its own directory (fixes N04 of report.md: with number_runs > 1, all
+  instances shared one directory, so with auxiliary_signals = true every
+  instance reloaded the checkpoints of the first, and the average equalled
+  the first instance):
+    <output>/clue_manifest.toml, rng_seed.txt, output_log.txt, signal.csv
+    <output>/structures.csv   (directory, file, relative_weight, 
+                               absolute_weight, content_hash, number_runs)
+    <output>/structure_<n>/signal.csv   (average over the instances)
+    <output>/structure_<n>/run_<k>/signal.csv
+    <output>/structure_<n>/run_<k>/detected_spin.xyzw, bath.csv, 
+      structure_pdb.pdb, exchange_groups.csv, tensors.txt, 
+      orientation_grid.xyzw, orientation_grid_polar.csv
+    <output>/structure_<n>/run_<k>/ori_theta_<θ>deg_phi_<φ>deg/
+  The structure directories are numbered n = 1, 2, ... in the order in 
+  which the structures are added to the output; a structure is matched to
+  its directory by the FNV-1a hash of its file contents, which 
+  structures.csv and clue_manifest.toml record. In structures.csv, 
+  directory is relative to the output directory, relative_weight is the 
+  weight of the structure, and absolute_weight is its weight divided by 
+  the sum of the weights (the factor of its signal in <output>/signal.csv).
+  Previously instances were written to <output>/<run_name> or
+  <output>/run-<hash of the structure>. A cluster_expansion.clustering.file
+  directory taken from an earlier run is now <output>/structure_<n>/run_<k>.
+  Earlier 1.0.0-dev builds wrote <output>/structures/s_<hash>/instance_<k>/
+  with the subdirectories info/ and orientations/theta_..._phi_.../ and the
+  structures.csv columns id, file, content_hash, weight, number_runs, 
+  directory; clue_manifest.toml now has manifest_format = 2, and outputs 
+  of those builds (manifest_format = 1) are not resumed: a run or --check
+  stops with an error that says so; set a different output.directory.
+  The files about the structure, which were in run_<k>/info/, are now 
+  directly in run_<k>/; output.info and the switches below it are 
+  unchanged.
+  Library: StructureInput no longer has an id (the directory name is 
+  assigned by the output record); the constants SAVE_DIR_STRUCTURES, 
+  SAVE_DIR_INFO, and SAVE_DIR_ORIENTATION_SIGNALS are replaced by 
+  STRUCTURE_DIR_PREFIX, INSTANCE_DIR_PREFIX (output_manifest), and 
+  SAVE_DIR_ORIENTATION_PREFIX (config); new functions 
+  output_manifest::structure_id(), next_structure_number(), and
+  instance_dir_name().
+
+  Every signal file starts with the time columns tau and tau2, followed by
+  the signals (breaking change of the output format): the signal.csv 
+  files of the output, the structure, the runs, and the orientations
+  (tau,tau2,signal_0,...,signal_N), sans_spin_signals.csv 
+  (tau,tau2,sans_<i>,...), and the methyl_partitions/<key>.csv files 
+  (tau,tau2,signal). There is one row per time point, with tau in the 
+  outer loop and tau2 in the inner loop; the times are in units.time. A 
+  sequence without a tau2 axis, such as a Hahn echo, has tau2 = 0 in every
+  row. The values equal those of the former tau_axis.csv bit for bit, and
+  the signal values are unchanged. The checkpoint batch files 
+  (auxiliary_signals/, cluster_signals/) have no time columns. Signal 
+  files without time columns, such as the test reference signals, are 
+  still read. A saved signal.csv whose time columns differ from those of 
+  the run is not loaded: an instance or orientation is computed again 
+  ("... does not have the time columns of this run; it is computed 
+  again."), and the top-level signal is averaged again from the instances.
+  An output written by an earlier 1.0.0-dev build with manifest_format = 2
+  (signal files without time columns) is therefore computed again; its 
+  tau_axis.csv and sans_spin_signals files stay in the directory unused.
+
+  The sans-spin signal file (output.sans_spin_signals = true) is now
+  ori_.../sans_spin_signals.csv; it was sans_spin_signals without an 
+  extension. Its contents were always csv.
+
+  clue_oxide::run() returns (TauAxes, signal) instead of 
+  (tau axis, signal): TauAxes has the fields tau and tau2, each with one 
+  entry per point of the signal, as in the signal files. Previously the
+  tau axis alone was returned, with fewer entries than the signal when 
+  there was a tau2 axis. For a sequence without a tau2 axis, .tau equals 
+  the former return value.
+  pyCluE (breaking): run() and Config.run() return (tau, tau2, signal) 
+  instead of (time_axis, signal); Signal.write_to_csv(filename, tau, tau2)
+  takes the time columns; load_time_axis() is replaced by 
+  load_tau_axes(filename), which returns the tau and tau2 columns of a 
+  signal file (an error if it has none); load_signal() and 
+  Signals.load_from_csv() return only the signal columns.
+  Library: signal::TauAxes with TauAxes::from_config(); 
+  write_vec_signals() and Signal::write_to_csv() take the time columns as
+  their first argument and return the new error SignalTauAxesLength if 
+  they do not have one entry per point of the signals; 
+  load_csv_to_vec_signals() returns (Option<TauAxes>, Vec<Signal>), with 
+  the time columns if the file starts with tau and tau2, and gives 
+  CannotReadFile if a column tau or tau2 is elsewhere; 
+  Signal::read_from_csv() returns the last signal column, and gives 
+  CannotReadFile instead of panicking if the file has no signal column;
+  calculate_signals() takes the time columns as a third argument.
+  write_vec_signals() with no signals writes only the time columns; it 
+  previously panicked (for example, sans_spin_signals = true with no 
+  active bath spin).
+
+  The group tables include and exclude are renamed to require and forbid
+  (require.X, forbid.X, require.bonded_to.X, forbid.bonded_to.X, 
+  require.distance, require = {}). Their keys and meaning are unchanged.
+  A group with include or exclude is rejected with "removed; renamed to 
+  require" or "removed; renamed to forbid", and error messages name the
+  new tables. The test assets use the new names. Library: KEY_INCLUDE and
+  KEY_EXCLUDE are replaced by KEY_REQUIRE and KEY_FORBID.
+
+  Seeds. Each structure has a seed derived from the main seed and the hash
+  of its file contents, each instance a seed drawn from the structure 
+  seed, and each orientation a seed drawn from the instance generator 
+  after the structure, the coupling tensors, and the orientation grid are
+  built. The bath populations, mean fields, and k-means partitions of an 
+  orientation use its own seed, so orientations do not depend on the order
+  in which they are computed. Results with a given rng_seed therefore 
+  differ from earlier versions (statistically equivalent); results that do
+  not depend on the seed, such as the 1omp test, are unchanged.
+
+  The default output directory (no output.directory) is now 
+  CluE-<16 hex digits>, the FNV-1a hash of the settings and the main seed.
+  It no longer depends on the Rust release (math::str_hash used
+  DefaultHasher; O07 of report.md), on output switches, on 
+  run.number_runs, or on the structure file name. Without run.rng_seed, 
+  each run therefore gets a new default directory.
+
+  Signal, batch, tau-axis, and record files are written to <file>.tmp and
+  then renamed, so an interrupted run never leaves a partly written file.
+  A saved auxiliary-signal batch file that does not match its batch (wrong
+  number of signals or time points, or unreadable) is computed again and
+  overwritten, with a message, instead of stopping the run.
+
+  The group isotope tables (ParticleProperties::isotope_properties) are
+  kept in a BTreeMap instead of a HashMap, so that the settings 
+  fingerprint does not depend on the order of a hash map.
+
+  Library: signal::calculate_signal::calculate_signals() takes the config
+  and an output_manifest::OutputState instead of a random number generator
+  and a save path. Structure::build_structure() is unchanged.
+
+  The integration tests write to temporary directories instead of 
+  CluE-<hash> directories in the working directory.
+
+  Molecules are now always the complete sets of bonded atoms (from the
+  CONECT records). Previously an atom bonded to two atoms that were each
+  not bonded to any earlier atom in the file left the molecule split into
+  fragments; for example, the R1 spin label of the 1omp test structure was
+  split from the protein. This affects cosubstitute = "same_molecule",
+  same-molecule particle selections (same_molecule, from_same_molecule_as,
+  to_same_molecule_as), and making molecules whole across periodic 
+  boundaries. With cosubstitute = "same_molecule", the particles of a
+  group in one molecule now always share one isotope draw; other groups in
+  the same molecule keep their own settings. Results can change for
+  structures whose atom order split molecules.
+
+  K-means partitioning first splits the bath into groups of coupled spins.
+  This step now takes time and memory proportional to the number of spins
+  and couplings; previously it needed memory proportional to the number of
+  groups times the number of spins (about 1.5 GB for 8000 uncoupled spins,
+  and about 9.6 GB for 20000). The groups, and so the partitions, are 
+  unchanged.
+
+  K-means partitioning ("kmeans" and "restricted_kmeans") now keeps the
+  blocks given in partition_table and clusters only the remaining spins.
+  Previously it overwrote them, and every run that combined k-means with a
+  partition_table stopped with an incomplete-partition error.
+
+  partitioning = "restricted_kmeans" now groups spins by position. The cost
+  of assigning a spin to a cluster was the distance in metres rounded to an
+  integer, which is 0 for every pair, so the clusters were spatially 
+  arbitrary. The cost is now the squared distance, scaled by the largest
+  squared distance to integers up to 10^6, which does not depend on the
+  unit of length and matches the k-means center update. Restricted k-means
+  results therefore differ from earlier versions.
+
+  partitioning = "kmeans" and "restricted_kmeans" no longer hang. The
+  search for connected groups of bath spins never marked a spin as
+  visited and so never finished. K-means partitioning also now uses the
+  coordinates of the active bath spins being partitioned; previously it
+  used the active-spin index as a bath-particle index, which picked
+  unrelated particles (or panicked when every bath particle was active).
+
+  K-means partitioning ("kmeans" and "restricted_kmeans") no longer fails
+  with an incomplete-partition error, and no longer silently merges blocks 
+  from different groups of coupled spins, when a k-means cluster is left
+  empty: block IDs are now renumbered without gaps. The initial k-means
+  centers are now k distinct spin positions chosen at random (Forgy
+  initialization) instead of random points in the bounding box, so
+  unrestricted k-means no longer leaves clusters empty for distinct
+  positions. K-means results for a given rng_seed therefore differ from
+  earlier versions. A group of coupled spins with fewer than about 
+  kmeans_size/2 spins now becomes one block instead of causing a panic.
+
+  The column headers of the top-level signal.csv are now signal_0 ...
+  signal_N (N = max_cluster_size), the same as the per-instance and
+  per-orientation signal.csv files. Previously they were signal_1 ...
+  signal_{N+1}, so the column named signal_k held the (k-1)-th order
+  result. Only the labels change; the data and column order are the same.
+
+  The test reference signal assets/1omp_K26R1_0.003228966616048703_signal.csv
+  was regenerated after the update of the physical constants to CODATA
+  2022. The new constants change the 1omp signal by an RMSD of 7.7e-9;
+  with the previous constants, the current code reproduces the old
+  reference to an RMSD of 7.5e-14. Unit tests in quantum/tensors.rs that
+  hard-coded CODATA 2018 values (γe, γp, μN/h) now use the CODATA 2022
+  values from NIST.
+
+  gCCE signals for the fid, hahn, CP-n, free-evolution and custom pulse
+  sequences are now Tr[ρ D(t)]. Previously they were Tr[ρ^T D(t)], which
+  is the same only when the density matrix ρ is real and symmetric.
+  Results change when ρ is complex: with
+  thermalize_cluster_populations = true, with populations = "random",
+  with populations = "thermal" and ensemble_cce = false, or with a complex
+  detected_spin.density_matrix (for example "Sy" or "S+"). The refocused
+  Hahn echo and CCE were already correct.
+
+  Every element of a selection list must have the type of that list:
+  integer lists (serials, residue_sequence_numbers, indices, cell_ids, and
+  their bonded_ and not_ forms) take non-negative integers, and the other
+  lists take strings. Any other element is now an error that names the
+  key and the position, for example
+  selection.serials[1] must be a non-negative integer, but got "13".
+  Previously such elements were ignored, negative integers wrapped around
+  to large numbers, and integers above 4294967295 in u32 lists were
+  truncated. A list with no valid elements, such as serials = ["12"],
+  was therefore empty and selected every particle.
+
+  A selection with not_cell_ids, or with primary_cell = false, and no
+  cell_ids now selects the particles outside the listed cells. Previously
+  such a selection matched no particles, so the group's settings were
+  silently not applied.
+
+  Structure::new() now puts all particles in the primary cell (cell IDs,
+  primary cell indices, and cell indices are set). Previously these were
+  empty until the structure was built, so using a particle filter on such
+  a structure (library API) could panic. Runs from a config file are
+  unchanged.
+
+  Write failures in the tensors, bath, exchange-group, partition-table,
+  cluster, and structure PDB output files are now reported as
+  cannot write to "<file>": <reason>. Previously the tensors, bath, exchange-group,
+  partition-table, and cluster files were not flushed explicitly, so an
+  error such as a full disk could leave the file truncated or empty while
+  the run reported success; partial writes were also not detected. Files
+  written without errors are unchanged.
+
+  Integer arrays in the config are range checked instead of being
+  converted with a silent wrap-around:
+  - replicate_unit_cell must have exactly three integers from 0 to
+    2147483647. Previously fewer than three crashed the program, entries
+    after the third were ignored, negative values or values above
+    2147483647 crashed when the cells were built, and 4294967296 was
+    read as 0.
+  - Serial numbers in detected_spin.position must be from 0 to
+    4294967295; previously -5 was read as serial 4294967291.
+  - partition_table (inline or csv): negative entries, block 0 (reserved
+    for the detected spin), serial numbers above 4294967295 (previously
+    reduced modulo 2^32, so 4294967306 was read as serial 10), and serial
+    numbers not in the structure are errors that name the entry.
+    Previously these crashed the program or used a different particle.
+    Entries for inactive particles are skipped, as they have no
+    partition block; previously they crashed the program.
+  - The error for partition blocks with gaps now says that the block
+    numbers in partition_table must be 1, 2, ..., k.
+
+  Error messages were corrected and made more specific; which inputs are
+  accepted is unchanged. In particular:
+  - Invalid config values name the key, and the group and isotope where
+    they apply, for example
+    group "methyl": drop_probability must be a float, but got string.
+    Missing keys say what requires them, for example
+    orientations.number is required for orientations.grid = "lebedev".
+  - Unknown config keys are reported as invalid key "foo" (previously as
+    a TOML file named "invalid key foo").
+  - Parse errors list the valid options (cluster_method, pulse_sequence,
+    partitioning, orientations.grid, detected_spin.frame, cell_type,
+    spin operators, and units).
+  - File errors give the reason from the operating system and distinguish
+    opening, reading, and creating files; PDB lines that cannot be parsed
+    give the file name and line number. This includes errors writing
+    output files, creating output directories (for example
+    cannot create directory "out/info": Not a directory (os error 20)),
+    and writing the cluster and auxiliary signal batch files, which are
+    reported as CSV write errors. Grid files with rows of different
+    lengths give the csv error, which names the line.
+  - Errors in pulse_sequence steps give the step index.
+  - Clash and NaN-tensor errors give the PDB serial number and unit cell
+    of the particles; diagonalization errors give the matrix size and the
+    number of NaN or infinite entries instead of the whole matrix.
+  - Messages that named old keys (do_replicate_unit_cell,
+    detected_spin_identity, detected_transition, orientation_grid) now
+    use the current keys, and spelling and spacing errors were fixed.
+  - thermalize_cluster_populations = true without ensemble_cce = true and
+    a Stevens coefficient entry with more than one column have their own
+    error variants (ThermalizationRequiresEnsembleCCE,
+    InvalidStevensCoefficientShape) instead of CluEError::Generic; the
+    Stevens error gives the entry index and its shape.
+  - TOML sub-tables that cannot be parsed are reported as
+    cannot parse TOML: <reason>; previously the reason was quoted as if it
+    were the input.
+  - Error variants for the detected spin use one name: NoCentralSpinCoor
+    is now NoDetectedSpinPosition, NoCentralSpinIdentity and
+    NoCentralSpinTransition are now NoDetectedSpinIdentity and
+    NoDetectedSpinTransition, and NoCentralSpin and NoDetectedSpinNotSet
+    are now NoDetectedParticle. CluEError::Error, used only by pyclue, is
+    now CluEError::Python.
+  - Misspelled error variants were renamed:
+    LenghMismatchTimepointsIncrements to LengthMismatchTimepointsIncrements,
+    InorrectNumberOfCellOffsets to IncorrectNumberOfCellOffsets, and
+    PartitionIsIncomplette to PartitionIsIncomplete.
+  - Failures to write the signal and data CSV files give the reason from
+    the operating system, for example
+    cannot write CSV file "out/signal.csv": <reason>, with the new variant
+    CluEError::CannotWriteCSV. Previously Signal::write_to_csv and
+    write_vec_signals dropped the reason, and write_data printed it inside
+    the quoted file name.
+
+  PDB files with more than 99999 atoms in the selected model, or more than
+  9999 residues in a chain, are now an error, since the PDB format cannot
+  number them uniquely. Previously such files stopped with an error about a
+  duplicate serial or a line that could not be read. A residue sequence
+  number that is not a decimal integer or blank (for example the hybrid-36
+  number A000) is now an error; previously it was read as missing.
+
+  Grid csv files (detected_spin.position = "file.csv" and orientation grid
+  files) no longer need a header line. The first line is skipped only if 
+  none of its entries is a number; previously it was always skipped, so 
+  a file without a header silently lost its first point. Spaces around 
+  entries are ignored, and an entry that is not a number is an error that
+  names the line.
+
+  The orientation grid written to info/orientation_grid.xyzw (now 
+  run_<k>/orientation_grid.xyzw, see CHANGED) now holds the
+  right coordinates for every point. Previously only the first row was 
+  right; the weights, orientation_grid_polar.csv, and the signals were not
+  affected.
+
+  For PDB files without element columns (77-78), the rules that read the
+  element from the atom name now also use the rest of the model: a name
+  starting with H is hydrogen ("HG", "HE", "HO" in amino acids were read
+  as Hg, He, Ho, so protons disappeared from the bath or became 165Ho);
+  two letters that form an element are read as that element for the only
+  atom of a residue (ions such as CA, CL, HG); if no name in the model is
+  right-justified as the PDB format requires, names are read as
+  left-justified (an amino acid "CA" is carbon, not calcium); otherwise a
+  name such as "CL1" is chlorine (was carbon). Outside single-atom
+  residues, two letters are read only as elements up to uranium. Instead
+  of a count, CluE Oxide now prints the number of atoms per element and
+  lists the names that could also denote another element, or that were
+  read as D or T. Files with element columns are not affected.
+
+  Structure.write_gro (pyCluE) now writes a valid GRO file of the primary
+  cell: the detected spin as atom 0 of residue DET, then every primary
+  cell particle, then the unit cell box in nm (zero if there is no unit
+  cell). Coordinates have three decimal places, and velocities are no
+  longer written. Previously the atom count included the periodic copies,
+  the box line was missing after replication or garbled (meters, no
+  spaces, one wrong entry), and a Structure made with the constructor
+  was written without atoms. A unit cell that GRO cannot represent (first
+  edge not along x, or second edge not in the xy plane) is an error.
+
+  Group distance selections (selection.within_distance and
+  selection.not_within_distance) are now measured from the detected spin.
+  Previously they were measured from the origin of the structure file.
+
+  Groups outside the primary cell are now assigned per unit cell, so
+  distance and cell ID selections are evaluated for each periodic copy.
+  Cosubstitution groups outside the primary cell are built from these
+  per-cell groups, and spin properties of periodic copies come from the
+  group of the copy rather than the group of the primary cell particle.
+
+  A group used to place the detected spin (a centroid over groups) can no 
+  longer use a distance selection, and such configs now report an error.
+
+  Tensor axes that refer to groups (from/to, from_bonded_to/to_bonded_to, 
+  from_same_molecule_as/to_same_molecule_as) are now resolved within the 
+  unit cell of the particle, so periodic copies get the same axes as the 
+  primary cell particle. Previously bonded and same-molecule references 
+  crashed for periodic copies, and group references could match particles 
+  in other unit cells. The selections bonded_indices and not_bonded_indices 
+  now also apply to periodic copies.
+
+  Structures are now reproducible for a fixed rng_seed when several 
+  drop_probability values are used. Previously the order of the random 
+  draws could change from run to run. The random draws for such configs 
+  differ from earlier versions.
+
+  Groups with cell_type = "primary_cell" or "extracells" now decide 
+  whether a particle can carry a spin from the group that applies in its 
+  own unit cell. Previously the result depended on the order of the 
+  groups, and an "extracells" group could be ignored entirely.
+
+  Cosubstitution groups (for example cosubstitute = "same_molecule") are 
+  now copied to other unit cells and dropped with drop_probability 
+  whenever any of their particles can have a spin. Previously only the 
+  first particle of the group was checked, so a molecule whose first atom 
+  has no spin (for example the oxygen of a water) was never copied and 
+  never dropped. In the primary cell, whether a group can be dropped is 
+  now decided from the groups rather than from the sampled isotopes. 
+  Particles without spin are still not copied to other unit cells.
+
+  Molecules that are split across the unit cell boundary are now made 
+  whole using the bonds in the structure file before the unit cell is 
+  replicated, which also works for oblique cells. Previously this step 
+  never ran, so methyl rotors, same_molecule groups, and bond-based 
+  selections could combine atoms from different periodic copies. 
+  Structures whose molecules are already whole are unchanged. A message 
+  reports bonds that are still longer than 3 angstroms afterwards, such as 
+  those of structures bonded to their own periodic copies.
+
+  With replicate_unit_cell = true, the number of unit cells is now the 
+  number needed to include every periodic image within the radius, which 
+  accounts for oblique unit cells and for atoms outside the unit cell. It 
+  is never less than in earlier versions, so results for rectangular cells 
+  with the atoms inside the cell are unchanged. If the number of unit 
+  cells is given explicitly and is too small, a message is printed.
+
+  Replicating a unit cell whose space group is not P 1 is now an error, 
+  since only lattice translations are applied. The placeholder 1x1x1 A 
+  unit cell that PDB files use for structures without a unit cell, and 
+  unit cells without volume, are now ignored. A structure that spans more 
+  than two unit cells along a cell edge is now an error when the unit cell
+  is replicated, since the unit cell cannot describe it; with 
+  replicate_unit_cell = false, a warning is printed and the atoms are left
+  where the structure file puts them.
+
+  Building the structure is faster and uses less memory for large 
+  periodic systems, with identical results: the clash checks 
+  (clash_distance and clash_distance_pbc) only compare nearby particles, 
+  unit cells with the same groups share them, and the unit cell of each 
+  particle is stored instead of searched for.
+
+  Periodic copies that cannot be within the radius are no longer stored,
+  which reduces the memory used for large periodic systems (from about
+  1.06 GB to about 0.15 GB for a 7 nm box with 125 unit cells) and makes
+  building the structure faster. Exchange groups, such as methyls, are
+  kept or skipped as a whole. The spin system and the signals are
+  unchanged, but periodic copies have different indices: the bath output
+  file lists fewer particles, and cluster files and partition tables
+  written by earlier versions for replicated structures do not match
+  structures built by this version.
+
+  PDB element symbols in upper case, as the PDB format writes them (for 
+  example FE, NA, CL), are now read. Previously atoms with two-letter 
+  elements in upper case were skipped. If the element columns are missing 
+  or blank, the element is now read from the atom name, with a message; 
+  previously this was an error. Lines that are too short or contain 
+  non-ASCII characters in fixed columns are now reported as errors 
+  instead of crashing CluE Oxide.
+
+  Isotopes drawn for a fixed rng_seed can differ from earlier versions for 
+  configs with isotope abundances, since particles that are not 
+  cosubstituted no longer reserve an extra, empty cosubstitution group. 
+  The isotope statistics are unchanged.
+
+  Selections of serials, names, residues, chain IDs, and residue sequence 
+  numbers no longer select particles without that field, such as atoms 
+  whose residue sequence number is not a number. Previously such particles
+  passed every one of these selections. A message reports how many 
+  particles of each group lack a selected field. "not_" selections are 
+  unchanged.
+
+  The detected spin position now reports an error if a group or serial 
+  number used to place it matches no atom, or if the position is not 
+  finite. Previously an empty selection gave NaN coordinates without an 
+  error, and an empty group or missing serial among several was ignored.
+
+  Isotope abundances of a group, when given, must now list every isotope 
+  and sum to one within abundance_tolerance; they are then normalized, with
+  a message if this changes them by more than rounding. Negative 
+  abundances are errors. Previously abundances that summed to less than 
+  one left the remaining particles with the structure file isotope, and 
+  abundances that summed to more than one depended on the order of the 
+  isotopes. Existing configs that list only a minor isotope, such as 
+  2H.abundance = 0.3 alone, now fail to load and must list every isotope.
+
+  drop_probability must now lie in the interval [0, 1]; other values are 
+  errors.
+
+  The element symbols D and T, in structure files and in element 
+  selections, are still read as hydrogen, but a message now reports this.
+
+  For a detected spin given as a probability grid, the bath is now 
+  centered on the weighted mean of the grid instead of the unweighted mean 
+  of its points; the system radius, distance selections, the number of unit
+  cells, and the detected spin in the output PDB file use this center.
+  Hyperfine couplings are unchanged.
+
+  The weights of a detected spin probability grid must now sum to one 
+  within detected_spin.weight_tolerance; they are then normalized, with a 
+  message if this changes them by more than rounding. Previously the 
+  weights were used as given, so weights that did not sum to one scaled the
+  point-dipole hyperfine couplings.
+
+  A detected spin position given as coordinates, [x, y, z], is now read 
+  in unit_of_distance, as grid positions and all other distances are. 
+  Previously it was always read in angstroms. A position given as three 
+  integers, which is read as serial numbers, now prints a message.
+
+  pyCluE load_auxiliary_signals loaded each auxiliary_signals file into
+  the clusters one size below it (cluster_size_1 into the empty cluster,
+  and so on), which panicked for any real run. Files are now loaded into
+  the cluster size they were written for.
+
+  The auxiliary signal of the empty cluster (the bare detected-spin signal
+  in gCCE, all ones in CCE) is now saved as
+  auxiliary_signals/cluster_size_0_batch_0.csv, so that the saved
+  auxiliary signals contain every factor of the signal. Results are
+  unchanged.
+
+  Loading saved auxiliary signals, by a run or by pyCluE, now stops with an
+  error if a file does not have one signal per cluster of its batch, or if
+  its signals do not have the number of time points of the run.
+  Previously the signals were attached by position without checks, which
+  could attach wrong signals or panic. cluster_batch_size = 0 is now an
+  error; previously the run never finished.
+
+  Input keys are now checked per table. Previously a key was accepted if
+  its name was allowed anywhere in the input, so a key in the wrong table
+  (for example radius under [detected_spin]) or an option value used as a
+  key (lebedev = 1) was ignored without an error. Every key that is not
+  allowed in its table is now reported, all together, with its full path
+  (for example groups[2].selection.not_elemnts, counting [[groups]]
+  entries from 0) and, for a known key, the table it belongs in. Input
+  files that worked only because such a key was ignored now stop with an
+  error.
+
+  A run now first checks that the settings it needs are set (for example
+  input_structure_file, radius, magnetic_field, detected_spin.position,
+  pulse_sequence, number_timepoints, tau_increments, cluster_method,
+  max_cluster_size), that settings required by other settings are set
+  (temperature for populations = "thermal"; for cluster_method = "gcce",
+  detected_spin.detection_operator, detected_spin.density_matrix, and the
+  temperature they or thermalize_cluster_populations need), that settings
+  do not conflict (mean_fields = true with ensemble_cce = true), and that
+  the structure file, the cluster file or directory, and a csv
+  partition_table exist. All problems are reported together before any
+  work is done. Previously each was found on its own, partway through the
+  run. This also applies to pyCluE's PyConfig.run.
+
+  The detected spin is checked before a run. detected_spin.multiplicity
+  must be at least 2 (a spin-0 detected_spin.identity gives 1); 
+  previously gCCE then panicked. For CCE and gCCE, detected_spin.transition
+  is required when the multiplicity is not 2, and must name two different
+  levels from 0 to multiplicity - 1; previously a missing transition 
+  stopped the run after the clusters were built, a level out of range 
+  panicked, and two equal levels gave a misleading error (CCE) or 
+  meaningless signals with no error (gCCE). For gCCE, the levels of a
+  detection_operator = [i, j] must also be in range.
+
+  The input file has a new layout; input files must be converted. The top
+  level now holds only tables, and every former top-level key moved into
+  the table of what it controls:
+    [units]: distance, energy, magnetic_field, time (were unit_of_*).
+    [structure]: file (was input_structure_file), pdb_model_index, radius,
+      replicate_unit_cell, clash_distance, clash_distance_pbc.
+    [detected_spin]: gains max_spherical_tensor_rank, which also limits
+      the zero-field terms of the bath spins.
+    [conditions]: magnetic_field, temperature.
+    [pulse_sequence]: sequence (was pulse_sequence), number_timepoints,
+      tau_increments, number_timepoints2, tau2_increments.
+    [cluster_expansion]: method (was cluster_method), max_cluster_size,
+      ensemble (was ensemble_cce), populations, mean_fields,
+      thermalize_cluster_populations.
+    [cluster_expansion.clustering]: file (was cluster_source), max_spins,
+      partitioning, kmeans_size, kmeans_iter_cap, partition_table,
+      connect_exchange_groups.
+    [cluster_expansion.clustering.pair_cutoffs]: was [pair_cutoffs].
+    [run]: rng_seed, number_runs, parallel (was run_in_parallel),
+      cluster_batch_size.
+    [output]: gains directory (was output_directory) and run_name.
+  Values, types, defaults, and units are unchanged. A key of the old
+  layout is rejected with what replaced it, for example
+  "radius: moved to structure.radius". Error messages name keys by their
+  new path.
+
+  In [[groups]], the table selection is replaced by the tables include and
+  exclude and the group key cells:
+    selection.X               -> include.X
+    selection.not_X           -> exclude.X
+    selection.bonded_X        -> include.bonded_to.X
+    selection.not_bonded_X    -> exclude.bonded_to.X
+  for the attributes elements, serials, names, residues, chain_ids,
+  indices, and residue_numbers (was residue_sequence_numbers);
+  selection.within_distance = b and selection.not_within_distance = a
+  become include.distance = [a, b], with [0.0, b] and [a, inf] for one
+  bound (integers are accepted); selection.cell_type = "all_cells",
+  "primary_cell", "extracells" and selection.primary_cell = true / false
+  become cells = "all", "primary", "extra" / cells = "primary", "extra".
+  A selection table that held only cell_type or primary_cell selected
+  every atom of its cells; its new form also needs include = {}, and the
+  hint for these keys says so. Otherwise the same atoms are selected as
+  before. A list can now also be given as a single value without brackets
+  (elements = "H"). Each old selection key is rejected with its new key.
+  The keys combine as the old keys did. An atom must meet every key of
+  include. Each key of exclude excludes on its own:
+  exclude = {elements = "N", residues = "PRO"} excludes all nitrogen
+  atoms and all atoms of PRO residues, not only the nitrogen atoms of
+  PRO. Each key of bonded_to is a separate condition that can be met by a
+  different bonded atom: include.bonded_to = {elements = "C",
+  residues = "SOL"} requires a bonded carbon and a bonded atom of SOL,
+  not one bonded carbon of SOL.
+
+  A group with neither include nor exclude is now an error that names the
+  group. Such a group selected no atoms, so its settings were ignored
+  without notice; include = {} selects all atoms (of the cells set by
+  cells).
+
+  The default output directory name CluE-<hash> is a hash of the parsed
+  configuration, so it changes for the same input, since unused fields
+  were removed from it.
+
+REMOVED:
+  The GRO writer: Structure::write_gro (src/structure/gro.rs), the pyCluE
+  method Structure.write_gro, and the error InvalidGroBox. CluE Oxide
+  never wrote GRO files in a run; use Structure.write_pdb instead.
+
+  output.info (plan_output.md). It was the gate of bath, detected_spin,
+  exchange_groups, structure_pdb and tensors (default true). Each [output]
+  switch now has its own default (see CHANGED). An input with output.info
+  is rejected with a message to set the switches instead.
+
+  The mean-field term of build_detected_spin_hamiltonian (the field of all
+  bath spins on the detected spin, added when mean-field couplings were
+  set). It never ran, since the function was called before the mean
+  fields were set; now H_S has no bath coupling by construction
+  (plan_populations.md, S2-D; plan_meanfields.md MF-new2, D4).
+
+  cluster_expansion.populations ("uniform", "random", "thermal",
+  "zeeman") and cluster_expansion.thermalize_cluster_populations. An input
+  with either key, in [cluster_expansion] or at the top level, is rejected
+  with a message that names what replaced it (see CHANGED). With them, the
+  functions SpinStates::uniform, zeros, from_weights, randomize_state,
+  randomize_state_weighted, incoherent_density_matrix_for, the field
+  SpinStates::pure_states, HamiltonianTensors::get_zeeman_boltzmann_weights,
+  get_cluster_thermal_density_matrix, the enum ClusterPopulations, the
+  Config fields cluster_populations and thermalize_cluster_populations,
+  the constants KEY_DENSITY_MATRIX_ID, KEY_DENSITY_MATRIX_RANDOM and
+  KEY_DENSITY_MATRIX_ZEEMAN, and the errors ThermalizationRequiresEnsembleCCE
+  and NoClusterDensityMatrixMethod are removed.
+
+  <output>/tau_axis.csv: the time axes are the tau and tau2 columns of 
+  every signal file (see CHANGED). Library: io::read_time_axis() and the
+  constant output_manifest::TAU_AXIS_FILE.
+
+  The command line option -H, --hide-title. The title is always printed;
+  -H and --hide-title are reported as unrecognized options. Library: the
+  field CommandLineInput::show_title. pyCluE prints the title for every 
+  Config, as it did unless -H was passed.
+
+  The key output.run_name. Output directories are now named 
+  automatically (see the new layout under CHANGED). output.run_name, and
+  run_name at the top level of the old layout, are reported as removed.
+  The test assets no longer set it.
+
+  math::str_hash(), replaced by math::fnv1a_64().
+
+  cosubstitute = "bonded", which did not group particles as intended, is 
+  now an error that names the group. The options are "same_molecule", 
+  "group" (or "filter"), and "particle". Tensor axes can still use 
+  from_bonded_to and to_bonded_to.
+
+  SecondaryParticleFilter::from(), which only parsed cosubstitute, and the
+  error CluEError::CannotParseSecondaryParticleFilter, which only it used.
+
+  space_3d::minimize_absolute_difference_for_vector3d_step(), which moved 
+  vectors in the wrong direction and is no longer used.
+
+  Config::max_spin_multiplicity_for_particle_config(), which looked up the
+  same index in the primary cell and extracell group lists, so it mixed
+  unrelated groups when cell_type was used, and is no longer used. Use
+  ParticleConfig::max_possible_spin_multiplicity() on the group list of
+  the particle's unit cell instead.
+
+  The group selections isotopes and not_isotopes, which are now invalid
+  keys. Groups are selected before isotopes are drawn, so these selections
+  only saw the most common isotope of each element: isotopes = ["2H"]
+  selected nothing, and isotopes = ["1H"] selected every hydrogen,
+  including those later drawn as 2H. Use elements to select by element,
+  and isotope-keyed group keys such as 2H.active or 2H.electric_quadrupole
+  for settings of one isotope. Also removed: the fields
+  ParticleFilter::isotopes and ParticleFilter::not_isotopes, and the
+  constants KEY_SELE_ISOTOPES and KEY_SELE_NOT_ISOTOPES.
+
+  Error variants that were never returned: FilterNeedsALabel,
+  SpinPropertiesNeedsALabel, SpinPropertiesNeedsAnIsotope,
+  StructurePropertiesNeedsALabel, StructurePropertiesDoesNotNeedAnIsotope
+  and NoUnitOfClustering (used only in commented-out code, the first five
+  for the .clue format removed in 0.2.3-alpha.1), and ExpectedTOMLBool,
+  ExpectedTOMLString, ExpectedTOMLTable, IncorrectNumberOfAxes,
+  InvalidDensityMatrix, InvalidPulse, NoClustersOfSize,
+  TooManyExchangeCouplingsSpecified, TOMLValueDoesNotSpecifyAPartitionTable
+  and ErrorPulseSequence (replaced by more specific variants). Also
+  removed: CluEError::Generic, and the commented-out .clue token parser
+  Config::parse_token_stream.
+
+  Input keys that the code did not use: min_cell_size, max_cell_size,
+  detected_spin.electric_quadrupole (the isotope key electric_quadrupole
+  of [[groups]] is unchanged), pair_cutoffs.coupling (the cutoff is
+  coupling_xx_yy), output.cluster_signals (cluster signals are written
+  with output.auxiliary_signals), output.config, and the table [[pulses]]
+  (the pulses are always built from detected_spin.transition). They are
+  now rejected with the reason. Also removed: the Config fields
+  min_cell_size, max_cell_size, write_cluster_signals, write_config, and
+  detected_spin_quadrupole_coupling, and the constants KEY_OUT_CLU_SIGS
+  and KEY_OUT_CONFIG.
+
+  Selection by unit-cell index: selection.cell_ids and
+  selection.not_cell_ids. The group key cells still distinguishes the
+  primary cell from its periodic copies. Also removed: the fields
+  ParticleFilter::cell_ids and ParticleFilter::not_cell_ids, the error
+  CluEError::FilterAlreadySet, which only they used, and the constants
+  of the old selection keys (KEY_SELECTION, KEY_CELL_TYPE,
+  KEY_SELE_PRIMARY_CELL, KEY_SELE_NOT_*, KEY_SELE_BONDED_*, ...).
+  ParticleFilter::from_toml_table() and set_from_toml_table() are replaced
+  by from_toml_tables() and set_from_toml_tables(), which read the
+  include and exclude tables of a group.
+
+FIXED:
+  Element symbols: "Mg" did not parse, so structure readers left out
+  magnesium atoms as unknown elements ("Could not parse ... element");
+  magnesium is now read, and its spin-5/2 isotope 25Mg can enter the
+  bath. Element::Hassium was written as "Ha"; it is now "Hs", the symbol
+  it is read from. A test checks that every symbol reads back as itself.
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.4
+
+Based on 0.2.3-alpha.4 (commit c86579b). Contains the structure fixes of 
+1.0.0-dev, but not the changes that the dev branch lists under 
+0.2.3-alpha.4 and later (gCCE, k-means pCCE, the eigendecomposition of the 
+spin Hamiltonian, dropping spin-0 bath particles, the tau2 axis, complex 
+detection operators).
+
+ADDED:
+  The key detected_spin.weight_tolerance (default 1e-9) sets how far the 
+  sum of the weights of a detected spin probability grid may differ from 
+  one.
+
+CHANGED:
+  Group distance selections (selection.within_distance and
+  selection.not_within_distance) are now measured from the detected spin.
+  Previously they were measured from the origin of the structure file.
+
+  Groups outside the primary cell are now assigned per unit cell, so
+  distance and cell ID selections are evaluated for each periodic copy.
+  Cosubstitution groups outside the primary cell are built from these
+  per-cell groups, and spin properties of periodic copies come from the
+  group of the copy rather than the group of the primary cell particle.
+
+  A group used to place the detected spin (a centroid over groups) can no 
+  longer use a distance selection, and such configs now report an error.
+
+  Tensor axes that refer to groups (from/to, from_bonded_to/to_bonded_to, 
+  from_same_molecule_as/to_same_molecule_as) are now resolved within the 
+  unit cell of the particle, so periodic copies get the same axes as the 
+  primary cell particle. Previously bonded and same-molecule references 
+  crashed for periodic copies, and group references could match particles 
+  in other unit cells. The selections bonded_indices and not_bonded_indices 
+  now also apply to periodic copies.
+
+  Structures are now reproducible for a fixed rng_seed when several 
+  drop_probability values are used. Previously the order of the random 
+  draws could change from run to run. The random draws for such configs 
+  differ from earlier versions.
+
+  Groups with cell_type = "primary_cell" or "extracells" now decide 
+  whether a particle can carry a spin from the group that applies in its 
+  own unit cell. Previously the result depended on the order of the 
+  groups, and an "extracells" group could be ignored entirely.
+
+  Cosubstitution groups (for example cosubstitute = "same_molecule") are 
+  now copied to other unit cells and dropped with drop_probability 
+  whenever any of their particles can have a spin. Previously only the 
+  first particle of the group was checked, so a molecule whose first atom 
+  has no spin (for example the oxygen of a water) was never copied and 
+  never dropped. In the primary cell, whether a group can be dropped is 
+  now decided from the groups rather than from the sampled isotopes. 
+  Particles without spin are still not copied to other unit cells.
+
+  Molecules that are split across the unit cell boundary are now made 
+  whole using the bonds in the structure file before the unit cell is 
+  replicated, which also works for oblique cells. Previously this step 
+  never ran, so methyl rotors, same_molecule groups, and bond-based 
+  selections could combine atoms from different periodic copies. 
+  Structures whose molecules are already whole are unchanged. A message 
+  reports bonds that are still longer than 3 angstroms afterwards, such as 
+  those of structures bonded to their own periodic copies.
+
+  With replicate_unit_cell = true, the number of unit cells is now the 
+  number needed to include every periodic image within the radius, which 
+  accounts for oblique unit cells and for atoms outside the unit cell. It 
+  is never less than in earlier versions, so results for rectangular cells 
+  with the atoms inside the cell are unchanged. If the number of unit 
+  cells is given explicitly and is too small, a message is printed.
+
+  Replicating a unit cell whose space group is not P 1 is now an error, 
+  since only lattice translations are applied. The placeholder 1x1x1 A 
+  unit cell that PDB files use for structures without a unit cell, and 
+  unit cells without volume, are now ignored. A structure that spans more 
+  than two unit cells along a cell edge is now an error, since the unit 
+  cell cannot describe it.
+
+  Building the structure is faster and uses less memory for large 
+  periodic systems, with identical results: the clash checks 
+  (clash_distance and clash_distance_pbc) only compare nearby particles, 
+  unit cells with the same groups share them, and the unit cell of each 
+  particle is stored instead of searched for.
+
+  PDB element symbols in upper case, as the PDB format writes them (for 
+  example FE, NA, CL), are now read. Previously atoms with two-letter 
+  elements in upper case were skipped. If the element columns are missing 
+  or blank, the element is now read from the atom name, with a message; 
+  previously this was an error. Lines that are too short or contain 
+  non-ASCII characters in fixed columns are now reported as errors 
+  instead of crashing CluE Oxide.
+
+  Isotopes drawn for a fixed rng_seed can differ from earlier versions for 
+  configs with isotope abundances, since particles that are not 
+  cosubstituted no longer reserve an extra, empty cosubstitution group. 
+  The isotope statistics are unchanged.
+
+  Selections of serials, names, residues, chain IDs, and residue sequence 
+  numbers no longer select particles without that field, such as atoms 
+  whose residue sequence number is not a number. Previously such particles
+  passed every one of these selections. A message reports how many 
+  particles of each group lack a selected field. "not_" selections are 
+  unchanged.
+
+  The detected spin position now reports an error if a group or serial 
+  number used to place it matches no atom, or if the position is not 
+  finite. Previously an empty selection gave NaN coordinates without an 
+  error, and an empty group or missing serial among several was ignored.
+
+  drop_probability must now lie in the interval [0, 1]; other values are 
+  errors.
+
+  The element symbols D and T, in structure files and in element 
+  selections, are still read as hydrogen, but a message now reports this.
+
+  A serial number that is used by more than one atom of the structure 
+  file, such as numbering that restarts after 99999, is now an error. 
+  Previously CONECT records and serial selections silently used the first 
+  atom with that serial, which could bond distant atoms.
+
+  For a detected spin given as a probability grid, the bath is now 
+  centered on the weighted mean of the grid instead of the unweighted mean 
+  of its points; the system radius, distance selections, the number of unit
+  cells, and the detected spin in the output PDB file use this center.
+  Hyperfine couplings are unchanged.
+
+  The weights of a detected spin probability grid must now sum to one 
+  within detected_spin.weight_tolerance; they are then normalized, with a 
+  message if this changes them by more than rounding. Previously the 
+  weights were used as given, so weights that did not sum to one scaled the
+  point-dipole hyperfine couplings.
+
+  A detected spin position given as coordinates, [x, y, z], or as a 
+  probability grid (inline or from a CSV file), is now read in 
+  unit_of_distance (default angstroms), as all other distances are. 
+  Previously no unit was applied, so the values were read in metres.
+
+  The isotope selection key is now selection.isotopes; it was misspelled 
+  as selection.isotpes, which is now an error. The keys save_dir and 
+  detected_spin.spin_multiplicity, which were accepted but did nothing, 
+  are now errors; use output_directory and detected_spin.multiplicity. 
+  detected_spin.multiplicity is now accepted; previously it was reported 
+  as an invalid key. Keys inside [[groups]] are now checked as well, so 
+  misspelled group keys are errors rather than silently ignored.
+
+REMOVED:
+  cosubstitute = "bonded", which did not group particles as intended, is 
+  now an error that names the group. The options are "same_molecule", 
+  "group" (or "filter"), and "particle". Tensor axes can still use 
+  from_bonded_to and to_bonded_to.
+
+  SecondaryParticleFilter::from(), which only parsed cosubstitute, and the
+  error CluEError::CannotParseSecondaryParticleFilter, which only it used.
+
+  space_3d::minimize_absolute_difference_for_vector3d_step(), which moved 
+  vectors in the wrong direction and is no longer used.
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.3-alpha.5
+
+ADDED:
+  A tau2_axis was introduced.
+
+CHANGED:
+  Complex matrices can now be specified in the toml files.
+  For example to use Sy as a detection opperator use the following.
+    detection_opperator = [
+      [ [0.0,0.0], [0.0, -1.0]  ],
+      [ [0.0,1.0], [0.0, 0.0]  ],
+    ]
+
+
+  The time_axis was chaned to tau_axis. 
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.3-alpha.4
+
+ADDED:
+  CluE can now run gCCE.
+
+  CluE can now use k-means and restricted k-means for pCCE.
+
+  The option connect_exchange_groups. If true, the spins of each methyl 
+  or primary ammonium group whose particles are all active are connected 
+  to each other in the adjacency list used to find clusters.
+
+CHANGED:
+  Improved spin Hamiltonian setup: SpinHamiltonian now stores the eigen 
+  decomposition of Hβ, and Hα, rather than Hβ, and Hα themselves.
+
+  Added check to drop spin-0 bath particles, which do not contribute.
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.3-alpha.3
+
+ADDED: 
+  Option to output the partition table used.
+
+  Integration test for 1OMP.
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.3-alpha.2
+
+ADDED:
+  Now CluE checks the input TOML for keys that do nothing.  
+  This turns many typos into errors, rather than silently ignoring them.
+
+CHANGED:
+  Clusters are now saved and loaded as TOML files.
+
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.3-alpha.1
+
+ADDED:
+  Now pyCluE can run from a dict with the same format as the TOML input file.
+
+REMOVED:
+
+  The old input format has been removed.
+
+  Removed the old input format from pyCluE.
+
+  Removed config options:
+  root_dir,
+  load_geometry
+
+CHANGED:
+
+  Fixed small bugs in the TOML input. 
+
+  Changed config TOML options:
+  cluster_density_matrix -> populations,
+  number_system_instances -> number_runs,
+  periodic_boundary_conditions -> replicate_unit_cell,
+  partitioning_method: "singles" instead of "particles",
+  partitioning_method -> partitioning,
+  save_name -> output_directory,
+  system_name -> run_name,
+  time_increments -> tau_increments,
+  dipole_perpendicular -> point_dipole_perpendicular
+  delta_hyperfine -> delta_hyperfine_zz
+  orientations.number_points -> orientations.number
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.2-alpha.7
+
+ADDED:
+
+TOML input files are now accepted.
+
+
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.2-alpha.6
+
+ADDED:
+
+Expanded the Python API.
+
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.2-alpha.5
+
+ADDED:
+
+Added PhysicalConstants to PyCluE.
+
+CHANGED:
+
+Changed defualt partitioning method to Particles.
+
+Fixed bug where the extra charge site in TIP4P would cause CluE Oxide to crash.  
+
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.2-alpha.4
+
+ADDED:
+
+Expanded the Python API.
+
+
+CHANGED:
+
+Changed data type of Config fields, "write_*", from Option<String>,
+to Option<bool>, to better match the API.
+
+Changed keyword "sphere" to "ball".
+
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.2-alpha.3
+
+ADDED: 
+
+Partitioning CCE (pCCE)[1,2] has been added.  
+Note that keyword related to pCCE are liekly 
+to change in the next couple versions.
+The keword "partitioning_method" can be used to select the partitioning method.
+Currently the available methods are "particles", which is the same as normal
+CCE, and "exchange_groups_and_particles" which partitions methyls and
+primary amonium groups as a block and all other spins as their own blocks.
+The "unit_of_clustering" can be "spin" or "set".  This determines what the n
+in n-CCE referes to.  For example, a block that contains a methyl group,
+is one block, but contains three spins, so 
+  unit_of_clustering = set;
+treats the methyl as a 1-cluster, while 
+  unit_of_clustering = spin;
+treats the methyl as a 3-cluster.  Using the latter together with choosing the
+"partitioning_method" makes "remove_partial_methyls" redundant.
+
+Added keyword "max_spin_order".  This will drop clusters with more than the 
+specified number of spins.  For example when "unit_of_clustering" is "set",
+a 2-cluster of of a hydrogen and a methyl group contains four spins,
+but a 2-cluster of two methyl groups contains six spins.  
+Setting "max_spin_order = 4;", will keep the former cluster, 
+but drop the latter.
+Note that "max_spin_order" should not be used if "unit_of_clustering" is "spin".
+
+REMOVED:
+
+The "remove_partial_methyls" keyword has been removed.  
+See above on the addition of pCCE.
+
+CHANGED:
+
+Fixed bug where a leading "+" in the exponent in e-notation such as "1e+11",
+would get parsed incorrectly.
+
+REFERENCES:
+
+[1] Schätzle, P.; Ghassemizadeh, R.; Urban, D. F.; Wellens, T.; Knittel, P.; 
+Reiter, F.; Jeske, J.; Hahn, W. 
+Spin Coherence in Strongly Coupled Spin Baths in Quasi-Two-Dimensional Layers. 
+Phys. Rev. B 2024, 110 (22), L220302.
+
+[2] Jeschke, G.; Wili, N.; Wu, Y.; Kuzin, S.; Karas, H.; Hintz, H.; Godt, A. 
+Electron-Spin Decoherence in Trityl Radicals in the Absence and Presence of 
+Microwave Irradiation. Magn. Reson. 2025, 6 (1), 15–32. 
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.2-alpha.2
+
+ADDED:
+
+Expanded the Python API.
+
+Added keyword "atom_names" to filter particle groups by the atom name.
+
+REMOVED:
+
+Removed unused keyword "element" and "residue".  
+Note that keywords "elements" and "residues" are kept.
+
+CHANGED:
+
+Updated ndarray-rand to version 0.15.0.
+
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.2-alpha.1
+
+CHANGED:
+
+Isotropic tensors no longer require axes to be specified.
+
+ADDED: 
+
+Tensors can now be specified directly, rather than just by eigenvalues and
+eigenvectors.  For example both
+  g_matrix = [1, 2, 3,
+              4, 5, 6,
+              7, 8, 9];
+and
+  g_matrix = [1, 2, 3,
+                 5, 6,
+                    9];
+give the same symmetric matrix
+  [1, 2, 3,
+   2, 5, 6,
+   3, 6, 9];
+note that the lower triangle entries are discarded.  The axes should not be
+specified when using this method.
+
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.1
+
+FIXED:
+
+In the dependencies, updated the ndarray-linalg version to fix compilation 
+errors on Windows.
+
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.0-alpha.2
+2024-04-23
+
+FIXED:
+
+Bug fixed where find_exchange_groups() would give the wrong centroid value
+for methyl groups.
+
+CHANGED:
+
+Particle indices in save files are now more consistent; bath particles start 
+at 1, and increment by one for each atom regardless off whether the particle is 
+active or not, or even has a spin.
+
+The exchage_groups.csv now uses the same origin as the PDB, rather than
+setting the detected electron to the origin.
+
+--------------------------------------------------------------------------------
+CluE Oxide: 0.2.0-alpha.1
+2024-01-09
+
+CHANGED:
+
+The "filter" keyword has been deprecated and is replaced by "group".
+
+If a particle falls under multiple groups (previously called filters),
+CluE now errs rather than making an order dependent assignment.
+
+Config arguments starting with "write_" now take bools rather than strings.
+
+The config argument 
+  temperature = T;
+has been removed.  Use 
+  cluster_density_matrix = thermal(T);
+instead.
+
+The config argument "neighbor_cutoff_dipole_dipole" has been renamed
+"neighbor_cutoff_coupling".
+
+
+ADDED:
+
+The input modes "#[group()]", "#[structure_properties()]", and
+"#[spin_properties()]" can now take either positional arguments or keyword
+arguments.
+
+Groups can be made specific to the primary unit cell by adding
+  primary_cell;
+within a #[group()] section, or to all cells other than the primary cell via
+  extracells;
+If neither is supplied, than the group applies to all cells.
+
+Within a #[structure_properties(my_label)] section, the option
+  cosubstitute = same_molecule;
+is now available to enforce that atoms in the group my_label that are on the
+same molecule are the same isotope.  Note that atoms not in the my_label group
+are not affected regardless of which molecule they are on.
+
+The option "void_probability" has been added.
+
+The option "write_methyl_partitions" was added.
+
+The option "write_sans_spin_signals" was added.
+
+REMOVED:
+
+The option "extracell_isotope_abundances" has been removed.
+
+The option "extracell_void_probability" has been removed.
+
+The option "cell_ids" has been removed.
+
+--------------------------------------------------------------------------------
+
+
