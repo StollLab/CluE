@@ -6,11 +6,10 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `a5973e9` ("main merged into dev", branch `dev`, crate version
-> `1.0.0-dev`), with the uncommitted changes of `plan_lcce.md` (the key
-> `cluster_expansion.clustering.local` and the printed decoherence time)
-> included. Keys, defaults, or behavior added or
-> changed after that are not covered.
+> `a3df630` ("added an auxiliary script: plot_clue.py", branch `dev`, crate
+> version `1.0.0-dev`), with the uncommitted changes of step 1 of
+> `plan_norm.md` (the output files `zero_delay.csv`) included. Keys, defaults,
+> or behavior added or changed after that are not covered.
 
 The sources of truth are:
 
@@ -814,7 +813,7 @@ the same Zeeman frequency is connected.
 | `tensors` | bool | `false` | `tensors.txt` in each instance directory. |
 | `orientation_grid` | bool | `true` | `orientation_grid.xyzw` and `orientation_grid_polar.csv` in each instance directory. |
 | `primary_cell` | bool | `true` | `primary_cell.pdb`, once per structure in its structure directory: a `CRYST1` record of the unit cell (if the structure has one), the central spin (`HETATM`, serial 0, residue `CEN`, no `CONECT` record), every particle of the primary cell, active or not, in the frame of the structure file, and `CONECT` records for the bonds of the structure (read and inferred), each listed from both atoms. The `CRYST1` record gives the cell of the input file with space group `P 1` (Z = 1), whatever the space group of the input file, and the file has no `REMARK 290` records, so reading it again gives the particles of the simulation without an expansion (the central spin is skipped by the PDB reader, with a message, since its element `e` is not an atom). For a structure expanded to P 1, the primary cell holds every symmetry image, so the file is the P 1 unit cell; for a structure that was not expanded (only possible with `replicate_unit_cell = false` if its space group is not P 1), it holds the atoms of the input file. With more than 99 999 particles (the five-digit PDB serials), the `CONECT` records are left out and a message is printed; the run goes on. Serials above 99 999 are written modulo 100 000 (particle 100 000 gets serial 0, as the central spin), and residue numbers above 9 999 modulo 10 000, so that the columns stay in place; the file then reads back with `structure.serials = "sequential"` and `structure.residue_numbers = "sequential"`. With 99 999 particles, the file has 100 000 records with unique serials and reads back with `structure.serials = "file"`, with its `CONECT` records. |
-| `orientation_signals` | bool | `true` | `signal.csv` in each orientation directory `ori_theta_<θ>deg_phi_<φ>deg/`. An orientation is recorded as complete only with this file, so only then does an interrupted instance resume from its finished orientations. The switches below create the orientation directories they write into and do not need `orientation_signals`. |
+| `orientation_signals` | bool | `true` | `signal.csv` and `zero_delay.csv` in each orientation directory `ori_theta_<θ>deg_phi_<φ>deg/`. An orientation is recorded as complete only with these files, so only then does an interrupted instance resume from its finished orientations. The switches below create the orientation directories they write into and do not need `orientation_signals`. |
 | `auxiliary_signals` | bool | `false` | `auxiliary_signals/` in each orientation directory: the auxiliary signal of each cluster (its cluster signal divided by the signal of the empty cluster and by the auxiliary signals of its subclusters in the cluster set), one file `cluster_size_<n>_batch_<b>.csv` per batch of `run.cluster_batch_size` clusters. A resumed run reads the saved batches back instead of computing them. |
 | `cluster_signals` | bool | `false` | `cluster_signals/` in each orientation directory: the signal of each cluster before the empty-cluster and subcluster signals are divided out, one file per batch, as for `auxiliary_signals`. Not read back. |
 | `clusters` | bool | `false` | `clusters.toml` in each orientation directory (readable by `clustering.file`). |
@@ -833,14 +832,18 @@ marked "always" are written whenever the output is saved):
   rng_seed.txt                       always: the main seed
   output_log.txt                     always: the terminal output, appended
   signal.csv                         always: weighted average over structures
+  zero_delay.csv                     always: zero-delay amplitude, averaged
+                                     like the signal.csv beside it
   structures.csv                     always: index of the structure files
   structure_<n>/                     one per structure, n = 1, 2, ...
     signal.csv                       always: average over the instances
+    zero_delay.csv                   always
     primary_cell.pdb                 primary_cell: the P 1 unit cell
                                      with CRYST1, the central spin, and
                                      CONECT records
     run_<k>/                         one per instance, k = 1, ..., number_runs
       signal.csv                     always: average over the orientations
+      zero_delay.csv                 always
       bath.csv                       bath
       bath_spins.pdb                 bath_spins
       central_spin.xyzw              central_spin
@@ -851,6 +854,7 @@ marked "always" are written whenever the output is saved):
       ori_theta_<θ>deg_phi_<φ>deg/   one per orientation, if any switch
                                      below is on
         signal.csv                   orientation_signals
+        zero_delay.csv               orientation_signals
         auxiliary_signals/           auxiliary_signals
         cluster_signals/             cluster_signals
         clusters.toml                clusters
@@ -859,6 +863,28 @@ marked "always" are written whenever the output is saved):
         sans_spin_signals.csv        sans_spin_signals
         methyl_partitions/           methyl_partitions
 ```
+
+**Zero-delay amplitude.** `zero_delay.csv` has one row with the columns
+`re_zero_delay` and `im_zero_delay`: a = Tr[ρ_S P† D P], the signal of the
+bare central spin with all delays set to zero, fixed and inverse delays
+included. P is the product of the pulses before a `detect` step, and several
+`detect` steps are summed. The amplitude is calculated at each orientation and
+averaged with the same weights as the signal; it is the same for all orders.
+**The signals are not multiplied by it:** `signal.csv` does not depend on this
+file.
+
+| `method` | ρ_S | D |
+|----------|-----|---|
+| `gcce` | `density_matrix`; if it is not set, the thermal state exp(−βH_S)/Z of the bare central spin | `detection_operator` |
+| `cce` with `conditions.temperature` | exp(−βH_S)/Z (`density_matrix` is not used) | \|v_j⟩⟨v_i\| for `transition = [i, j]` (`detection_operator` is not used) |
+| `cce` without a temperature, `appa`, `lce` | — | — (a = 1) |
+
+For `gcce` with `ensemble = true` and no `density_matrix`, the hyperfine
+couplings change the amplitude of a cluster slightly; a leaves this out.
+
+An output written before these files existed is resumed: saved orientation
+signals are loaded, and only a is calculated. Without saved orientation signals
+(`orientation_signals = false`), the instances are computed again.
 
 **Decoherence time.** Each run prints, and so writes to `output_log.txt`,
 the decoherence time T_dec = ∫ Re[V(t)/V(0)] dt (Eq. 2 of

@@ -39,7 +39,7 @@ use crate::cluster::build_adjacency_list::build_adjacency_list;
 use crate::cluster::find_clusters::find_clusters;
 use crate::output_manifest::{
   OutputState, OutputStatus, ResumeSummary,
-  OUTPUT_LOG_FILE, RNG_SEED_FILE, SIGNAL_FILE,
+  OUTPUT_LOG_FILE, RNG_SEED_FILE, SIGNAL_FILE, ZERO_DELAY_FILE,
   draw_main_seed, inspect_output,
 };
 use crate::signal::calculate_signal;
@@ -47,6 +47,7 @@ use crate::signal::decoherence_time::{
   report_decoherence_time, report_if_no_decoherence_time,
 };
 use crate::signal::{Signal,TauAxes,load_csv_to_vec_signals,write_vec_signals};
+use crate::signal::zero_delay::write_zero_delay;
 
 use num_complex::Complex;
 
@@ -135,7 +136,7 @@ the saved instances.", dir);
 
   report_if_no_decoherence_time(&config)?;
 
-  let order_n_signals
+  let (order_n_signals, zero_delay)
     = calculate_signal::calculate_signals(&config, &mut output, &tau_axes)?;
 
   let max_size = order_n_signals.len();
@@ -146,6 +147,8 @@ the saved instances.", dir);
       .map(|ii| format!("signal_{}",ii))
       .collect::<Vec::<String>>();
     write_vec_signals(&tau_axes, &order_n_signals, headers, &save_path)?;
+    write_zero_delay(zero_delay, &format!("{}/{}", save_dir, 
+          ZERO_DELAY_FILE))?;
   }
 
   report_decoherence_time("Structure average", &order_n_signals[max_size-1],

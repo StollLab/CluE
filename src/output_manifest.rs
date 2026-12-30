@@ -29,6 +29,8 @@
 //! ```
 //! Every signal.csv starts with the time columns `tau` and `tau2` (in
 //! units.time), followed by the columns `signal_0`, `signal_1`, ...
+//! Beside every signal.csv is a zero_delay.csv with the zero-delay amplitude
+//! of the bare central spin, averaged like the signal (signal/zero_delay.rs).
 use crate::clue_errors::CluEError;
 use crate::config::{
   ClusterSource, Config, PartitionTableConfig, StructureInput, 
@@ -61,6 +63,9 @@ pub const STRUCTURE_DIR_PREFIX: &str = "structure_";
 pub const INSTANCE_DIR_PREFIX: &str = "run_";
 /// The name of the signal files.
 pub const SIGNAL_FILE: &str = "signal.csv";
+/// The name of the files with the zero-delay amplitude 
+/// (`signal::zero_delay`), written beside every signal file.
+pub const ZERO_DELAY_FILE: &str = "zero_delay.csv";
 
 // The version of the layout of `clue_manifest.toml`.
 const MANIFEST_FORMAT: u32 = 2;
@@ -797,8 +802,8 @@ fn completeness(manifest: &Manifest, config: &Config, dir: &str)
   let ori_outputs = orientation_outputs(config);
   let struct_outputs = structure_outputs(config);
 
-  let mut complete = [RNG_SEED_FILE, SIGNAL_FILE, 
-    STRUCTURES_FILE].iter()
+  let mut complete = [RNG_SEED_FILE, SIGNAL_FILE, STRUCTURES_FILE, 
+    ZERO_DELAY_FILE].iter()
     .all(|file| Path::new(dir).join(file).is_file());
 
   let mut summaries = Vec::<ResumeSummary>::new();
@@ -845,6 +850,7 @@ fn completeness(manifest: &Manifest, config: &Config, dir: &str)
     if instances_complete < number_runs 
       || record.sources() != source_records(structure)
       || !Path::new(dir).join(&record.id).join(SIGNAL_FILE).is_file()
+      || !Path::new(dir).join(&record.id).join(ZERO_DELAY_FILE).is_file()
       || !structure_files_are_written(record, &struct_outputs, 
           &Path::new(dir).join(&record.id))
     {
@@ -868,12 +874,15 @@ fn completeness(manifest: &Manifest, config: &Config, dir: &str)
 // complete, was written with at least the outputs `inst_outputs`, its 
 // files are present, and, if orientation directories are requested, each
 // orientation is complete with at least the outputs `ori_outputs`.
+// The zero-delay file is checked by name, since outputs written before it
+// existed do not record it.
 fn instance_is_complete(instance: &InstanceRecord, inst_outputs: &[String],
     ori_outputs: &[String], instance_dir: &Path) -> bool
 {
   instance.complete
     && is_subset(inst_outputs, &instance.outputs)
     && files_exist(&instance.files, instance_dir)
+    && instance_dir.join(ZERO_DELAY_FILE).is_file()
     && (!inst_outputs.iter().any(|o| o == OUT_ORIENTATION_SIGNALS)
         || (instance.orientations.len() == instance.orientation_seeds.len()
           && instance.orientations.iter()
@@ -1526,6 +1535,7 @@ mod tests{
   use crate::io::FromTOMLString;
   use crate::physical_constants::ONE;
   use crate::signal::{Signal,TauAxes,load_csv_to_vec_signals,write_vec_signals};
+  use crate::signal::zero_delay::load_zero_delay;
 
   const ASSET: &str = "assets/1omp_K26R1_0.003228966616048703.toml";
 
@@ -2167,10 +2177,11 @@ label: \"h\",\n        },\n    ],\n}";
     crate::run(config.clone()).unwrap();
 
     assert_eq!(entry_names(&out), vec![MANIFEST_FILE, OUTPUT_LOG_FILE,
-        RNG_SEED_FILE, SIGNAL_FILE, "structure_1", STRUCTURES_FILE]);
+        RNG_SEED_FILE, SIGNAL_FILE, "structure_1", STRUCTURES_FILE,
+        ZERO_DELAY_FILE]);
     let structure_dir = format!("{}/structure_1", out);
     assert_eq!(entry_names(&structure_dir), vec!["primary_cell.pdb", "run_1",
-        "run_2", SIGNAL_FILE]);
+        "run_2", SIGNAL_FILE, ZERO_DELAY_FILE]);
 
     let manifest = read_manifest(&out).unwrap().unwrap();
     assert_eq!(manifest.structures.len(), 1);
@@ -2184,8 +2195,8 @@ label: \"h\",\n        },\n    ],\n}";
       // (bath, central_spin, orientation_grid are on; bath_spins is off
       // in the asset, tensors by default); primary_cell.pdb is only in
       // the structure directory.
-      for file in [SIGNAL_FILE, "bath.csv", "central_spin.xyzw", 
-        "orientation_grid.xyzw", "orientation_grid_polar.csv"]
+      for file in [SIGNAL_FILE, ZERO_DELAY_FILE, "bath.csv", 
+        "central_spin.xyzw", "orientation_grid.xyzw", "orientation_grid_polar.csv"]
       {
         assert!(names.contains(&file.to_string()), "{}: {:?}", file, names);
       }
@@ -2369,10 +2380,11 @@ number_runs");
     crate::run(config.clone()).unwrap();
     assert_eq!(entry_names(&out), vec![MANIFEST_FILE, OUTPUT_LOG_FILE,
         RNG_SEED_FILE, SIGNAL_FILE, "structure_1", "structure_2", 
-        STRUCTURES_FILE]);
+        STRUCTURES_FILE, ZERO_DELAY_FILE]);
     for id in ["structure_1", "structure_2"]{
       assert_eq!(entry_names(&format!("{}/{}", out, id)), 
-          vec!["primary_cell.pdb", "run_1", "run_2", SIGNAL_FILE]);
+          vec!["primary_cell.pdb", "run_1", "run_2", SIGNAL_FILE, 
+            ZERO_DELAY_FILE]);
     }
     let s_a = read_structure("structure_1");
     let s_b = read_structure("structure_2");
@@ -2513,7 +2525,8 @@ number_runs");
     crate::run(config.clone()).unwrap();
     assert_eq!(instances(&out), saved_instances);
     assert_eq!(entry_names(&format!("{}/structure_3", out)), 
-        vec!["primary_cell.pdb", "run_1", "run_2", SIGNAL_FILE]);
+        vec!["primary_cell.pdb", "run_1", "run_2", SIGNAL_FILE, 
+            ZERO_DELAY_FILE]);
     let s_d = read_structure("structure_3");
     let mut expected = Vec::<Signal>::new();
     add_scaled(&mut expected, &s_d, 0.2);
@@ -2813,12 +2826,12 @@ g_matrix.values")]);
     assert!(orientation_outputs(&config).is_empty());
     crate::run(config).unwrap();
     assert_eq!(entry_names(&format!("{}/structure_1", out)), 
-        vec!["primary_cell.pdb", "run_1", SIGNAL_FILE]);
+        vec!["primary_cell.pdb", "run_1", SIGNAL_FILE, ZERO_DELAY_FILE]);
     assert_eq!(instance_files(&out, 1), vec!["bath.csv", "central_spin.xyzw",
         "orientation_grid.xyzw", "orientation_grid_polar.csv", "rotors.csv",
-        SIGNAL_FILE]);
+        SIGNAL_FILE, ZERO_DELAY_FILE]);
     let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
-    assert_eq!(entry_names(&ori_dir), vec![SIGNAL_FILE]);
+    assert_eq!(entry_names(&ori_dir), vec![SIGNAL_FILE, ZERO_DELAY_FILE]);
     let _ = std::fs::remove_dir_all(&out);
 
     // bath_spins = true: bath_spins.pdb holds the central spin and the 
@@ -2847,11 +2860,11 @@ g_matrix.values")]);
     crate::run(config).unwrap();
     assert_eq!(instance_files(&out, 1), vec!["bath.csv", "central_spin.xyzw",
         "orientation_grid.xyzw", "orientation_grid_polar.csv", "rotors.csv",
-        SIGNAL_FILE, "tensors.txt"]);
+        SIGNAL_FILE, "tensors.txt", ZERO_DELAY_FILE]);
     let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
     assert_eq!(entry_names(&ori_dir), vec!["auxiliary_signals", 
         "cluster_signals", "clusters.toml", "partition_table.csv", 
-        "partition_table.toml", SIGNAL_FILE]);
+        "partition_table.toml", SIGNAL_FILE, ZERO_DELAY_FILE]);
     assert!(Path::new(&format!("{}/structure_1/primary_cell.pdb", out))
         .is_file());
     let _ = std::fs::remove_dir_all(&out);
@@ -2861,10 +2874,11 @@ g_matrix.values")]);
     let config = output_config(&out, run, &off_except(&["bath = true"]));
     assert_eq!(instance_outputs(&config), vec!["info.bath"]);
     crate::run(config.clone()).unwrap();
-    assert_eq!(instance_files(&out, 1), vec!["bath.csv", SIGNAL_FILE]);
+    assert_eq!(instance_files(&out, 1), vec!["bath.csv", SIGNAL_FILE,
+        ZERO_DELAY_FILE]);
     assert!(orientation_dirs(&instance_dir(&out, 1)).is_empty());
     assert_eq!(entry_names(&format!("{}/structure_1", out)), 
-        vec!["run_1", SIGNAL_FILE]);
+        vec!["run_1", SIGNAL_FILE, ZERO_DELAY_FILE]);
     assert_eq!(inspect_output(&config), Ok(OutputStatus::Complete(out.clone())));
     let _ = std::fs::remove_dir_all(&out);
   }
@@ -2967,18 +2981,20 @@ complete", out)));
       let (_, signal_on) = crate::run(on.clone()).unwrap();
       assert_eq!(signal_off, signal_on, "{}", key);
 
-      // Only the output of the switch, without signal.csv, with the same
-      // files as with orientation_signals.
+      // Only the output of the switch, without signal.csv and 
+      // zero_delay.csv, with the same files as with orientation_signals.
       let dirs_off = orientation_dirs(&instance_dir(&out_off, 1));
       assert_eq!(dirs_off.len(), 1, "{}", key);
       assert_eq!(entry_names(&dirs_off[0]), entries.to_vec(), "{}", key);
       let dirs_on = orientation_dirs(&instance_dir(&out_on, 1));
       let mut names_on = entries.to_vec();
       names_on.push(SIGNAL_FILE);
+      names_on.push(ZERO_DELAY_FILE);
       names_on.sort();
       assert_eq!(entry_names(&dirs_on[0]), names_on, "{}", key);
       let files_on = tree_snapshot(&dirs_on[0]).into_iter()
-        .filter(|(f,_)| f != SIGNAL_FILE).collect::<Vec::<_>>();
+        .filter(|(f,_)| f != SIGNAL_FILE && f != ZERO_DELAY_FILE)
+        .collect::<Vec::<_>>();
       assert_eq!(tree_snapshot(&dirs_off[0]), files_on, "{}", key);
 
       // No orientation is complete without its signal; the instance is.
@@ -3014,15 +3030,15 @@ complete", out)));
     }
     let _ = std::fs::remove_dir_all(&out);
 
-    // orientation_signals alone: only signal.csv in the orientation 
-    // directory.
+    // orientation_signals alone: only signal.csv and zero_delay.csv in the
+    // orientation directory.
     let out = temp_dir("ori_signal_only");
     let config = output_config(&out, run, &off_except(&[
         "orientation_signals = true"]));
     let (_, signal) = crate::run(config).unwrap();
     assert_eq!(signal, signal_none);
     let dirs = orientation_dirs(&instance_dir(&out, 1));
-    assert_eq!(entry_names(&dirs[0]), vec![SIGNAL_FILE]);
+    assert_eq!(entry_names(&dirs[0]), vec![SIGNAL_FILE, ZERO_DELAY_FILE]);
     let _ = std::fs::remove_dir_all(&out);
 
     // An interrupted run with auxiliary signals and without orientation 
@@ -3073,10 +3089,12 @@ complete", out)));
       let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
       let mut names = dirs.to_vec();
       names.push(SIGNAL_FILE);
+      names.push(ZERO_DELAY_FILE);
       assert_eq!(entry_names(&ori_dir), names);
       signals.push(signal);
       batch_files.push(tree_snapshot(&ori_dir).into_iter()
-          .filter(|(f,_)| f != SIGNAL_FILE).collect());
+          .filter(|(f,_)| f != SIGNAL_FILE && f != ZERO_DELAY_FILE)
+          .collect());
       outs.push(out);
     }
     assert_eq!(signals[0], signals[1]);
@@ -3124,7 +3142,8 @@ complete", out)));
     let (_, signal) = crate::run(resumed.clone()).unwrap();
     assert_eq!(signal, signals[2]);
     assert_eq!(tree_snapshot(&ori_dir).into_iter()
-        .filter(|(f,_)| f != SIGNAL_FILE).collect::<Vec::<_>>(), 
+        .filter(|(f,_)| f != SIGNAL_FILE && f != ZERO_DELAY_FILE)
+        .collect::<Vec::<_>>(), 
         batch_files[2]);
     assert_eq!(inspect_output(&resumed), 
         Ok(OutputStatus::Complete(out.clone())));
@@ -3132,6 +3151,84 @@ complete", out)));
     for out in outs.iter(){
       let _ = std::fs::remove_dir_all(out);
     }
+  }
+  //----------------------------------------------------------------------------
+  // The zero-delay amplitude is saved beside every signal.csv and averaged
+  // with the weights of the signal. An output without these files, as 
+  // written before they existed, is resumed: the orientation signals are 
+  // loaded, and only the amplitudes are calculated.
+  // The g-anisotropy makes the amplitudes of the orientations differ. The
+  // weights differ, so that an unweighted average would fail.
+  #[test]
+  fn test_zero_delay_files(){
+    let out = temp_dir("zero_delay");
+    let config = small_config(&out, "number_runs = 2\nrng_seed = 5", &[
+        TWO_ORIENTATIONS[0], 
+        ("vector = [0.67436015, 0.67436015, 0.3007936 ]",
+         "vector_grid = [[0.67436015, 0.67436015, 0.3007936, 0.25], \
+[0.0, 0.0, 1.0, 0.75]]")]);
+    crate::run(config.clone()).unwrap();
+
+    let read = |dir: &str| load_zero_delay(
+        &format!("{}/{}", dir, ZERO_DELAY_FILE)).unwrap();
+    let structure_dir = format!("{}/structure_1", out);
+    for k in 1..=2{
+      let run_dir = instance_dir(&out, k);
+      // θ = 0 sorts before θ > 0.
+      let dirs = orientation_dirs(&run_dir);
+      let (a_z, a_tilted) = (read(&dirs[0]), read(&dirs[1]));
+      assert!((a_z - a_tilted).norm() > 1e-4*a_z.norm(), "{} {}", a_z, 
+          a_tilted);
+      let average = a_z*0.75 + a_tilted*0.25;
+      assert!((read(&run_dir) - average).norm() < 1e-15);
+    }
+    // The amplitude does not depend on the instance.
+    assert!((read(&structure_dir) - read(&instance_dir(&out, 1))).norm() 
+        < 1e-15);
+    assert_eq!(read(&out), read(&structure_dir));
+
+    // An output of an earlier version: neither the files nor their records.
+    let is_zero_delay = |f: &String| f.ends_with(ZERO_DELAY_FILE);
+    let before = tree_snapshot(&out);
+    edit_manifest(&out, |m| for instance in m.structures[0].instances.iter_mut(){
+      instance.files.retain(|f| !is_zero_delay(f));
+      for orientation in instance.orientations.iter_mut(){
+        orientation.files.retain(|f| !is_zero_delay(f));
+      }
+    });
+    let files = list_files(&out, None).unwrap();
+    let removed = files.iter().filter(|f| is_zero_delay(f))
+      .map(|f| std::fs::remove_file(format!("{}/{}", out, f)).unwrap())
+      .count();
+    // Top level, structure, two instances, two orientations each.
+    assert_eq!(removed, 8);
+    // A marker shows that the orientation signals are loaded, not computed.
+    let ori_dir = orientation_dirs(&instance_dir(&out, 1))[0].clone();
+    let clusters_file = format!("{}/clusters.toml", ori_dir);
+    let clusters = std::fs::read_to_string(&clusters_file).unwrap();
+    std::fs::write(&clusters_file, "# not computed again").unwrap();
+
+    match inspect_output(&config){
+      Ok(OutputStatus::Resume(_, summaries)) => {
+        assert_eq!(summaries[0].instances_complete, 0);
+        assert_eq!(summaries[0].orientations_complete, 4);
+      },
+      other => panic!("expected Resume, got {:?}", other),
+    }
+    crate::run(config.clone()).unwrap();
+    assert_eq!(std::fs::read_to_string(&clusters_file).unwrap(), 
+        "# not computed again");
+    std::fs::write(&clusters_file, clusters).unwrap();
+
+    // The same files as before, except for the records of the orientations,
+    // which are not written again.
+    let without_manifest = |files: Vec::<(String,Vec::<u8>)>| files.into_iter()
+      .filter(|(f,_)| f != MANIFEST_FILE).collect::<Vec::<_>>();
+    assert_eq!(without_manifest(tree_snapshot(&out)), 
+        without_manifest(before));
+    assert_eq!(inspect_output(&config), Ok(OutputStatus::Complete(out.clone())));
+
+    let _ = std::fs::remove_dir_all(&out);
   }
   //----------------------------------------------------------------------------
 }

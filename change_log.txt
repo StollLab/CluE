@@ -19,6 +19,20 @@ NOTE:
   names.
 
 ADDED:
+  The output file zero_delay.csv beside every signal.csv (step 1 of
+  plan_norm.md): the zero-delay amplitude a = Tr[rho_S P^dagger D P], the
+  signal of the bare central spin with all delays set to zero, with the 
+  columns re_zero_delay and im_zero_delay. It is calculated at each
+  orientation, for named and custom pulse sequences, and averaged with the
+  weights of the signal. gCCE uses central_spin.density_matrix (or the 
+  thermal state of the bare central spin) and detection_operator; CCE uses
+  the thermal state and the coherence of central_spin.transition. It is 1
+  for CCE without a temperature, APPA, and LCE. The signals do not change.
+  Outputs without these files are resumed: saved orientation signals are
+  loaded and only the amplitudes are calculated; without saved orientation 
+  signals (output.orientation_signals = false), the instances are computed 
+  again.
+
   The script plot_clue.py (Python 3.11 or later with numpy, pandas, and 
   matplotlib; pyCluE is not needed): plot_clue.py DIR [DIR ...] plots the 
   real part of the highest-order signal of each output directory to 

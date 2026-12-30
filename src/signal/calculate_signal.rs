@@ -36,7 +36,7 @@ use crate::cluster::partition::{
 };
 use crate::HamiltonianTensors;
 use crate::integration_grid::IntegrationGrid;
-use crate::physical_constants::{ANGSTROM,ONE,PI};
+use crate::physical_constants::{ANGSTROM,ONE,PI,ZERO};
 use crate::signal::{
   Signal,
   TauAxes,
@@ -44,10 +44,16 @@ use crate::signal::{
   write_vec_signals,
   cluster_signals::calculate_cluster_signals,
   decoherence_time::report_decoherence_time,
+  zero_delay::{
+    calculate_zero_delay_amplitude,
+    load_zero_delay,
+    write_zero_delay,
+  },
 };
 use crate::output_manifest::{
   OutputState,
   SIGNAL_FILE,
+  ZERO_DELAY_FILE,
   draw_seeds,
   instance_seeds,
   orientation_outputs,
@@ -75,7 +81,8 @@ use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
 //------------------------------------------------------------------------------
 /// This function calculates the signal of each input structure, averaged 
 /// over `number_runs` instances of building the system, and returns the
-/// average over the structures, weighted by their weights.
+/// average over the structures, weighted by their weights, and the 
+/// zero-delay amplitude (`signal::zero_delay`), averaged in the same way.
 /// Every random draw derives from the main seed `run.rng_seed`: each 
 /// structure has a seed (`output_manifest::structure_seed()`), each 
 /// instance a seed drawn from the structure seed, and each orientation a 
@@ -88,7 +95,7 @@ use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
 /// loaded only if its time columns equal them.
 pub fn calculate_signals(config: &Config, output: &mut OutputState,
     tau_axes: &TauAxes) 
-  -> Result<Vec::<Signal>,CluEError>
+  -> Result<(Vec::<Signal>,Complex64),CluEError>
 {
   let Some(max_cluster_size) = config.max_cluster_size else {
     return Err(CluEError::NoMaxClusterSize);
@@ -107,6 +114,7 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
 
   let mut signals = (0..=max_cluster_size).map(|_ii| Signal::zeros(n_tot))
     .collect::<Vec::<Signal>>();
+  let mut zero_delay = ZERO;
 
   for (i_structure, structure_input) in structures.iter().enumerate(){
 
@@ -130,6 +138,7 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
     let mut structure_signals = (0..=max_cluster_size)
       .map(|_ii| Signal::zeros(n_tot))
       .collect::<Vec::<Signal>>();
+    let mut structure_zero_delay = ZERO;
 
     for (ii,&seed) in new_seeds.iter().enumerate(){
 
@@ -138,15 +147,16 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
       let saved_signals = if output.instance_is_complete(s_idx, ii){
         output.instance_dir(s_idx, ii).and_then(|dir| 
             load_saved_signals(&format!("{}/{}", dir, SIGNAL_FILE),
-              max_cluster_size, n_tot, tau_axes))
+              max_cluster_size, n_tot, tau_axes)
+            .zip(load_zero_delay(&format!("{}/{}", dir, ZERO_DELAY_FILE))))
       }else{
         None
       };
 
-      let inst_signals = match saved_signals{
-        Some(signals) => {
+      let (inst_signals, inst_zero_delay) = match saved_signals{
+        Some(saved) => {
           clue_println!("Loaded the saved signal of this instance.");
-          signals
+          saved
         },
         None => calculate_structure_signal(seed, config, structure_input,
             s_idx, ii, output, tau_axes)?,
@@ -158,6 +168,7 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
       for (order_idx, sig) in inst_signals.iter().enumerate(){
         structure_signals[order_idx] = &structure_signals[order_idx] + sig;
       }
+      structure_zero_delay += inst_zero_delay;
     }
 
     // If every instance was loaded, the files of the structure directory
@@ -175,6 +186,7 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
     for sig in structure_signals.iter_mut(){
       sig.scale_mut(ONE/(number_runs as f64));
     }
+    structure_zero_delay *= ONE/(number_runs as f64);
 
     report_decoherence_time("System instance average", 
         &structure_signals[max_cluster_size], config)?;
@@ -182,6 +194,8 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
     if let Some(structure_dir) = output.structure_dir(s_idx){
       write_signals(tau_axes, &structure_signals, 
           &format!("{}/{}", structure_dir, SIGNAL_FILE))?;
+      write_zero_delay(structure_zero_delay,
+          &format!("{}/{}", structure_dir, ZERO_DELAY_FILE))?;
     }
 
     // With one structure, the weight is 1, and the scaling is exact.
@@ -189,11 +203,12 @@ pub fn calculate_signals(config: &Config, output: &mut OutputState,
     for (order_idx, sig) in structure_signals.iter().enumerate(){
       signals[order_idx] = &signals[order_idx] + &sig.scale(weight);
     }
+    zero_delay += structure_zero_delay*weight;
   }
 
   output.write_structures_index(&structures)?;
 
-  Ok(signals)
+  Ok((signals, zero_delay))
 }
 //------------------------------------------------------------------------------
 // This function loads saved signals of orders 0, ..., `max_cluster_size` 
@@ -242,7 +257,8 @@ fn write_signals(tau_axes: &TauAxes, signals: &[Signal], filename: &str)
 //------------------------------------------------------------------------------
 // This function builds instance `k` (from 0) of structure `structure_input`
 // (record `s_idx` of `output`) from the instance seed `seed`, and 
-// calculates the signal averaged over the orientations.
+// calculates the signal and the zero-delay amplitude, averaged over the 
+// orientations.
 // Orientations that `output` records as complete are loaded.
 // The orientation loop is indexed: `iori` is also the index into
 // `integration_grid` and the orientation record of `output`.
@@ -250,7 +266,7 @@ fn write_signals(tau_axes: &TauAxes, signals: &[Signal], filename: &str)
 fn calculate_structure_signal(seed: u64, config: &Config, 
     structure_input: &StructureInput, s_idx: usize, k: usize,
     output: &mut OutputState, tau_axes: &TauAxes) 
-  -> Result<Vec::<Signal>,CluEError>
+  -> Result<(Vec::<Signal>,Complex64),CluEError>
 {
   let mut rng = ChaCha20Rng::seed_from_u64(seed);
   output.begin_instance(s_idx, k)?;
@@ -269,6 +285,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
     (0..=max_cluster_size).map(|_| Signal::zeros(n_tot))
     .collect::<Vec::<Signal>>()
   };
+  let mut zero_delay = ZERO;
 
 
   // Build input structure.
@@ -386,19 +403,21 @@ fn calculate_structure_signal(seed: u64, config: &Config,
       None
     };
     
-    let mut ori_sigs = match saved_signals{
+    let (mut ori_sigs, ori_zero_delay) = match saved_signals{
       Some(signals) => {
         clue_println!("Loaded the saved signal of this orientation.");
-        signals
+        let ori_zero_delay = load_or_calculate_zero_delay(&ori_path_opt, 
+            &rot_dir, &tensors, config)?;
+        (signals, ori_zero_delay)
       },
       None => {
         output.begin_orientation(s_idx, k, iori)?;
         let mut ori_rng = ChaCha20Rng::seed_from_u64(orientation_seeds[iori]);
-        let signals = calculate_signal_at_orientation(&mut ori_rng, rot_dir,
+        let ori_result = calculate_signal_at_orientation(&mut ori_rng, rot_dir,
             &mut spin_ops,tensors.clone(), rotating_frame_frequency, 
             &structure,config, &ori_name, &ori_path_opt, tau_axes)?;
         output.finish_orientation(s_idx, k, iori, &ori_path_opt)?;
-        signals
+        ori_result
       },
     };
 
@@ -412,6 +431,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
       order_n_signals[size_idx] 
         = &order_n_signals[size_idx] + &ori_sigs[size_idx];
     }
+    zero_delay += ori_zero_delay*weight;
 
   }
 
@@ -420,10 +440,35 @@ fn calculate_structure_signal(seed: u64, config: &Config,
   if let Some(save_dir) =  &save_dir_opt{
     write_signals(tau_axes, &order_n_signals, 
         &format!("{}/{}", save_dir, SIGNAL_FILE))?;
+    write_zero_delay(zero_delay, 
+        &format!("{}/{}", save_dir, ZERO_DELAY_FILE))?;
   }
   output.finish_instance(s_idx, k)?;
 
-  Ok(order_n_signals)
+  Ok((order_n_signals, zero_delay))
+}
+//------------------------------------------------------------------------------
+// This function returns the zero-delay amplitude of an orientation whose 
+// signal is loaded from the directory `ori_path_opt`. If the directory has no
+// readable zero-delay file, as in outputs written before the file existed, 
+// the amplitude is calculated from the unrotated `tensors` and saved; the 
+// saved signal does not depend on it.
+fn load_or_calculate_zero_delay(ori_path_opt: &Option<String>, 
+    rot_dir: &UnitSpherePoint, tensors: &HamiltonianTensors, config: &Config)
+  -> Result<Complex64,CluEError>
+{
+  let file_opt = ori_path_opt.as_ref()
+    .map(|dir| format!("{}/{}", dir, ZERO_DELAY_FILE));
+  if let Some(zero_delay) = file_opt.as_ref().and_then(|f| load_zero_delay(f)){
+    return Ok(zero_delay);
+  }
+  let mut rotated_tensors = tensors.clone();
+  rotated_tensors.rotate_pasive(rot_dir)?;
+  let zero_delay = calculate_zero_delay_amplitude(&rotated_tensors, config)?;
+  if let Some(file) = &file_opt{
+    write_zero_delay(zero_delay, file)?;
+  }
+  Ok(zero_delay)
 }
 //------------------------------------------------------------------------------
 // This function returns the frequency (Hz) of the rotating frame, or `None`
@@ -463,7 +508,7 @@ orientations"),
 }
 //------------------------------------------------------------------------------
 // This function calculates the signal for the input structure at the input
-// orientation.
+// orientation, and the zero-delay amplitude of the bare central spin.
 // `rotating_frame_frequency` is from `get_rotating_frame_frequency()`.
 // `save_dir` is the name of the orientation directory, and `save_path_opt`
 // its path, if the orientation's files are saved; `tau_axes` are the time
@@ -475,11 +520,14 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
     mut tensors: HamiltonianTensors, rotating_frame_frequency: Option<f64>,
     structure: &Structure, config: &Config, save_dir: &str, save_path_opt: &Option<String>,
     tau_axes: &TauAxes)
-  -> Result<Vec::<Signal>,CluEError>
+  -> Result<(Vec::<Signal>,Complex64),CluEError>
 {
 
   // Rotate the coupling tensor to the specified orientation.
   tensors.rotate_pasive(&rot_dir)?;
+
+  // The populations of the central spin depend on the orientation.
+  let zero_delay = calculate_zero_delay_amplitude(&tensors, config)?;
 
   // The central-spin density matrix, detection operator and pulses 
   // depend on the orientation through the eigenvectors of the central-spin
@@ -615,6 +663,8 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
         .collect::<Vec::<String>>();
 
       write_vec_signals(tau_axes, &order_n_signals, headers, &save_path)?;
+      write_zero_delay(zero_delay, 
+          &format!("{}/{}", save_dir, ZERO_DELAY_FILE))?;
     }
 
     if config.write_sans_spin_signals == Some(true){
@@ -635,7 +685,7 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
     }
   }
 
-  Ok(order_n_signals)
+  Ok((order_n_signals, zero_delay))
 } 
 //------------------------------------------------------------------------------
 // For each active spin in structure, this function calculates the signal,
