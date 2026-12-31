@@ -19,6 +19,17 @@ NOTE:
   names.
 
 ADDED:
+  For gCCE (plan_norm.md, step 5_audit; no signal changes): 
+  - The warning about left-out matrix elements of
+    central_spin.detection_operator gives an estimate of the missing signal, from
+    the clusters of size 1.
+  - A warning if the central spin alone has a very small signal in a matrix 
+    element, so that its cluster correlation expansion can diverge.
+  - Both are printed once, at the end of a run, and are saved in 
+    clue_manifest.toml, so that a run that loads saved signals prints them too.
+  - A line with the number of cluster correlation expansions at an 
+    orientation, if there is more than one.
+
   A warning for gCCE if matrix elements of central_spin.detection_operator are
   left out, since the central spin alone has no signal in them, so that their 
   cluster correlation expansion is undefined. Before, they gave arbitrary or

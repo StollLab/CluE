@@ -39,6 +39,7 @@ use crate::config::{
 use crate::io::write_atomically;
 use crate::math::fnv1a_64;
 use crate::clue_println;
+use crate::signal::element_warnings::ElementWarning;
 use crate::signal::zero_delay::is_zero_delay_file;
 
 use rand_chacha::{rand_core::{RngCore,SeedableRng}, ChaCha20Rng};
@@ -202,7 +203,9 @@ mod seed_texts{
 /// `Manifest` is the record of an output directory (`clue_manifest.toml`).
 /// `config_fingerprint` is `Config::physics_fingerprint()`;
 /// `input_files` are the files read during the run, with their content 
-/// hashes; `structures` holds the progress of each structure.
+/// hashes; `structures` holds the progress of each structure; `warnings` are
+/// those about matrix elements of the detection operator, found at the
+/// finished orientations of all structures.
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct Manifest{
   pub manifest_format: u32,
@@ -218,6 +221,9 @@ pub struct Manifest{
   pub rotating_frame_frequency: Option<f64>,
   #[serde(default)]
   pub input_files: Vec::<InputFileRecord>,
+  // Not written if empty, as in the records of earlier versions.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub warnings: Vec::<ElementWarning>,
   #[serde(default)]
   pub structures: Vec::<StructureRecord>,
 }
@@ -352,6 +358,7 @@ impl Manifest{
       config_fingerprint: config.physics_fingerprint(),
       rotating_frame_frequency: None,
       input_files: input_files(config)?,
+      warnings: Vec::<ElementWarning>::new(),
       structures: Vec::<StructureRecord>::new(),
     })
   }
@@ -1234,6 +1241,15 @@ impl OutputState{
     self.save()
   }
   //----------------------------------------------------------------------------
+  /// This function adds the warnings of an orientation to the record. Call it
+  /// before `finish_orientation()`, which writes the record, so that a finished 
+  /// orientation has its warnings.
+  pub fn add_element_warnings(&mut self, warnings: Vec::<ElementWarning>){
+    for warning in warnings{
+      warning.merge_into(&mut self.manifest.warnings);
+    }
+  }
+  //----------------------------------------------------------------------------
   // This function writes the record, if the output is saved.
   fn save(&self) -> Result<(),CluEError>{
     match &self.dir{
@@ -1550,6 +1566,7 @@ mod tests{
   use crate::io::FromTOMLString;
   use crate::physical_constants::ONE;
   use crate::signal::{Signal,TauAxes,load_csv_to_vec_signals,write_vec_signals};
+  use crate::signal::element_warnings::ElementProblem;
   use crate::signal::zero_delay::load_zero_delay;
 
   const ASSET: &str = "assets/1omp_K26R1_0.003228966616048703.toml";
@@ -2138,6 +2155,10 @@ label: \"h\",\n        },\n    ],\n}";
       rotating_frame_frequency: Some(33.629_712_345_678_91e9),
       input_files: vec![InputFileRecord{path: "c.toml".to_string(), 
         content_hash: "0011223344556677".to_string()}],
+      warnings: vec![ElementWarning{problem: ElementProblem::LeftOut,
+        levels: vec![[2, 1], [1, 2]], largest_cluster_signal: Some(1.5e-7)},
+        ElementWarning{problem: ElementProblem::SmallBareSignal, 
+          levels: vec![[1, 0]], largest_cluster_signal: None}],
       structures: vec![StructureRecord{
         id: "structure_1".to_string(),
         file: "a.pdb".to_string(),
@@ -2165,6 +2186,13 @@ label: \"h\",\n        },\n    ],\n}";
     let text = toml::to_string(&manifest).unwrap();
     let read: Manifest = toml::from_str(&text).unwrap();
     assert_eq!(read, manifest);
+
+    // A record without warnings, as written by earlier versions, has no list.
+    let mut without = manifest.clone();
+    without.warnings.clear();
+    let text = toml::to_string(&without).unwrap();
+    assert!(!text.contains("warnings"));
+    assert_eq!(toml::from_str::<Manifest>(&text).unwrap(), without);
 
     // An unsupported format is reported.
     let out = temp_dir("manifest_format");

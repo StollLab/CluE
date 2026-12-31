@@ -81,6 +81,13 @@ impl ZeroDelay{
     self.tolerance += other.tolerance*weight.abs();
   }
   //----------------------------------------------------------------------------
+  /// This function returns the scale ‖ρ_S - Tr(ρ_S)/d‖ ‖D‖ of the amplitude,
+  /// from the tolerance. It is larger if ρ_S has almost no polarization, since 
+  /// the tolerance is then that for rounding errors.
+  pub fn scale(&self) -> f64{
+    self.tolerance/RELATIVE_TOLERANCE
+  }
+  //----------------------------------------------------------------------------
   /// This function returns `true` if the amplitude is zero within the 
   /// tolerance.
   pub fn is_negligible(&self) -> bool{

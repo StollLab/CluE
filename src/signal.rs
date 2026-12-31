@@ -1,6 +1,7 @@
 pub mod cluster_signals;
 pub mod calculate_signal;
 pub mod decoherence_time;
+pub mod element_warnings;
 pub mod zero_delay;
 
 use crate::CluEError;

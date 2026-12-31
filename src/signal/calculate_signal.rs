@@ -26,6 +26,7 @@ use crate::CluEError;
 use crate::cluster_methods::cce::gcce;
 use crate::cluster::methyl_clusters::partition_cluster_set_by_exchange_groups;
 use crate::cluster::{
+  Cluster,
   cluster_set::ClusterSet, 
   find_local_clusters::find_local_cluster_set,
   read_clusters::read_cluster_file,
@@ -46,6 +47,7 @@ use crate::signal::{
   write_vec_signals,
   cluster_signals::{BatchFiles,calculate_cluster_signals},
   decoherence_time::report_decoherence_time,
+  element_warnings::{ElementProblem,ElementWarning},
   zero_delay::{
     ZeroDelay,
     calculate_zero_delay_amplitude,
@@ -81,7 +83,13 @@ use ndarray::{Array1,Array2};
 use std::collections::BTreeMap;
 type CxMat = Array2::<Complex64>;
 use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
+use rayon::prelude::*;
 
+// The bare signal of a matrix element is very small if it is below this
+// fraction of its scale (`split_elements_without_bare_signal()`). It is a 
+// choice: for an electron with three protons, the expansion diverged at 1e-7, 
+// and was still good at 1e-5 (plan_norm.md, step 5_audit, C2).
+const SMALL_BARE_SIGNAL: f64 = 1e-3;
 // The polarization of a bath spin is small compared with that of the central
 // spin if the ratio of their Zeeman frequencies is not above this value
 // (`polarized_bath_warning()`). It is a choice, not a derived limit: the ratio
@@ -426,13 +434,11 @@ fn calculate_structure_signal(seed: u64, config: &Config,
       None => {
         output.begin_orientation(s_idx, k, iori)?;
         let mut ori_rng = ChaCha20Rng::seed_from_u64(orientation_seeds[iori]);
-        let (signals, zero_delay, warning) = calculate_signal_at_orientation(&mut ori_rng, rot_dir,
+        let (signals, zero_delay, warnings) = calculate_signal_at_orientation(&mut ori_rng, rot_dir,
             &mut spin_ops,tensors.clone(), rotating_frame_frequency, 
             &structure,config, &ori_name, &ori_path_opt, tau_axes)?;
+        output.add_element_warnings(warnings);
         output.finish_orientation(s_idx, k, iori, &ori_path_opt)?;
-        if let Some(warning) = warning{
-          output.warn_once(warning);
-        }
         (signals, zero_delay)
       },
     };
@@ -558,7 +564,8 @@ orientations"),
 }
 //------------------------------------------------------------------------------
 // This function calculates the signal for the input structure at the input
-// orientation, and the zero-delay amplitude of the bare central spin.
+// orientation, the zero-delay amplitude of the bare central spin, and the 
+// warnings about matrix elements of the detection operator.
 // `rotating_frame_frequency` is from `get_rotating_frame_frequency()`.
 // `save_dir` is the name of the orientation directory, and `save_path_opt`
 // its path, if the orientation's files are saved; `tau_axes` are the time
@@ -570,7 +577,7 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
     mut tensors: HamiltonianTensors, rotating_frame_frequency: Option<f64>,
     structure: &Structure, config: &Config, save_dir: &str, save_path_opt: &Option<String>,
     tau_axes: &TauAxes)
-  -> Result<(Vec::<Signal>,ZeroDelay,Option<String>),CluEError>
+  -> Result<(Vec::<Signal>,ZeroDelay,Vec::<ElementWarning>),CluEError>
 {
 
   // Rotate the coupling tensor to the specified orientation.
@@ -697,15 +704,28 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   // the signals are summed (`DetectionElement`). The elements are those of this 
   // orientation, so they are summed before the average. The other methods have 
   // one coherence, `None` here.
-  let (elements, warning) = if is_gcce{
-    let (elements, undefined) = split_elements_without_bare_signal(spin_ops, 
-        &states, &tensors, &zero_delay, config)?;
-    (elements.into_iter().map(Some).collect::<Vec::<Option<DetectionElement>>>(),
-     undefined_elements_warning(&undefined))
+  let mut warnings = Vec::<ElementWarning>::new();
+  let elements = if is_gcce{
+    let split = split_elements_without_bare_signal(spin_ops, &states, &tensors,
+        &zero_delay, config)?;
+    let size = estimate_left_out_signal(&split.undefined, &cluster_set, 
+        spin_ops, &states, &tensors, config)?;
+    warnings.extend(ElementWarning::new(ElementProblem::LeftOut, 
+          &split.undefined, size));
+    warnings.extend(ElementWarning::new(ElementProblem::SmallBareSignal, 
+          &split.small, None));
+    split.defined.into_iter().map(Some)
+      .collect::<Vec::<Option<DetectionElement>>>()
   }else{
-    (vec![None], None)
+    vec![None]
   };
   let has_several_elements = elements.len() > 1;
+  if has_several_elements{
+    let labels = elements.iter().flatten().map(|element| element.label())
+      .collect::<Vec::<String>>();
+    clue_println!("{} cluster correlation expansions, for the matrix elements \
+{}.", labels.len(), labels.join(", "));
+  }
 
   let n_tot = config.get_total_number_timesteps();
   let mut order_n_signals = Vec::<Signal>::new();
@@ -810,7 +830,7 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
     }
   }
 
-  Ok((order_n_signals, zero_delay, warning))
+  Ok((order_n_signals, zero_delay, warnings))
 } 
 //------------------------------------------------------------------------------
 // This function adds `signals` to `sums`, which is empty at first.
@@ -824,47 +844,95 @@ fn add_signals(sums: &mut Vec::<Signal>, signals: Vec::<Signal>){
   }
 }
 //------------------------------------------------------------------------------
-// This function returns the elements of the detection operator at the current
-// orientation in two lists: those with a signal of the bare central spin, and
-// those without one at any time point. 
+// `SplitElements` holds the elements of the detection operator at the current
+// orientation: those with a signal of the bare central spin (`defined`), those 
+// of them whose bare signal is very small (`small`), and those without one at 
+// any time point (`undefined`).
+struct SplitElements{
+  defined: Vec::<DetectionElement>,
+  small: Vec::<DetectionElement>,
+  undefined: Vec::<DetectionElement>,
+}
+//------------------------------------------------------------------------------
+// This function sorts the elements of the detection operator by the signal of
+// the bare central spin.
 // The signal of every cluster is divided by that of the empty cluster, so the
-// CCE of the second list is undefined (plan_norm.md, Q8). A signal counts as
-// zero below the tolerance of the zero-delay amplitude, multiplied by the size
-// of the element.
+// CCE of an element without this signal is undefined (plan_norm.md, Q8), and it
+// can diverge if the signal is very small (Q29). A signal counts as zero below 
+// the tolerance of the zero-delay amplitude, and as very small below 
+// `SMALL_BARE_SIGNAL` times its scale, both multiplied by the size of the 
+// element.
 fn split_elements_without_bare_signal(spin_ops: &mut ClusterSpinOperators, 
     states: &SpinStates, tensors: &HamiltonianTensors, zero_delay: &ZeroDelay,
-    config: &Config) 
-  -> Result<(Vec::<DetectionElement>,Vec::<DetectionElement>),CluEError>
+    config: &Config) -> Result<SplitElements,CluEError>
 {
-  let mut defined = Vec::<DetectionElement>::new();
-  let mut undefined = Vec::<DetectionElement>::new();
+  let mut split = SplitElements{
+    defined: Vec::<DetectionElement>::new(),
+    small: Vec::<DetectionElement>::new(),
+    undefined: Vec::<DetectionElement>::new(),
+  };
   for element in spin_ops.get_detection_elements().to_vec(){
     spin_ops.set_detection_element(&element)?;
     let Some(signal) = gcce(&[], states, spin_ops, tensors, config)? else{
       return Err(CluEError::ClusterHasNoSignal("[]".to_string()));
     };
-    let max = signal.data.iter().map(|v| v.norm()).fold(0.0, f64::max);
+    let max = largest_absolute_value(&signal);
     if max > zero_delay.tolerance*element.relative_size{
-      defined.push(element);
+      if max < SMALL_BARE_SIGNAL*zero_delay.scale()*element.relative_size{
+        split.small.push(element.clone());
+      }
+      split.defined.push(element);
     }else{
-      undefined.push(element);
+      split.undefined.push(element);
     }
   }
-  Ok((defined, undefined))
+  Ok(split)
 }
 //------------------------------------------------------------------------------
-// This function returns a warning about the elements of the detection operator
-// that are left out, or `None` if there are none.
-fn undefined_elements_warning(elements: &[DetectionElement]) -> Option<String>{
-  if elements.is_empty(){
-    return None;
+fn largest_absolute_value(signal: &Signal) -> f64{
+  signal.data.iter().map(|v| v.norm()).fold(0.0, f64::max)
+}
+//------------------------------------------------------------------------------
+// This function estimates the signal of the left-out elements `undefined`: it 
+// returns the largest |signal| of an element in a cluster of size 1, or `None` 
+// if there are no such clusters or elements. These are raw signals, which need 
+// no division by the signal of the empty cluster. This is an estimate for one 
+// cluster, and not for the whole bath (plan_norm.md, Q28).
+fn estimate_left_out_signal(undefined: &[DetectionElement], 
+    cluster_set: &ClusterSet, spin_ops: &mut ClusterSpinOperators, 
+    states: &SpinStates, tensors: &HamiltonianTensors, config: &Config)
+  -> Result<Option<f64>,CluEError>
+{
+  let Some(run_in_parallel) = config.run_in_parallel else{
+    return Err(CluEError::NoRunInParallel);
+  };
+  let Some(clusters) = cluster_set.clusters.get(1) else{
+    return Ok(None);
+  };
+  let mut largest: Option<f64> = None;
+  for element in undefined.iter(){
+    spin_ops.set_detection_element(element)?;
+    let spin_ops = &*spin_ops;
+    let size_in = |cluster: &Cluster| -> Result<f64,CluEError>{
+      match gcce(cluster.vertices(), states, spin_ops, tensors, config)?{
+        Some(signal) 
+          => Ok(largest_absolute_value(&element.add_conjugate(signal))),
+        None => Err(CluEError::ClusterHasNoSignal(cluster.to_string())),
+      }
+    };
+    let sizes = if run_in_parallel{
+      clusters.par_iter().map(size_in).collect::<Result<Vec::<f64>,_>>()?
+    }else{
+      clusters.iter().map(size_in).collect::<Result<Vec::<f64>,_>>()?
+    };
+    // `None` is less than every `Some`.
+    for size in sizes{
+      if Some(size) > largest{
+        largest = Some(size);
+      }
+    }
   }
-  let labels = elements.iter().map(|element| element.label())
-    .collect::<Vec::<String>>().join(", ");
-  Some(format!("the matrix elements {} of central_spin.detection_operator \
-(between energy levels, 0 = ground state) have no signal without a bath, so \
-their cluster correlation expansion is undefined, and they are left out. This \
-is exact unless the bath mixes the levels of the central spin", labels))
+  Ok(largest)
 }
 //------------------------------------------------------------------------------
 // For each active spin in structure, this function calculates the signal,

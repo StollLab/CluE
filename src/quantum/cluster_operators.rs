@@ -476,6 +476,11 @@ fn ket_bra(eigvecs: &CxMat, i: usize, j: usize) -> CxMat{
 // phases of the diagonalization. A rotation by χ about the field multiplies 
 // |u⟩⟨l| and the matrix element by phases that cancel each other.
 //
+// This matters only for matrices, "Sz", "S^2", and `density_matrix` in the Zeeman
+// frame: they no longer depend on the phases of the diagonalization, but still
+// on χ. For "S+", "S-", "Sx" and "Sy", the phase of |u⟩ cancels between the 
+// pulses and `resonant_detection_operator()`, with or without this rule.
+//
 // If both elements are zero, as for the double-quantum transition of S = 1, 
 // no field in the lab defines a phase, and the eigenvectors do not change.
 fn fix_transition_phase(eigvecs: &mut CxMat, transition: &[usize;2]) -> f64{
@@ -511,7 +516,8 @@ fn fix_transition_phase(eigvecs: &mut CxMat, transition: &[usize;2]) -> f64{
 }
 //------------------------------------------------------------------------------
 // This function returns the part of the operator `sop` ("S+", "S-", "Sx" or
-// "Sy", fixed in the lab) that a spectrometer detects for `transition`. 
+// "Sy", fixed in the lab) that a circularly polarized detector detects for 
+// `transition`, after down-conversion. 
 //
 // Between the levels u (upper) and l (lower), S+ has the elements |u⟩⟨l| and
 // |l⟩⟨u|. Their signals rotate in opposite senses, and down-conversion keeps 
@@ -522,6 +528,12 @@ fn fix_transition_phase(eigvecs: &mut CxMat, transition: &[usize;2]) -> f64{
 // the larger ⟨u|S±|l⟩ can change, and the signals of the two are complex 
 // conjugates, so an average would mix both senses (plan_norm.md, Q26).
 // S- is the adjoint, Sx = (S+ + S-)/2, and Sy = (S+ - S-)/(2i).
+//
+// The weight `strength` is the larger of |⟨u|S+|l⟩| and |⟨u|S-|l⟩|. A linearly 
+// polarized resonator at the angle χ about the field has the weight 
+// |⟨u|S+|l⟩ e^{iχ} + ⟨u|S-|l⟩ e^{-iχ}|/2 instead. Averaged over χ, twice this 
+// weight is 1 to 1.27 times `strength`, depending on the orientation, for S = 1,
+// D = 15 GHz at 0.34 T, and 1 to 1.003 times at 1.2 T (plan_norm.md, Q31).
 //
 // `eigvecs` and `strength` are those of `fix_transition_phase()`.
 fn resonant_detection_operator(sop: &SpinOp, eigvecs: &CxMat, 

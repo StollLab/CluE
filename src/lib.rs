@@ -38,7 +38,7 @@ use crate::quantum::tensors::HamiltonianTensors;
 use crate::cluster::build_adjacency_list::build_adjacency_list;
 use crate::cluster::find_clusters::find_clusters;
 use crate::output_manifest::{
-  OutputState, OutputStatus, ResumeSummary,
+  OutputState, OutputStatus, ResumeSummary, read_manifest,
   OUTPUT_LOG_FILE, RNG_SEED_FILE, SIGNAL_FILE, ZERO_DELAY_FILE,
   draw_main_seed, inspect_output,
 };
@@ -47,6 +47,7 @@ use crate::signal::decoherence_time::{
   report_decoherence_time, report_if_no_decoherence_time,
 };
 use crate::signal::{Signal,TauAxes,load_csv_to_vec_signals,write_vec_signals};
+use crate::signal::element_warnings::print_element_warnings;
 use crate::signal::zero_delay::{
   ZeroDelay,load_zero_delay,warn_if_diverged,warn_if_negligible,
   write_zero_delay,
@@ -122,6 +123,9 @@ needed.", dir);
       let signal = Signal{data: signal};
       report_decoherence_time("Structure average", &signal, &zero_delay, 
           &config)?;
+      if let Some(manifest) = read_manifest(dir)?{
+        print_element_warnings(&manifest.warnings, &zero_delay);
+      }
       warn_if_negligible(&zero_delay, &config);
       warn_if_diverged(&signal.data, &zero_delay, &config);
       return Ok((tau_axes, signal.data, zero_delay.amplitude));
@@ -170,6 +174,7 @@ the saved instances.", dir);
 
   report_decoherence_time("Structure average", &order_n_signals[max_size-1],
       &zero_delay, &config)?;
+  print_element_warnings(&output.manifest().warnings, &zero_delay);
   warn_if_negligible(&zero_delay, &config);
 
   let signal = order_n_signals[max_size-1].data.clone();

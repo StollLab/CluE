@@ -117,6 +117,9 @@ src/
   quantum/           spin Hamiltonian construction and coupling tensors
     rotating_frame.rs  frame of the FID (conditions.rotating_frame_frequency)
   signal/            signal calculation, CCE, analytic 2-cluster signals
+    element_warnings.rs  `ElementWarning`: left-out matrix elements of the detection
+                     operator, and those with a very small bare signal; saved in the 
+                     manifest and printed at the end of a run
     zero_delay.rs    `ZeroDelay`: zero-delay amplitude of the bare central spin, the
                      reference V(0) of the signals; reads and writes `zero_delay.csv`
   clue_errors.rs     `CluEError` enum: the single error type for the crate

@@ -6,9 +6,9 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `44b2881` ("scale cce to match gcce", branch `dev`, crate
-> version `1.0.0-dev`), with the uncommitted changes of step 5 of
-> `plan_norm.md` (`gcce` for each matrix element of `detection_operator`) included. Keys, defaults, or behavior
+> `460d20a` ("split cce calculation up by matrix elements", branch `dev`, crate
+> version `1.0.0-dev`), with the uncommitted changes of step 5_audit of
+> `plan_norm.md` (warnings about matrix elements of `detection_operator`) included. Keys, defaults, or behavior
 > added or changed after that are not covered.
 
 The sources of truth are:
@@ -566,19 +566,37 @@ signals before the average over orientations.
   `"Sx"` and `"Sy"` have two, D_ij and D_ji. If `density_matrix` is Hermitian (or
   not set), their signals are complex conjugates, so they need one calculation. A general
   matrix needs up to 3 for S = 1/2 and up to m(m+1)/2 for m levels, and the run
-  takes that many times longer.
+  takes that many times longer. If there is more than one, the run prints their number and
+  levels at each orientation.
 - An element **without a signal of the central spin alone**, at any time point, is
   left out, since its expansion is undefined (every cluster signal is divided by
   that of the empty cluster). A run prints a warning that names the levels. For example, π/2 on
   `transition = [0, 1]` gives no signal in the element `[2, 1]` of `"S+"` for S = 1.
-  This is exact unless the bath mixes the levels: with a nitroxide ¹⁴N in the bath (A_zz =
-  101 MHz, 1.2 T, D = 15 GHz), up to 4e-3 of the amplitude was missing, and up to 7e-4 without
-  it. If no element is left, the signal is zero.
+  If no element is left, the signal is zero.
+- Leaving an element out is **exact unless the bath mixes the levels**. Otherwise the signal
+  converges to a slightly wrong value. For three protons at 2.8 to 3.8 Å (S = 1, D = 15 GHz, Hahn
+  echo, one orientation), the missing part is 1.6e-4 of the zero-delay amplitude at 1.2 T and
+  2.7e-4 at 0.34 T for a thermal bath, and up to 4.5e-4 and 8.7e-4 for 24 samples of the
+  bath states. For the 1omp test structure at 1.2 T, the signal changed by up to 4e-3 with the nitroxide ¹⁴N (A_zz = 101 MHz), and by up to 7e-4 without it, when CluE
+  began to leave these elements out. These two values are differences between two versions
+  of CluE, and not errors against an exact signal.
+- The warning gives an **estimated size** of the missing part: the largest signal of the left-out
+  elements in a cluster of size 1, over all time points, orientations, instances, and
+  structures, relative to the zero-delay amplitude of the averaged signal (or, if this is
+  zero, to ‖ρ_S − Tr(ρ_S)/d‖·‖D‖). It is for one cluster, and not for the sum over the bath,
+  which can be larger. With `max_cluster_size = 0`, there is no estimate.
+- An element whose signal of the central spin alone is **very small**, below 1e-3 of
+  ‖ρ_S − Tr(ρ_S)/d‖·|D_ij|, is calculated, but the run prints a warning, since its expansion can
+  diverge. This can happen for a `density_matrix` with a small coherence. Compare the
+  signals of different orders.
+- Both warnings are printed once, at the end of the run. They are saved in `clue_manifest.toml`,
+  so a run that loads saved signals prints them as well. Outputs of earlier versions
+  have no saved warnings.
 
 ### `"S+"`, `"S-"`, `"Sx"`, and `"Sy"` in the Zeeman frame
 
 With `frame = "zeeman"`, these names of `detection_operator` stand for what a
-spectrometer detects after down-conversion: only the **resonant part** for the two
+**circularly polarized** detector detects after down-conversion: only the **resonant part** for the two
 levels of `transition`, u (upper) and l (lower).
 
 - `"S+"` is s·|v_u⟩⟨v_l| for an electron, where s is the larger of |⟨v_u|S₊|v_l⟩| and
@@ -587,7 +605,14 @@ levels of `transition`, u (upper) and l (lower).
 - If the central spin precesses in the opposite sense, `"S+"` is s·|v_l⟩⟨v_u|. This is the case if
   the sum of the principal g values, the field, and the sign of the magneton (negative
   for an electron, positive for a nucleus) together give the opposite sign. The choice
-  is the same at every orientation.
+  is the same at every orientation. If the principal g values have different signs, the
+  sense of precession can change with the orientation, and the sign of their sum is a
+  convention. It decides only which of two complex conjugate signals `"S+"` gives.
+- A **linearly polarized** resonator at the angle χ about the field has the weight
+  |⟨v_u|S₊|v_l⟩ e^{iχ} + ⟨v_u|S₋|v_l⟩ e^{−iχ}|/2 instead of s. Averaged over χ, twice this weight is 1 to
+  1.27 times s, depending on the orientation, for S = 1, D = 15 GHz at 0.34 T, and 1 to 1.003
+  times s at 1.2 T. Averages over orientations at low field therefore differ from those of
+  such a resonator. A single orientation differs only by a factor.
 - `"S-"` is the adjoint of `"S+"`, `"Sx"` = (`"S+"` + `"S-"`)/2, and
   `"Sy"` = (`"S+"` − `"S-"`)/(2i).
 - The phase of the ideal pulses is chosen so that ⟨v_u|S₊|v_l⟩ or ⟨v_u|S₋|v_l⟩, the larger one,
@@ -947,7 +972,9 @@ marked "always" are written whenever the output is saved):
 <output.directory>/
   clue_manifest.toml                 always: the record of the output,
                                      with the rotating frame frequency
-                                     (Hz) if the signal depends on it
+                                     (Hz) if the signal depends on it,
+                                     and the warnings about matrix 
+                                     elements of detection_operator
   rng_seed.txt                       always: the main seed
   output_log.txt                     always: the terminal output, appended
   signal.csv                         always: weighted average over structures
