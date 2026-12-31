@@ -79,6 +79,7 @@ pub const SAVE_FILE_METHYL_PARTITIONS: &str = "methyl_partitions";
 /// The prefix of the orientation directories of an instance,
 /// `ori_theta_<θ>deg_phi_<φ>deg`.
 pub const SAVE_DIR_ORIENTATION_PREFIX: &str = "ori_";
+pub const SAVE_DIR_ELEMENT_PREFIX: &str = "element_";
 pub const SAVE_FILE_ORIENTATIONS: &str = "orientation_grid";
 pub const SAVE_FILE_PARTITION_TABLE: &str = "partition_table";
 /// The primary cell of a structure, written once per structure in

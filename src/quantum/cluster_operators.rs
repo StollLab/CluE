@@ -16,7 +16,11 @@ use crate::math::{
   cxmat_pow_n,
   hilbert_schmidt,
 };
-use crate::quantum::rotating_frame::{RotatingFrame,RotatingFrameOperators};
+use crate::quantum::rotating_frame::{
+  lower_and_upper,
+  RotatingFrame,
+  RotatingFrameOperators,
+};
 use crate::signal::Signal;
 use crate::space_3d::{UnitSpherePoint,Vector3D};
 
@@ -25,12 +29,22 @@ use std::fmt;
 use std::collections::HashMap;
 use ndarray::{Array1,Array2,s};
 use ndarray::linalg::kron;
-use ndarray_linalg::UPLO;
+use ndarray_linalg::{Norm,UPLO};
 use crate::ndarray_linalg_eigh_workaround::eigh_hermitian;
 use num_complex::Complex64;
 
 
 type CxMat = Array2::<Complex64>;
+
+// A matrix element is zero below this fraction of the norm of its operator. It
+// is close to rounding, since a small element of a tilted axis is real.
+const ZERO_ELEMENT_TOLERANCE: f64 = 1e-12;
+// Two absolute values with a smaller relative difference count as equal.
+const TIE_TOLERANCE: f64 = 1e-10;
+// A phase factor closer to 1 counts as 1.
+const PHASE_TOLERANCE: f64 = 1e-14;
+// The largest ‖ρ - ρ†‖/‖ρ‖ of a Hermitian matrix.
+const HERMITIAN_TOLERANCE: f64 = 1e-12;
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// 'ClusterSpinOperators' contains the spin operators used for clusters of 
 /// spins of the form 'S⊗I⊗...I'.
@@ -47,12 +61,15 @@ type CxMat = Array2::<Complex64>;
 /// the FID at the current orientation (`quantum::rotating_frame`); they are
 /// `None` if the pulse sequence does not depend on the frame, and
 /// `rotating_frame` is also `None` in the lab frame.
+/// `detection_elements` are the matrix elements of the detection operator 
+/// (gCCE) at the current orientation (`DetectionElement`).
 pub struct ClusterSpinOperators {
   det_multiplicity: usize,
   bath_multiplicities: Vec<usize>, 
   max_size: usize, 
   cluster_spin_ops: Vec<KronSpinOperators>,
   detection_ops: Vec<DetectionSpinOperators>,
+  detection_elements: Vec<DetectionElement>,
   cce_fid_phase: Option<Signal>,
   rotating_frame: Option<RotatingFrameOperators>,
 }
@@ -75,7 +92,7 @@ impl<'a> ClusterSpinOperators {
 
     let mut cluster_spin_ops = Vec::<KronSpinOperators>::with_capacity(n_mults);
 
-    let detection_ops = build_detection_operators(
+    let (detection_ops, detection_elements) = build_detection_operators(
         det_hamiltonian, 
         bath_multiplicities, max_size, config)?;
 
@@ -93,6 +110,7 @@ impl<'a> ClusterSpinOperators {
         max_size,
         cluster_spin_ops,
         detection_ops,
+        detection_elements,
         cce_fid_phase: None,
         rotating_frame: None,
         })
@@ -114,8 +132,31 @@ impl<'a> ClusterSpinOperators {
       return Err(CluEError::CentralSpinMultiplicityChanged(
             self.det_multiplicity, det_multiplicity));
     }
-    self.detection_ops = build_detection_operators(det_hamiltonian,
-        &self.bath_multiplicities, self.max_size, config)?;
+    (self.detection_ops, self.detection_elements) = build_detection_operators(
+        det_hamiltonian, &self.bath_multiplicities, self.max_size, config)?;
+    Ok(())
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the matrix elements of the detection operator at 
+  /// the current orientation. It is empty for a detection operator that is 
+  /// zero, and without a central spin (CCE).
+  pub fn get_detection_elements(&self) -> &[DetectionElement]{
+    &self.detection_elements
+  }
+  //----------------------------------------------------------------------------
+  /// This function replaces the detection operator by the part of it that
+  /// `element` stands for, until the next call of this function or of 
+  /// `set_central_spin()`. The density matrix and the pulses are kept.
+  pub fn set_detection_element(&mut self, element: &DetectionElement)
+    -> Result<(),CluEError>
+  {
+    for (detection_ops, &spin_multiplicity) in self.detection_ops.iter_mut()
+      .zip(self.bath_multiplicities.iter())
+    {
+      detection_ops.detection_list = DetectionSpinOpList::new(
+          &element.operator, self.det_multiplicity, spin_multiplicity, 
+          self.max_size)?;
+    }
     Ok(())
   }
   //----------------------------------------------------------------------------
@@ -236,24 +277,35 @@ impl<'a> ClusterSpinOperators {
 // are read in `central_spin.frame` (see `CentralSpinFrame`). The thermal
 // density matrix does not depend on the frame. The unpolarized part of the
 // density matrix is subtracted if `drop_unpolarized_density_matrix` is true.
+// The relative phase of the two levels of `transition` is that of 
+// `fix_transition_phase()`. In the Zeeman frame, the detection operators
+// "S+", "S-", "Sx" and "Sy" keep only their resonant part 
+// (`resonant_detection_operator()`).
+// The matrix elements of the detection operator are returned as well.
 fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
     bath_multiplicities: &[usize],
     max_size: usize,
     config: &Config) 
-    -> Result<Vec::<DetectionSpinOperators>,CluEError>
+    -> Result<(Vec::<DetectionSpinOperators>, Vec::<DetectionElement>),CluEError>
 {
 
   let det_multiplicity = det_hamiltonian.0.len();
 
   match det_multiplicity {
     0 => return Err(CluEError::InvalidSpinMultiplicity(0)),
-    1 => return Ok(Vec::<DetectionSpinOperators>::new()),
+    1 => return Ok((Vec::<DetectionSpinOperators>::new(),
+          Vec::<DetectionElement>::new())),
     _ => (),
   }
 
   // V: the eigenvectors (columns) in ascending energy order, so that level l
   // (0 = ground state) is column l.
-  let eigvecs = &det_hamiltonian.1;
+  let mut eigvecs = det_hamiltonian.1.clone();
+  let transition_strength = match &config.central_spin_transition{
+    Some(transition) => fix_transition_phase(&mut eigvecs, transition),
+    None => 0.0,
+  };
+  let eigvecs = &eigvecs;
 
   { 
     // Check ordering of the eigenvalues.
@@ -332,26 +384,30 @@ fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
       }
     },
     DetectionOp::S(sop) => {
-      let mut det_op = get_spin_operator(det_multiplicity,sop);
-      match frame{
-        CentralSpinFrame::Eigen => det_op = to_zeeman_basis(&det_op),
-        CentralSpinFrame::Zeeman => (),  
+      let det_op = get_spin_operator(det_multiplicity,sop);
+      match (frame, &config.central_spin_transition){
+        (CentralSpinFrame::Eigen, _) => to_zeeman_basis(&det_op),
+        (CentralSpinFrame::Zeeman, Some(transition)) 
+          if sop.is_transverse() => resonant_detection_operator(sop, 
+              eigvecs, transition, transition_strength, 
+              config.central_spin_precesses_like_an_electron()),
+        (CentralSpinFrame::Zeeman, _) => det_op,
       }
-      det_op
     },
     // Levels name energy levels in both frames: |v_i⟩⟨v_j|.
     DetectionOp::Transition(level_0,level_1) => {
-      let v_i = eigvecs.column(*level_0);
-      let v_j = eigvecs.column(*level_1);
-      let mut mat = CxMat::zeros([det_multiplicity,det_multiplicity]);
-      for row in 0..det_multiplicity{
-        for col in 0..det_multiplicity{
-          mat[[row,col]] = v_i[row]*v_j[col].conj();
-        }
-      }
-      mat
+      ket_bra(eigvecs, *level_0, *level_1)
     }
   };
+
+  // The state of a cluster is Hermitian if that of the central spin is.
+  let state_is_hermitian = match &density_matrix_opt{
+    Some(rho) => (rho - &rho.t().map(|v| v.conj())).norm() 
+      <= HERMITIAN_TOLERANCE*rho.norm(),
+    None => true,
+  };
+  let detection_elements = get_detection_elements(&detection_operator, eigvecs,
+      state_is_hermitian);
 
   let pulses = if config.pulses.is_empty(){
     match &config.central_spin_transition{
@@ -397,10 +453,198 @@ fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
 
   }
 
-  Ok(detection_ops)
+  Ok((detection_ops, detection_elements))
 }
-
 //------------------------------------------------------------------------------
+// This function returns |v_i⟩⟨v_j| of the columns i and j of `eigvecs`.
+fn ket_bra(eigvecs: &CxMat, i: usize, j: usize) -> CxMat{
+  let v_i = eigvecs.column(i);
+  let v_j = eigvecs.column(j);
+  let dim = eigvecs.dim().0;
+  CxMat::from_shape_fn((dim,dim), |(row,col)| v_i[row]*v_j[col].conj())
+}
+//------------------------------------------------------------------------------
+// This function multiplies the eigenvector of the upper level u of 
+// `transition` by the phase that makes the larger of ⟨u|S+|l⟩ and ⟨u|S-|l⟩ real
+// and positive, where l is the lower level, and returns this larger absolute
+// value. The levels are the columns of `eigvecs`, in ascending energy order.
+//
+// The ideal pulses are defined by the eigenvectors, so the relative phase of u
+// and l is the phase of the pulses. A microwave field in the lab drives the
+// transition through these matrix elements. With this rule, the phase of the
+// pulses follows the operators S+ and S- of the lab, and not the arbitrary 
+// phases of the diagonalization. A rotation by χ about the field multiplies 
+// |u⟩⟨l| and the matrix element by phases that cancel each other.
+//
+// If both elements are zero, as for the double-quantum transition of S = 1, 
+// no field in the lab defines a phase, and the eigenvectors do not change.
+fn fix_transition_phase(eigvecs: &mut CxMat, transition: &[usize;2]) -> f64{
+  let (lower, upper) = lower_and_upper(transition);
+  let s_plus = get_spin_operator(eigvecs.dim().0, &SpinOp::Sp);
+  let s_minus = get_spin_operator(eigvecs.dim().0, &SpinOp::Sm);
+  let element = |op: &CxMat| -> Complex64{
+    let op_l = op.dot(&eigvecs.column(lower));
+    eigvecs.column(upper).iter().zip(op_l.iter()).map(|(u,v)| u.conj()*v)
+      .sum()
+  };
+  let plus = element(&s_plus);
+  let minus = element(&s_minus);
+  // S+ if they agree up to rounding.
+  let larger = if minus.norm() > plus.norm()*(1.0 + TIE_TOLERANCE){
+    minus
+  }else{
+    plus
+  };
+  let strength = larger.norm();
+  if strength <= ZERO_ELEMENT_TOLERANCE*s_plus.norm(){
+    return 0.0;
+  }
+  // ⟨u e^{iφ}|S|l⟩ = e^{-iφ}⟨u|S|l⟩.
+  let phase = larger/strength;
+  // For S = 1/2, `fix_eigenvector_phases()` gives this phase already. A factor
+  // that differs from 1 only by rounding would add rounding errors, which the 
+  // product over many clusters enlarges.
+  if (phase - ONE).norm() > PHASE_TOLERANCE{
+    eigvecs.column_mut(upper).mapv_inplace(|v| v*phase);
+  }
+  strength
+}
+//------------------------------------------------------------------------------
+// This function returns the part of the operator `sop` ("S+", "S-", "Sx" or
+// "Sy", fixed in the lab) that a spectrometer detects for `transition`. 
+//
+// Between the levels u (upper) and l (lower), S+ has the elements |u⟩⟨l| and
+// |l⟩⟨u|. Their signals rotate in opposite senses, and down-conversion keeps 
+// one of them. The other one changes with the rotation about the field, which
+// an orientation does not set. The part of S+ is `strength` times |u⟩⟨l| for a
+// spin that precesses like an electron, whose upper level has the larger m_S,
+// and |l⟩⟨u| otherwise. It is the same element at every orientation: that with
+// the larger ⟨u|S±|l⟩ can change, and the signals of the two are complex 
+// conjugates, so an average would mix both senses (plan_norm.md, Q26).
+// S- is the adjoint, Sx = (S+ + S-)/2, and Sy = (S+ - S-)/(2i).
+//
+// `eigvecs` and `strength` are those of `fix_transition_phase()`.
+fn resonant_detection_operator(sop: &SpinOp, eigvecs: &CxMat, 
+    transition: &[usize;2], strength: f64, like_an_electron: bool) -> CxMat
+{
+  let (lower, upper) = lower_and_upper(transition);
+  let strength = Complex64{re: strength, im: 0.0};
+  let raising = ket_bra(eigvecs, upper, lower)*strength;
+  let lowering = ket_bra(eigvecs, lower, upper)*strength;
+  let (s_plus, s_minus) = if like_an_electron{
+    (raising, lowering)
+  }else{
+    (lowering, raising)
+  };
+  match sop{
+    SpinOp::Sp => s_plus,
+    SpinOp::Sm => s_minus,
+    SpinOp::Sx => (s_plus + s_minus)*Complex64{re: 0.5, im: 0.0},
+    SpinOp::Sy => (s_plus - s_minus)*Complex64{re: 0.0, im: -0.5},
+    // Only transverse operators have a resonant part.
+    other => get_spin_operator(eigvecs.dim().0, other),
+  }
+}
+//------------------------------------------------------------------------------
+// This function returns the elements D_ij = ⟨v_i|D|v_j⟩ of the detection 
+// operator D in the levels of the central spin, the columns of `eigvecs`. 
+// Elements that are zero up to rounding are left out, which is exact, since the
+// signal is linear in D. For a Hermitian state, (j, i) is given by (i, j).
+fn get_detection_elements(detection_operator: &CxMat, eigvecs: &CxMat,
+    state_is_hermitian: bool) -> Vec::<DetectionElement>
+{
+  let eigvecs_dag = eigvecs.t().map(|v| v.conj());
+  let d = eigvecs_dag.dot(&detection_operator.dot(eigvecs));
+  let norm = detection_operator.norm();
+  let is_zero = |i: usize, j: usize| 
+    d[[i,j]].norm() <= ZERO_ELEMENT_TOLERANCE*norm;
+  let element = |i: usize, j: usize, conjugate_ratio: Option<Complex64>| 
+    DetectionElement{
+      levels: [i, j],
+      operator: ket_bra(eigvecs, i, j)*d[[i,j]],
+      relative_size: d[[i,j]].norm()/norm,
+      conjugate_ratio,
+    };
+
+  let mut elements = Vec::<DetectionElement>::new();
+  for i in 0..d.dim().0{
+    if !is_zero(i,i){
+      elements.push(element(i, i, None));
+    }
+    for j in 0..i{
+      if state_is_hermitian && !is_zero(i,j) && !is_zero(j,i){
+        elements.push(element(i, j, Some(d[[j,i]]/d[[i,j]].conj())));
+        continue;
+      }
+      for (k, l) in [(i,j), (j,i)]{
+        if !is_zero(k,l){
+          elements.push(element(k, l, None));
+        }
+      }
+    }
+  }
+  // One element without a conjugate is D itself; use D, which has no rounding
+  // errors of the transformation.
+  if let [only] = elements.as_mut_slice(){
+    if only.conjugate_ratio.is_none(){
+      only.operator = detection_operator.clone();
+    }
+  }
+  elements
+}
+//------------------------------------------------------------------------------
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+/// `DetectionElement` is one matrix element of the detection operator D in the
+/// eigenstates |v_i⟩ of the bare central spin at one orientation, 
+/// D_ij |v_i⟩⟨v_j| with D_ij = ⟨v_i|D|v_j⟩.
+///
+/// The cluster correlation expansion is a product, which is exact for 
+/// independent bath spins only if the signal of each cluster is a product as 
+/// well. This holds for each element if the bath does not mix the levels, but 
+/// not for a sum of elements (Yang, Ma, and Liu, Rep. Prog. Phys. 80, 016001
+/// (2017), doi:10.1088/0034-4885/80/1/016001, text below Eq. 73; 
+/// report_norm.md, 18). The expansion is therefore made for each element, 
+/// and the signals are summed.
+#[derive(Debug,Clone,PartialEq)]
+pub struct DetectionElement{
+  /// The levels i and j (0 = ground state).
+  pub levels: [usize;2],
+  /// D_ij |v_i⟩⟨v_j| in the Zeeman basis.
+  pub operator: CxMat,
+  /// |D_ij|/‖D‖ (Frobenius norm).
+  pub relative_size: f64,
+  /// D_ji/D_ij*, if the element (j, i) is included. For a Hermitian initial
+  /// state, its signal is the complex conjugate of that of (i, j) times this 
+  /// ratio.
+  pub conjugate_ratio: Option<Complex64>,
+}
+impl DetectionElement{
+  //----------------------------------------------------------------------------
+  /// This function returns the contribution to the signal: `signal`, which is 
+  /// that of `operator`, plus that of the element (j, i) if it is included.
+  pub fn add_conjugate(&self, signal: Signal) -> Signal{
+    match self.conjugate_ratio{
+      Some(ratio) => Signal{
+        data: signal.data.iter().map(|v| v + v.conj()*ratio).collect()
+      },
+      None => signal,
+    }
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the levels of the elements that are included, as
+  /// `[i, j]`, or `[i, j] and [j, i]`.
+  pub fn label(&self) -> String{
+    let [i, j] = self.levels;
+    match self.conjugate_ratio{
+      Some(_) => format!("[{}, {}] and [{}, {}]", i, j, j, i),
+      None => format!("[{}, {}]", i, j),
+    }
+  }
+  //----------------------------------------------------------------------------
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
 
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -726,6 +970,12 @@ pub enum SpinOp{
   Sm,
   S2,
   T(i32,i32),
+}
+impl SpinOp{
+  /// This function returns `true` for S+, S-, Sx, and Sy.
+  pub fn is_transverse(&self) -> bool{
+    matches!(self, SpinOp::Sp | SpinOp::Sm | SpinOp::Sx | SpinOp::Sy)
+  }
 }
 impl fmt::Display for SpinOp {
     // This function translates `SpinOp` to strings.
@@ -1153,7 +1403,6 @@ pub fn stevens_to_spherical_coefficients(spin_multiplicity: usize,
 mod tests {
   use super::*;
   use ndarray::array;
-  use ndarray_linalg::Norm;
 
   
   //----------------------------------------------------------------------------
@@ -1807,6 +2056,8 @@ mod tests {
     build_central_spin_hamiltonian,
     get_gcce_product_density_matrix,
   };
+  use crate::config::particle_config::{EigSpecifier,TensorSpecifier};
+  use crate::isotopes::Isotope;
   use crate::math::fix_eigenvector_phases;
   use crate::space_3d::SymmetricTensor3D;
 
@@ -2050,7 +2301,13 @@ mod tests {
             let e = objects(CentralSpinFrame::Eigen, pulses);
             let z = objects(CentralSpinFrame::Zeeman, pulses);
             assert_close(&e.0, &z.0, 1e-12, "density matrix");
-            assert_close(&e.1, &z.1, 1e-12, "detection operator");
+            // For S = 1, "S+" in the Zeeman frame is only its element of the
+            // driven transition, √2 |m = 0⟩⟨m = -1|.
+            let mut detection = e.1.clone();
+            if m == 3 && *det_op == DetectionOp::S(SpinOp::Sp){
+              detection[[0,1]] = ZERO;
+            }
+            assert_close(&detection, &z.1, 1e-12, "detection operator");
             assert_close(&e.2, &z.2, 1e-12, "pi/2 pulse");
             assert_close(&e.3, &z.3, 1e-12, "pi pulse");
           }
@@ -2198,6 +2455,193 @@ mod tests {
     let c = objects_from((det_h.0.clone(), phased), &config);
     assert_close(a.rho.as_ref().unwrap(), c.rho.as_ref().unwrap(), 1e-15,
         "thermal");
+  }
+  //----------------------------------------------------------------------------
+  // Tensors of a central spin whose levels are mixed by a tilted zero-field
+  // splitting (S = 1) or by an anisotropic g (S = 1/2).
+  fn mixed_level_tensors(m: usize) -> HamiltonianTensors{
+    let zfs = SymmetricTensor3D::from([-2.0e9, 1.0e9, 5.0e9,
+                                               -6.0e9, 3.0e9,
+                                                       8.0e9]);
+    let nu = Vector3D::from([6.0e9, -3.0e9, 9.5e9]);
+    central_spin_tensors(m, nu, (m == 3).then_some(zfs), 
+        isotropic_gamma(2.0023), 0.0)
+  }
+  //----------------------------------------------------------------------------
+  // Any phases of the eigenvectors give the same detection operator and pulses
+  // in the Zeeman frame, up to the phase that the two levels have in common.
+  // `fix_transition_phase()` makes the larger of ⟨u|S+|l⟩ and ⟨u|S-|l⟩ real and
+  // positive, and changes only the upper level.
+  #[test]
+  fn test_transition_phase_removes_the_phases_of_the_eigenvectors(){
+    for (m, transition) in [(2, [0,1]), (2, [1,0]), (3, [0,1]), (3, [2,1])]{
+      let det_h = build_central_spin_hamiltonian(&mixed_level_tensors(m))
+        .unwrap();
+      let mut phased = det_h.1.clone();
+      for (k, phi) in [0.4, -1.9, 2.7].iter().enumerate().take(m){
+        let p = Complex64::from_polar(1.0, *phi);
+        phased.column_mut(k).mapv_inplace(|z| z*p);
+      }
+
+      let mut fixed = phased.clone();
+      let strength = fix_transition_phase(&mut fixed, &transition);
+      let (l, u) = lower_and_upper(&transition);
+      let element = |op: CxMat| dagger(&fixed).dot(&op).dot(&fixed)[[u,l]];
+      let (plus, minus) = (element(spin_plus(m)), element(spin_minus(m)));
+      assert!((plus.norm() - minus.norm()).abs() > 0.1);
+      let larger = if plus.norm() > minus.norm() {plus} else {minus};
+      assert!((larger - strength).norm() < 1e-14);
+      for k in (0..m).filter(|k| *k != u){
+        assert_eq!(fixed.column(k), phased.column(k));
+      }
+
+      for sop in [SpinOp::Sp, SpinOp::Sm, SpinOp::Sx, SpinOp::Sy]{
+        let config = central_spin_config(CentralSpinFrame::Zeeman, None, 
+            DetectionOp::S(sop), Some(transition), None);
+        let a = objects_from(det_h.clone(), &config);
+        let b = objects_from((det_h.0.clone(), phased.clone()), &config);
+        assert_close(&a.detection, &b.detection, 1e-14, "detection");
+        assert_close(&a.half_pi, &b.half_pi, 1e-14, "pi/2");
+        assert_close(&a.pi, &b.pi, 1e-14, "pi");
+      }
+    }
+
+    // S+ and S- do not connect m = -1 and m = +1, so no phase is defined.
+    let nu = Vector3D::from([0.0, 0.0, 3.0e10]);
+    let tensors = central_spin_tensors(3, nu, None, isotropic_gamma(2.0023),
+        0.0);
+    let mut v = build_central_spin_hamiltonian(&tensors).unwrap().1;
+    let before = v.clone();
+    assert_eq!(fix_transition_phase(&mut v, &[0,2]), 0.0);
+    assert_eq!(v, before);
+  }
+  //----------------------------------------------------------------------------
+  // For Zeeman levels, the resonant parts are the operators themselves for 
+  // S = 1/2, for an electron and for a spin with the opposite sense of
+  // precession, whose upper level is m_S = -1/2.
+  #[test]
+  fn test_resonant_part_of_a_spin_half_is_the_operator(){
+    let g = |values: [f64;3]| Some(TensorSpecifier::Eig(EigSpecifier{
+      values: Some(values), ..EigSpecifier::new()}));
+    let electron = Some(Isotope::Electron);
+    let proton = Some(Isotope::Hydrogen1);
+    // The sign of the Zeeman frequency, the identity, g, and the sign of B_z.
+    for (sign, identity, g_values, field) in [
+      (1.0, electron, [2.0, 2.0, 2.0], 1.0), 
+      (-1.0, electron, [-2.0, -2.0, -2.0], 1.0),
+      (-1.0, electron, [2.0, 2.0, 2.0], -1.0),
+      (-1.0, proton, [5.6, 5.6, 5.6], 1.0),
+      (1.0, proton, [-5.6, -5.6, -5.6], 1.0)]
+    {
+      let nu = Vector3D::from([0.0, 0.0, sign*3.0e10]);
+      let det_h = build_central_spin_hamiltonian(&central_spin_tensors(2, nu,
+            None, isotropic_gamma(2.0023), 0.0)).unwrap();
+      for sop in [SpinOp::Sp, SpinOp::Sm, SpinOp::Sx, SpinOp::Sy]{
+        let mut config = central_spin_config(CentralSpinFrame::Zeeman, None, 
+            DetectionOp::S(sop), Some([0,1]), None);
+        config.central_spin_identity = identity;
+        config.central_spin_g_matrix = g(g_values);
+        config.magnetic_field = Some(Vector3D::from([0.0, 0.0, field]));
+        let o = objects_from(det_h.clone(), &config);
+        assert_close(&o.detection, &get_spin_operator(2, &sop), 1e-15, 
+            &format!("{} {:?} {:?} {}", sop, identity, g_values, field));
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // The elements of D add up to D, those of a Hermitian state with their
+  // conjugates, and each is D_ij |v_i⟩⟨v_j|.
+  #[test]
+  fn test_detection_elements_add_up_to_the_operator(){
+    let c = |re: f64, im: f64| Complex64{re, im};
+    let m = 3;
+    let det_h = build_central_spin_hamiltonian(&mixed_level_tensors(m))
+      .unwrap();
+    let mut mat = CxMat::zeros((m,m));
+    mat[[0,1]] = c(0.3, 0.7);
+    mat[[1,0]] = c(-0.2, 0.1);
+    mat[[1,2]] = c(0.5, 0.0);
+    mat[[2,2]] = c(-1.0, 0.0);
+    // The state, and the levels of the elements in the eigen frame, in which 
+    // the matrix index is 2 - level.
+    let hermitian = CentralSpinPopulation::S(SpinOp::Sz);
+    let not_hermitian = CentralSpinPopulation::S(SpinOp::Sp);
+    for (state, levels) in [(None, vec![[0,0], [1,0], [2,1]]), 
+      (Some(hermitian), vec![[0,0], [1,0], [2,1]]),
+      (Some(not_hermitian), vec![[0,0], [1,0], [2,1], [1,2]])]
+    {
+      for frame in [CentralSpinFrame::Eigen, CentralSpinFrame::Zeeman]{
+        let config = central_spin_config(frame.clone(), state.clone(), 
+            DetectionOp::Matrix(mat.clone()), Some([0,1]), None);
+        let mut spin_ops = ClusterSpinOperators::new(det_h.clone(), &[2], 2, 
+            &config).unwrap();
+        let d = spin_ops.get_detection_operator(2,1).unwrap().clone();
+        let elements = spin_ops.get_detection_elements().to_vec();
+        if frame == CentralSpinFrame::Eigen{
+          assert_eq!(elements.iter().map(|e| e.levels)
+              .collect::<Vec::<[usize;2]>>(), levels);
+        }
+        let mut sum = CxMat::zeros((m,m));
+        let mut size_squared = 0.0;
+        for element in elements.iter(){
+          sum += &element.operator;
+          size_squared += element.relative_size.powi(2);
+          if let Some(ratio) = element.conjugate_ratio{
+            let conjugate = dagger(&element.operator)*ratio;
+            size_squared += (conjugate.norm()/d.norm()).powi(2);
+            sum += &conjugate;
+          }
+          // The rank is 1: D_ij |v_i⟩⟨v_j|.
+          let mut v = det_h.1.clone();
+          fix_transition_phase(&mut v, &[0,1]);
+          let in_levels = dagger(&v).dot(&element.operator).dot(&v);
+          let [i, j] = element.levels;
+          assert!((in_levels.norm() - in_levels[[i,j]].norm()).abs() < 1e-14);
+
+          spin_ops.set_detection_element(element).unwrap();
+          assert_eq!(spin_ops.get_detection_operator(2,2).unwrap(),
+              &kron(&element.operator, &CxMat::eye(2)));
+        }
+        assert_close(&sum, &d, 1e-14, "sum of the elements");
+        assert!((size_squared - 1.0).abs() < 1e-13);
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // The same operator given in the Zeeman frame as D, and in the eigen frame as
+  // W† D W, has the same matrix elements for a field that is tilted from the 
+  // axes, so its signal is the same.
+  #[test]
+  fn test_detection_elements_do_not_depend_on_the_frame(){
+    let m = 3;
+    let det_h = build_central_spin_hamiltonian(&mixed_level_tensors(m))
+      .unwrap();
+    let mut w = det_h.1.clone();
+    fix_transition_phase(&mut w, &[0,1]);
+    let w = w.slice(s![.., ..;-1]).to_owned();
+    let d = spin_x(m) + spin_z(m)*Complex64{re: 0.3, im: 0.0};
+    let operators = |frame: CentralSpinFrame, mat: CxMat|{
+      let config = central_spin_config(frame, 
+          Some(CentralSpinPopulation::Thermal), DetectionOp::Matrix(mat), 
+          Some([0,1]), Some(5.0));
+      ClusterSpinOperators::new(det_h.clone(), &[2], 1, &config).unwrap()
+    };
+    let zeeman = operators(CentralSpinFrame::Zeeman, d.clone());
+    let eigen = operators(CentralSpinFrame::Eigen, 
+        dagger(&w).dot(&d).dot(&w));
+    let (a, b) = (zeeman.get_detection_elements(), 
+        eigen.get_detection_elements());
+    // 3 diagonal elements and 3 pairs.
+    assert_eq!((a.len(), b.len()), (6, 6));
+    for (a, b) in a.iter().zip(b.iter()){
+      assert_eq!(a.levels, b.levels);
+      assert_close(&a.operator, &b.operator, 1e-14, "element");
+      match (a.conjugate_ratio, b.conjugate_ratio){
+        (Some(x), Some(y)) => assert!((x - y).norm() < 1e-12 
+            && (x - ONE).norm() < 1e-12),
+        (x, y) => assert_eq!((x, y), (None, None)),
+      }
+    }
   }
   //----------------------------------------------------------------------------
   // S2-5 (a) and S2-E test (ii), and S2-5 (f): with an anisotropic g, 
@@ -2350,12 +2794,10 @@ mod tests {
         }
         // The π pulse takes level 0 to level 1.
         assert!((in_level_basis(&o.pi)[[1,0]].norm() - 1.0).abs() < 1e-12);
-        let mut v0v1 = CxMat::zeros((3,3));
-        for r in 0..3{
-          for c in 0..3{
-            v0v1[[r,c]] = v[[r,0]]*v[[c,1]].conj();
-          }
-        }
+        // The phase of |v_1⟩ is that of the pulses.
+        let mut v = v.clone();
+        fix_transition_phase(&mut v, &[0,1]);
+        let v0v1 = ket_bra(&v, 0, 1);
         assert_close(&o.detection, &v0v1, 1e-15, "[0, 1] tilted");
       }
     }

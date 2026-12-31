@@ -28,6 +28,30 @@ use rayon::prelude::*;
 use std::path::Path;
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+/// `BatchFiles` names the directories of the batch files of one cluster
+/// correlation expansion: the subdirectory `element_dir` of 
+/// `<orientation_dir>/auxiliary_signals` and of 
+/// `<orientation_dir>/cluster_signals`, or these directories themselves. 
+/// Saved batches are loaded, so the expansions for several matrix elements of 
+/// the detection operator need different subdirectories.
+#[derive(Debug,Clone,Copy,PartialEq)]
+pub struct BatchFiles<'a>{
+  pub orientation_dir: &'a str,
+  pub element_dir: Option<&'a str>,
+}
+impl BatchFiles<'_>{
+  // This function returns the directory of the batch files of type `name`.
+  fn dir(&self, name: &str) -> String{
+    match self.element_dir{
+      Some(element_dir) => format!("{}/{}/{}", self.orientation_dir, name,
+          element_dir),
+      None => format!("{}/{}", self.orientation_dir, name),
+    }
+  }
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// This function calculates the cluster correlation expansion (CCE)
 /// approximation of the echo decay.
 /// The CCE method is developed  in
@@ -37,17 +61,20 @@ use std::path::Path;
 /// W. Yang and R.-B. Liu, “Quantum many-body theory of qubit decoherence
 /// in a finite-size spin bath. II. Ensemble dynamics,” Phys. Rev. B 79, 115320
 /// (2009).
+/// The cluster signals and auxiliary signals are saved in `batch_files_opt`,
+/// if it is not `None` and `config` asks for them. Saved auxiliary signals 
+/// are loaded.
 pub fn calculate_cluster_signals(
     cluster_set: &mut ClusterSet, states: &SpinStates,
     spin_ops: &ClusterSpinOperators,
     tensors: &HamiltonianTensors, config: &Config, 
-    save_path_opt: &Option<String>,structure: &Structure,
+    batch_files_opt: Option<BatchFiles>, structure: &Structure,
     ) -> Result<Vec::<Signal>,CluEError>
 {
 
   
   calculate_auxiliary_signals(cluster_set, states, spin_ops, tensors, config, 
-      save_path_opt,structure)?; 
+      batch_files_opt, structure)?; 
 
 
   let n_tot = config.get_total_number_timesteps();
@@ -79,7 +106,7 @@ fn calculate_auxiliary_signals(
     cluster_set: &mut ClusterSet, states: &SpinStates,
     spin_ops: &ClusterSpinOperators, tensors: &HamiltonianTensors, 
     config: &Config, 
-    save_path_opt: &Option<String>, structure: &Structure,
+    batch_files_opt: Option<BatchFiles>, structure: &Structure,
     ) 
   -> Result<(),CluEError>
 {
@@ -117,9 +144,9 @@ fn calculate_auxiliary_signals(
       let idx = ibatch*batch_size;
 
       // Check for saved data.
-      if let Some(path) = &save_path_opt{
+      if let Some(batch_files) = &batch_files_opt{
         if config.write_auxiliary_signals == Some(true){
-          let load_dir = format!("{}/{}",path, SAVE_DIR_AUXILIARY_SIGNALS);
+          let load_dir = batch_files.dir(SAVE_DIR_AUXILIARY_SIGNALS);
           let aux_filename = format!("{}/cluster_size_{}_batch_{}.csv",
               load_dir, cluster_size,ibatch);
 
@@ -133,8 +160,9 @@ fn calculate_auxiliary_signals(
           // signals are saved too.
           let cluster_signals_missing 
             = config.write_cluster_signals == Some(true)
-            && !Path::new(&format!("{}/{}/cluster_size_{}_batch_{}.csv",
-                  path, SAVE_DIR_CLUSTER_SIGNALS, cluster_size, ibatch))
+            && !Path::new(&format!("{}/cluster_size_{}_batch_{}.csv",
+                  batch_files.dir(SAVE_DIR_CLUSTER_SIGNALS), cluster_size, 
+                  ibatch))
             .exists();
           if !cluster_signals_missing && Path::new(&aux_filename).exists(){
              match load_batch_signals(&mut clusters[cluster_size],
@@ -171,9 +199,9 @@ fn calculate_auxiliary_signals(
       //
 
       // Decide if the cluster signals should be saved.
-      if let Some(path) = &save_path_opt{
+      if let Some(batch_files) = &batch_files_opt{
         if config.write_cluster_signals == Some(true){
-          let save_dir = format!("{}/{}",path, SAVE_DIR_CLUSTER_SIGNALS);
+          let save_dir = batch_files.dir(SAVE_DIR_CLUSTER_SIGNALS);
           match std::fs::create_dir_all(save_dir.clone()){
             Ok(_) => (),
             Err(err) => return Err(CluEError::CannotCreateDir(save_dir,
@@ -191,7 +219,8 @@ fn calculate_auxiliary_signals(
       // from the cluster signals.
       // The empty cluster has no subclusters: its auxiliary signal is its
       // cluster signal (for CCE all ones, times the phase of the rotating
-      // frame in an FID; for gCCE the bare central-spin signal), so it is skipped here but still saved below.
+      // frame in an FID; for gCCE the bare central-spin signal), so it is 
+      // skipped here but still saved below.
       let cluster_range = if cluster_size == 0 { 0..0 } else { 0..n_clusters };
       for iclu in cluster_range.skip(idx).take(batch_size){
         let mut cluster = clusters[cluster_size][iclu].clone();
@@ -262,9 +291,9 @@ fn calculate_auxiliary_signals(
 
 
       // Decide if the auxiliary signals should be saved.
-      if let Some(path) = &save_path_opt{
+      if let Some(batch_files) = &batch_files_opt{
         if config.write_auxiliary_signals == Some(true){
-          let save_dir = format!("{}/{}",path, SAVE_DIR_AUXILIARY_SIGNALS);
+          let save_dir = batch_files.dir(SAVE_DIR_AUXILIARY_SIGNALS);
           match std::fs::create_dir_all(save_dir.clone()){
             Ok(_) => (),
             Err(err) => return Err(CluEError::CannotCreateDir(save_dir,
@@ -378,7 +407,7 @@ mod tests{
     let mut rng = ChaCha20Rng::seed_from_u64(5);
     let states = SpinStates::generate(&mut rng, &tensors,&config).unwrap();
     let order_n_signals = calculate_cluster_signals(&mut cluster_set, &states,
-        &spin_ops, &tensors, &config, &None, &structure).unwrap();
+        &spin_ops, &tensors, &config, None, &structure).unwrap();
 
     let spin_indices = vec![1,2];
 
@@ -439,7 +468,7 @@ mod tests{
 
       let mut cluster_set = find_clusters(&adjacency_list, 2).unwrap();
       let signals = calculate_cluster_signals(&mut cluster_set, &states,
-          &spin_ops, &tensors, &config, &None, &structure).unwrap();
+          &spin_ops, &tensors, &config, None, &structure).unwrap();
 
       assert_eq!(cluster_set.clusters[2].len(), 6);
       for cluster in cluster_set.clusters[2].iter(){
@@ -501,7 +530,7 @@ mod tests{
       // dipole-dipole tensor.
       let mut cluster_set = find_clusters(&adjacency_list, 2).unwrap();
       let order_n_signals = calculate_cluster_signals(&mut cluster_set, 
-          &states, &spin_ops, &tensors, &config, &None, &structure).unwrap();
+          &states, &spin_ops, &tensors, &config, None, &structure).unwrap();
       assert_eq!(order_n_signals.len(), 3);
 
       let ref_signal = evaluate_cluster(&[1,2], &states, &spin_ops, &tensors,
@@ -522,7 +551,7 @@ mod tests{
       // Clusters of three spins are not supported.
       let mut cluster_set = find_clusters(&adjacency_list, 3).unwrap();
       match calculate_cluster_signals(&mut cluster_set, &states, &spin_ops,
-          &tensors, &config, &None, &structure)
+          &tensors, &config, None, &structure)
       {
         Err(CluEError::WrongClusterSizeForAnalyticCCE(name, 3)) 
           => assert_eq!(name, format!("{:?}", method).to_lowercase()),

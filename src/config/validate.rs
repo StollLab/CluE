@@ -1180,11 +1180,14 @@ use {}; the signal {}", method, ignored.join(" and "), signal));
   // the orientations depends on arbitrary choices of the code, and `None` 
   // otherwise (report_audit_norm_1_2.md, F1).
   // Matrices and operator names in the Zeeman frame are fixed in the lab, 
-  // while the ideal pulses are defined by the eigenvectors of the central
-  // spin. If the levels are not Zeeman states, the average depends on the
-  // phases of the eigenvectors (`fix_eigenvector_phases()`) and on the 
-  // rotation about B0, which a field direction does not set. Operators
-  // built from the eigenvectors (level indices, "thermal") are not affected.
+  // while the ideal pulses follow the eigenvectors of the central spin. If 
+  // the levels are not Zeeman states, the average depends on the rotation 
+  // about B0, which a field direction does not set, and for matrix elements
+  // with a level that is not in `transition` also on the phases of the 
+  // eigenvectors (`fix_eigenvector_phases()`). Operators built from the 
+  // eigenvectors (level indices, "thermal") are not affected, and neither are
+  // the detection operators "S+", "S-", "Sx" and "Sy", which keep only their
+  // resonant part (`cluster_operators::resonant_detection_operator()`).
   fn zeeman_frame_warning(&self) -> Option<String>{
     if self.cluster_method != Some(ClusterMethod::GCCE)
       || self.central_spin_frame != Some(CentralSpinFrame::Zeeman)
@@ -1194,10 +1197,11 @@ use {}; the signal {}", method, ignored.join(" and "), signal));
     }
 
     let mut lab_operators = Vec::<&str>::with_capacity(2);
-    if let Some(DetectionOp::Matrix(_)) | Some(DetectionOp::S(_))
-      = &self.detection_operator
-    {
-      lab_operators.push("central_spin.detection_operator");
+    match &self.detection_operator{
+      Some(DetectionOp::S(sop)) if sop.is_transverse() => (),
+      Some(DetectionOp::Matrix(_)) | Some(DetectionOp::S(_)) 
+        => lab_operators.push("central_spin.detection_operator"),
+      Some(DetectionOp::Transition(..)) | None => (),
     }
     if let Some(CentralSpinPopulation::Matrix(_)) 
       | Some(CentralSpinPopulation::S(_)) = &self.central_spin_population
@@ -1223,10 +1227,11 @@ central_spin.transition = [{}, {}]", j, i, i, j),
 central_spin.transition = [i, j]".to_string(),
     };
     Some(format!("the average over the orientations depends on arbitrary \
-choices of the code, the phases of the central-spin eigenvectors and the \
-rotation angle about the magnetic field, and can be wrong by as much as the \
+choices of the code, the rotation angle about the magnetic field and the \
+phases of the central-spin eigenvectors, and can be wrong by as much as the \
 signal: {} given as a matrix or an operator name with central_spin.frame = \
-\"{}\", and {}. Level indices and \"{}\" are not affected: use {}, and \
+\"{}\", and {}. Level indices, \"{}\", and the detection operators \"S+\", \
+\"S-\", \"Sx\" and \"Sy\" are not affected: use {} or one of these names, and \
 central_spin.density_matrix = \"{}\"", 
           lab_operators.join(" and "), KEY_CENTRAL_SPIN_FRAME_ZEEMAN, 
           mixed_levels, KEY_DENSITY_MATRIX_THERMAL, detect, 
@@ -1242,6 +1247,27 @@ central_spin.density_matrix = \"{}\"",
       Some(OrientationAveraging::Random(n)) => *n > 1,
       None => false,
     }
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns `true` if the central spin precesses in the same 
+  /// sense as a free electron in a field along +z, so that the upper of two 
+  /// Zeeman levels has the larger m_S. The sign is that of the Zeeman energy
+  /// averaged over all directions of the field, tr(g)/3 μ B_z, so it does not
+  /// depend on the orientation. If it is zero, the electron is assumed.
+  pub(crate) fn central_spin_precesses_like_an_electron(&self) -> bool{
+    let trace_g = match &self.central_spin_g_matrix{
+      Some(TensorSpecifier::Eig(specifier)) => match specifier.values{
+        Some(values) => values.iter().sum::<f64>(),
+        None => 1.0,
+      },
+      Some(TensorSpecifier::SymmetricTensor3D(g)) => g.trace(),
+      Some(TensorSpecifier::Unspecified) | None => 1.0,
+    };
+    let is_electron = matches!(self.central_spin_identity, 
+        Some(Isotope::Electron) | None);
+    let mu = if is_electron {1.0} else {-1.0};
+    let b_z = self.magnetic_field.as_ref().map_or(1.0, |b| b.z());
+    mu*trace_g*b_z >= 0.0
   }
   //----------------------------------------------------------------------------
   // This function returns the ratio of the largest to the smallest absolute 
@@ -2458,12 +2484,13 @@ the orientations depends on arbitrary choices")).count()
     let zeeman = "frame = \"zeeman\"";
     let axes = "g_matrix.axes = {x = [1.0,0.0,0.0], y = [0.0,1.0,0.0]}";
     let g = |values: &str| format!("g_matrix.values = {}\n{}", values, axes);
-    let s_plus = "detection_operator = \"S+\"";
+    // A lab operator other than S+, S-, Sx, and Sy.
+    let s_z = "detection_operator = \"Sz\"";
     let triplet = "multiplicity = 3\ntransition = [0, 1]";
-    let s1 = format!("{}\n{}", triplet, s_plus);
+    let s1 = format!("{}\n{}", triplet, s_z);
 
     // Inputs that warn.
-    let s_half = |g: &str| format!("{}\n{}", s_plus, g);
+    let s_half = |g: &str| format!("{}\n{}", s_z, g);
     let rho = "density_matrix = [[0.0,0.0],[0.0,1.0]]";
     for spin in [s1.clone(), 
       s_half(&g("[1.0, 1.0, 6.0]")), s_half(&g("[-2.0, 2.0, 2.3]")),
@@ -2495,11 +2522,24 @@ the orientations depends on arbitrary choices")).count()
     for spin in [format!("{}\ndetection_operator = [1, 0]", triplet),
       format!("{}\ndetection_operator = [1, 0]\ndensity_matrix = \
 \"thermal\"", triplet),
-      s_plus.to_string(), s_half(&g("[-2.0, 2.0, 2.1]")),
+      s_z.to_string(), s_half(&g("[-2.0, 2.0, 2.1]")),
       s_half("g_matrix = [2.0, 0.05, 0.0, 2.0, 0.0, 2.0]")]
     {
       assert_eq!(number_warnings(&spin, lebedev, zeeman, "gcce"), 0, "{}", 
           spin);
+    }
+    // The resonant part of S+, S-, Sx, and Sy does not depend on the choices, 
+    // but a density matrix that is given in the lab does.
+    for name in ["S+", "S-", "Sx", "Sy"]{
+      let detect = format!("detection_operator = \"{}\"\n{}", name, 
+          g("[1.0, 1.0, 6.0]"));
+      for (spin, expected) in [(detect.clone(), 0),
+        (format!("{}\ndetection_operator = \"{}\"", triplet, name), 0),
+        (format!("{}\n{}", detect, rho), 1)]
+      {
+        assert_eq!(number_warnings(&spin, lebedev, zeeman, "gcce"), expected, 
+            "{}", spin);
+      }
     }
   }
   //----------------------------------------------------------------------------

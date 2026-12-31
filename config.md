@@ -6,9 +6,9 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `83d4136` ("gCCE signal no longer auto-normalized", branch `dev`, crate
-> version `1.0.0-dev`), with the uncommitted changes of steps 3, 4, and 4_audit of
-> `plan_norm.md` (scale of `cce` signals, unpolarized part of ρ_S) included. Keys, defaults, or behavior
+> `44b2881` ("scale cce to match gcce", branch `dev`, crate
+> version `1.0.0-dev`), with the uncommitted changes of step 5 of
+> `plan_norm.md` (`gcce` for each matrix element of `detection_operator`) included. Keys, defaults, or behavior
 > added or changed after that are not covered.
 
 The sources of truth are:
@@ -513,7 +513,7 @@ infer_bonds.metal_radii = "high-spin"
 | `detection_operator` | `[i, j]`, matrix, or spin-operator name | none | Detected observable; **required for `gcce`**. `[i, j]` (integers): \|v_i⟩⟨v_j\| between energy levels i and j (0 = ground). A matrix (m×m, floats or complex, section 15). A name: `"Sx"`, `"Sy"`, `"Sz"`, `"S+"`, `"S-"`, `"S^2"` (or lower-case `s`). Example: `[[0.0, 0.0], [1.0, 0.0]]`. Used only by `gcce`; `cce` ignores it (a run prints a warning) and returns the coherence \|v_j⟩⟨v_i\| of `transition = [i, j]` for every pulse sequence. With a thermal central-spin state, `gcce` has the same scale (section 13) with `[j, i]` for `transition = [i, j]`, or, for multiplicity 2 and `transition = [0, 1]`, with `"S+"` in the eigen frame. |
 | `density_matrix` | matrix, `"thermal"`, or spin-operator name | none | Initial central-spin state ρ_S for `gcce`. `"thermal"` (requires `conditions.temperature`) is exp(−βH_S)/Z. A name is the matrix of that spin operator. Used only by `gcce` (`cce` ignores it, and a run prints a warning); see section 16 for when it is required, and `drop_unpolarized_density_matrix` for the part that is subtracted. |
 | `drop_unpolarized_density_matrix` | bool | `true` | `gcce` only: subtract the unpolarized part of the central-spin state, Tr(ρ_S)/(2S+1)·1. See "The unpolarized part of the density matrix" below. |
-| `frame` | `"eigen"` or `"zeeman"` | `"eigen"` | Basis in which the matrices and operator names of `density_matrix` and `detection_operator` are read. `"zeeman"`: index i is \|m_S = S − i⟩. `"eigen"`: eigenbasis of the central-spin Hamiltonian at each orientation, in descending energy (index i is level m−1−i, ground state bottom-right). Level indices (`transition`, `detection_operator = [i, j]`) name energy levels in both frames, and `"thermal"` does not depend on the frame. For an electron whose eigenstates are its Zeeman states, both frames are identical. For averages over orientations, see "`frame` and orientation averages" below. |
+| `frame` | `"eigen"` or `"zeeman"` | `"eigen"` | Basis in which the matrices and operator names of `density_matrix` and `detection_operator` are read. `"zeeman"`: index i is \|m_S = S − i⟩. (The names `"S+"`, `"S-"`, `"Sx"`, and `"Sy"` of `detection_operator` keep only their resonant part, see below.) `"eigen"`: eigenbasis of the central-spin Hamiltonian at each orientation, in descending energy (index i is level m−1−i, ground state bottom-right). Level indices (`transition`, `detection_operator = [i, j]`) name energy levels in both frames, and `"thermal"` does not depend on the frame. For an electron whose eigenstates are its Zeeman states, both frames are identical. For averages over orientations, see "`frame` and orientation averages" below. |
 | `weight_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation from 1 of the sum of the weights of a `position` distribution or of group-centroid sites; weights within tolerance are renormalized (a message is printed if the change exceeds rounding), otherwise it is an error. |
 | `max_spherical_tensor_rank` | non-negative integer | `0` | Highest rank k of the spherical/Stevens tensor terms (section 15) included in the Hamiltonian. Applies to the central spin **and the bath spins**. With the default 0, rank-2/4/6 coefficients are ignored. |
 
@@ -554,26 +554,73 @@ amplitude (section 13) use the same rule.
 change their signals. A run prints a warning if the key is `false`, or if
 `detection_operator` or `density_matrix` is set, with one of these methods.
 
+### Matrix elements of `detection_operator`
+
+The cluster correlation expansion is a product, and only a single matrix element of
+the central spin is a product over independent bath spins. `gcce` therefore writes D
+as D = Σ_ij D_ij |v_i⟩⟨v_j| in the energy levels v_i of the bare central spin at each
+orientation, makes one expansion for each element with D_ij ≠ 0, and sums the
+signals before the average over orientations.
+
+- `[i, j]`, and `"S+"` or `"S-"` with S = 1/2 in the eigen frame, have one element.
+  `"Sx"` and `"Sy"` have two, D_ij and D_ji. If `density_matrix` is Hermitian (or
+  not set), their signals are complex conjugates, so they need one calculation. A general
+  matrix needs up to 3 for S = 1/2 and up to m(m+1)/2 for m levels, and the run
+  takes that many times longer.
+- An element **without a signal of the central spin alone**, at any time point, is
+  left out, since its expansion is undefined (every cluster signal is divided by
+  that of the empty cluster). A run prints a warning that names the levels. For example, π/2 on
+  `transition = [0, 1]` gives no signal in the element `[2, 1]` of `"S+"` for S = 1.
+  This is exact unless the bath mixes the levels: with a nitroxide ¹⁴N in the bath (A_zz =
+  101 MHz, 1.2 T, D = 15 GHz), up to 4e-3 of the amplitude was missing, and up to 7e-4 without
+  it. If no element is left, the signal is zero.
+
+### `"S+"`, `"S-"`, `"Sx"`, and `"Sy"` in the Zeeman frame
+
+With `frame = "zeeman"`, these names of `detection_operator` stand for what a
+spectrometer detects after down-conversion: only the **resonant part** for the two
+levels of `transition`, u (upper) and l (lower).
+
+- `"S+"` is s·|v_u⟩⟨v_l| for an electron, where s is the larger of |⟨v_u|S₊|v_l⟩| and
+  |⟨v_u|S₋|v_l⟩| at each orientation. The other element, |v_l⟩⟨v_u|, turns in the opposite
+  sense and is left out, and so are elements with other levels.
+- If the central spin precesses in the opposite sense, `"S+"` is s·|v_l⟩⟨v_u|. This is the case if
+  the sum of the principal g values, the field, and the sign of the magneton (negative
+  for an electron, positive for a nucleus) together give the opposite sign. The choice
+  is the same at every orientation.
+- `"S-"` is the adjoint of `"S+"`, `"Sx"` = (`"S+"` + `"S-"`)/2, and
+  `"Sy"` = (`"S+"` − `"S-"`)/(2i).
+- The phase of the ideal pulses is chosen so that ⟨v_u|S₊|v_l⟩ or ⟨v_u|S₋|v_l⟩, the larger one,
+  is real and positive. This holds in both frames.
+- For S = 1/2 and levels that are Zeeman states, nothing is left out.
+
+**Matrices, `"Sz"`, `"S^2"`, and `density_matrix` are used as written.** A matrix equal to S₊, such as
+`[[0.0, 1.0], [0.0, 0.0]]`, can therefore give another signal than `"S+"` in the Zeeman frame.
+
 ### `frame` and orientation averages
 
 With `method = "gcce"` and `frame = "zeeman"`, an average over orientations can
-depend on two **arbitrary choices of the code**: the phases of the eigenvectors of
-the central spin, which define the phase of the ideal pulses, and the rotation
-angle about B₀, which a field direction in `[orientations]` does not set. Matrices
-and operator names are fixed in the lab in this frame, so these choices change
-their matrix elements between the levels, and the error can be as large as the
+depend on two **arbitrary choices of the code**: the rotation angle about B₀, which
+a field direction in `[orientations]` does not set, and, for matrix elements with a
+level that is not in `transition`, the phases of the eigenvectors of the central
+spin. Matrices and operator names are fixed in the lab in this frame, so these
+choices change their matrix elements between the levels, and the error can be as large as the
 signal. This happens if the levels are not Zeeman states. A run prints a warning
 if all of these hold:
 
 - `method = "gcce"`, `frame = "zeeman"`, and more than one orientation;
-- `detection_operator` or `density_matrix` is a matrix or an operator name;
+- `detection_operator` is a matrix, `"Sz"`, or `"S^2"`, or `density_matrix` is a
+  matrix or an operator name;
 - `multiplicity` > 2, or the ratio of the largest to the smallest absolute
   principal value of `g_matrix` is above 1.1. (Below that, averages of the
   zero-delay amplitude change by less than about 6e-4 for S = 1/2.)
 
-Level indices and `"thermal"` are not affected: use
+Level indices, `"thermal"`, and the detection operators `"S+"`, `"S-"`, `"Sx"`, and
+`"Sy"` are not affected: use one of these names, or
 `detection_operator = [j, i]` for `transition = [i, j]`, and
-`density_matrix = "thermal"`.
+`density_matrix = "thermal"`. The names keep how strongly each orientation couples to
+the detector, and level indices do not. (A change of up to about 1e-4 of the
+amplitude can remain, since the bath mixes the levels; it decreases with the field.)
 
 The default frame, `"eigen"`, is not affected either, since its operators are built
 from the same eigenvectors as the pulses. Such an operator has the same matrix
@@ -951,6 +998,15 @@ For `cce`, a is in `signal.csv` and `sans_spin_signals.csv`, but not in
 `cluster_signals`, `auxiliary_signals`, and `methyl_partitions`, whose empty
 cluster starts at 1. For `gcce`, the empty cluster holds it in these files.
 
+**Several matrix elements of `detection_operator`** (`gcce`; section 5). If more
+than one expansion is made at an orientation, `auxiliary_signals/` and `cluster_signals/`
+have one subdirectory `element_<i>_<j>/` for each, with the energy levels i and j, and the
+empty cluster holds D_ij. The element (j, i) of a pair that needs one calculation has no
+files. `signal.csv` and `sans_spin_signals.csv` are sums over the elements. In
+`methyl_partitions/`, the partition with the empty cluster (`bath`) is a sum as well; the
+others, which are ratios that start at 1, are averages weighted by the signals of the
+empty cluster.
+
 `zero_delay.csv` holds the reference for normalized signals in one row:
 
 | Column | Meaning |
@@ -966,8 +1022,9 @@ if the sequence has fixed delays; a signal divided by its first point would
 lose the decay during a fixed delay.
 
 If a of the averaged signal counts as zero, the signal is saved as it is and a
-warning is printed. Such a signal cannot be normalized. For `gcce`, its values can
-be meaningless or NaN if the empty cluster has no signal at any time. For `cce`
+warning is printed. Such a signal cannot be normalized. For `gcce`, it is
+zero if the central spin has no signal without a bath at any time (section 5, "Matrix elements of
+`detection_operator`"). For `cce`
 with a temperature, all signals are then zero, for example with
 `magnetic_field = 0`, where the two levels of `transition` have equal populations.
 Without `conditions.temperature`, `cce` signals start at 1, but the bath is then at

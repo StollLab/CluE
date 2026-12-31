@@ -15,6 +15,7 @@ use crate::config::{
   SAVE_FILE_CENTRAL_SPIN_COOR,
   SAVE_FILE_ROTORS,
   SAVE_FILE_METHYL_PARTITIONS,
+  SAVE_DIR_ELEMENT_PREFIX,
   SAVE_DIR_ORIENTATION_PREFIX,
   SAVE_FILE_ORIENTATIONS,
   SAVE_FILE_PRIMARY_CELL_PDB,
@@ -22,6 +23,7 @@ use crate::config::{
   SAVE_FILE_TENSORS,
 };
 use crate::CluEError;
+use crate::cluster_methods::cce::gcce;
 use crate::cluster::methyl_clusters::partition_cluster_set_by_exchange_groups;
 use crate::cluster::{
   cluster_set::ClusterSet, 
@@ -42,7 +44,7 @@ use crate::signal::{
   TauAxes,
   load_csv_to_vec_signals,
   write_vec_signals,
-  cluster_signals::calculate_cluster_signals,
+  cluster_signals::{BatchFiles,calculate_cluster_signals},
   decoherence_time::report_decoherence_time,
   zero_delay::{
     ZeroDelay,
@@ -68,7 +70,7 @@ use crate::quantum::{
     mean_resonance_frequency,
     resonance_frequency,
   },
-  cluster_operators::ClusterSpinOperators,
+  cluster_operators::{ClusterSpinOperators,DetectionElement},
   spin_states::SpinStates,
 };
 use crate::math;
@@ -76,6 +78,7 @@ use crate::space_3d::UnitSpherePoint;
 
 use num_complex::Complex64;
 use ndarray::{Array1,Array2};
+use std::collections::BTreeMap;
 type CxMat = Array2::<Complex64>;
 use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
 
@@ -423,11 +426,14 @@ fn calculate_structure_signal(seed: u64, config: &Config,
       None => {
         output.begin_orientation(s_idx, k, iori)?;
         let mut ori_rng = ChaCha20Rng::seed_from_u64(orientation_seeds[iori]);
-        let ori_result = calculate_signal_at_orientation(&mut ori_rng, rot_dir,
+        let (signals, zero_delay, warning) = calculate_signal_at_orientation(&mut ori_rng, rot_dir,
             &mut spin_ops,tensors.clone(), rotating_frame_frequency, 
             &structure,config, &ori_name, &ori_path_opt, tau_axes)?;
         output.finish_orientation(s_idx, k, iori, &ori_path_opt)?;
-        ori_result
+        if let Some(warning) = warning{
+          output.warn_once(warning);
+        }
+        (signals, zero_delay)
       },
     };
 
@@ -564,7 +570,7 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
     mut tensors: HamiltonianTensors, rotating_frame_frequency: Option<f64>,
     structure: &Structure, config: &Config, save_dir: &str, save_path_opt: &Option<String>,
     tau_axes: &TauAxes)
-  -> Result<(Vec::<Signal>,ZeroDelay),CluEError>
+  -> Result<(Vec::<Signal>,ZeroDelay,Option<String>),CluEError>
 {
 
   // Rotate the coupling tensor to the specified orientation.
@@ -687,27 +693,96 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   }
 
 
-  // Calculate cluster signals.
-  let mut order_n_signals = match &config.cluster_method{
-    //Some(ClusterMethod::AnalyticRestricted2CCE) => 
-    //  calculate_analytic_restricted_2cluster_signals(&mut cluster_set, &tensors,
-    //      config,&save_path_opt,structure)?,
-    Some(_cce) => {
-      calculate_cluster_signals(&mut cluster_set, &states, &*spin_ops, &tensors, 
-          config,save_path_opt,structure)?
-    },
-    None => return Err(CluEError::NoClusterMethod)
+  // The gCCE is made for each matrix element of the detection operator, and
+  // the signals are summed (`DetectionElement`). The elements are those of this 
+  // orientation, so they are summed before the average. The other methods have 
+  // one coherence, `None` here.
+  let (elements, warning) = if is_gcce{
+    let (elements, undefined) = split_elements_without_bare_signal(spin_ops, 
+        &states, &tensors, &zero_delay, config)?;
+    (elements.into_iter().map(Some).collect::<Vec::<Option<DetectionElement>>>(),
+     undefined_elements_warning(&undefined))
+  }else{
+    (vec![None], None)
   };
+  let has_several_elements = elements.len() > 1;
 
-  // The CCE product starts at 1. The amplitude of the central spin is the 
-  // same for every cluster, so it multiplies the signal of each order once,
-  // as in the gCCE product (report_norm.md, 16.2). It depends on the
-  // orientation, so it must enter before the average. It is 1 without a 
-  // temperature.
-  if config.cluster_method == Some(ClusterMethod::CCE){
-    for signal in order_n_signals.iter_mut(){
-      signal.scale_mut(zero_delay.amplitude);
+  let n_tot = config.get_total_number_timesteps();
+  let mut order_n_signals = Vec::<Signal>::new();
+  let mut sans_spin_signals = Vec::<Signal>::new();
+  let mut methyl_partitions = MethylPartitions::new(has_several_elements
+      || elements.iter().flatten().any(|e| e.conjugate_ratio.is_some()), n_tot);
+  let save_sans_spin_signals = save_path_opt.is_some() 
+    && config.write_sans_spin_signals == Some(true);
+  let save_methyl_partitions = save_path_opt.is_some() 
+    && config.write_methyl_partitions == Some(true);
+
+  let number_elements = elements.len();
+  for (ielement, element) in elements.into_iter().enumerate(){
+    // Each element needs clusters without signals. The last one can take them.
+    let mut clusters = if ielement + 1 < number_elements{
+      cluster_set.clone()
+    }else{
+      std::mem::replace(&mut cluster_set, ClusterSet::from(Vec::new()))
+    };
+
+    // Batch files are loaded if they exist, so each element has its own.
+    let mut element_dir: Option<String> = None;
+    if let Some(element) = &element{
+      spin_ops.set_detection_element(element)?;
+      if has_several_elements{
+        let [i, j] = element.levels;
+        element_dir = Some(format!("{}{}_{}", SAVE_DIR_ELEMENT_PREFIX, i, j));
+      }
     }
+
+    let batch_files = save_path_opt.as_ref().map(|path| BatchFiles{
+      orientation_dir: path,
+      element_dir: element_dir.as_deref(),
+    });
+
+    // Calculate cluster signals.
+    let mut signals = calculate_cluster_signals(&mut clusters, &states, 
+        &*spin_ops, &tensors, config, batch_files, structure)?;
+
+    // The CCE product starts at 1. The amplitude of the central spin is the 
+    // same for every cluster, so it multiplies the signal of each order once,
+    // as in the gCCE product (report_norm.md, 16.2). It depends on the
+    // orientation, so it must enter before the average. It is 1 without a 
+    // temperature.
+    if config.cluster_method == Some(ClusterMethod::CCE){
+      for signal in signals.iter_mut(){
+        signal.scale_mut(zero_delay.amplitude);
+      }
+    }
+
+    // The contribution of the element, and of its conjugate, to a sum.
+    let contribution = |signal: Signal| match &element{
+      Some(element) => element.add_conjugate(signal),
+      None => signal,
+    };
+
+    if save_sans_spin_signals{
+      // The reference is the full signal, of order max_cluster_size.
+      let sans_spin = calculate_sans_spin_signals(&signals[max_cluster_size],
+          &clusters, structure, config)?;
+      add_signals(&mut sans_spin_signals, 
+          sans_spin.into_iter().map(&contribution).collect());
+    }
+    if save_methyl_partitions{
+      // The empty cluster is that of order 0.
+      let partitions = calculate_methyl_partitions(clusters, structure, 
+          config)?;
+      methyl_partitions.add(partitions, &signals[0], contribution);
+    }
+    add_signals(&mut order_n_signals, 
+        signals.into_iter().map(&contribution).collect());
+  }
+
+  // Without any element, the signal is zero.
+  if number_elements == 0{
+    order_n_signals = vec![Signal::zeros(n_tot); max_cluster_size + 1];
+    sans_spin_signals = vec![Signal::zeros(n_tot); structure.number_active()];
   }
 
   if let Some(save_dir) =  &save_path_opt{
@@ -722,36 +797,82 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
           &format!("{}/{}", save_dir, ZERO_DELAY_FILE))?;
     }
 
-    if config.write_sans_spin_signals == Some(true){
+    if save_sans_spin_signals{
       let save_path = format!("{}/{}.csv",save_dir,
           SAVE_FILE_SANS_SPIN_SIGNALS);
-
-      // The reference is the full signal, of order max_cluster_size.
-      caculate_sans_spin_signals(&order_n_signals[max_cluster_size],
-        &cluster_set, structure, config, &save_path, tau_axes)?;
+      write_sans_spin_signals(&sans_spin_signals, structure, &save_path, 
+          tau_axes)?;
     }
 
-
-    if config.write_methyl_partitions == Some(true){
+    if save_methyl_partitions{
       let save_path = format!("{}/{}",save_dir,SAVE_FILE_METHYL_PARTITIONS);
-      
-      calculate_methyl_partition_cce(cluster_set, structure, config, 
-          &save_path, tau_axes)?;
+      methyl_partitions.write(&save_path, tau_axes)?;
     }
   }
 
-  Ok((order_n_signals, zero_delay))
+  Ok((order_n_signals, zero_delay, warning))
 } 
+//------------------------------------------------------------------------------
+// This function adds `signals` to `sums`, which is empty at first.
+fn add_signals(sums: &mut Vec::<Signal>, signals: Vec::<Signal>){
+  if sums.is_empty(){
+    *sums = signals;
+    return;
+  }
+  for (sum, signal) in sums.iter_mut().zip(signals.iter()){
+    *sum = &*sum + signal;
+  }
+}
+//------------------------------------------------------------------------------
+// This function returns the elements of the detection operator at the current
+// orientation in two lists: those with a signal of the bare central spin, and
+// those without one at any time point. 
+// The signal of every cluster is divided by that of the empty cluster, so the
+// CCE of the second list is undefined (plan_norm.md, Q8). A signal counts as
+// zero below the tolerance of the zero-delay amplitude, multiplied by the size
+// of the element.
+fn split_elements_without_bare_signal(spin_ops: &mut ClusterSpinOperators, 
+    states: &SpinStates, tensors: &HamiltonianTensors, zero_delay: &ZeroDelay,
+    config: &Config) 
+  -> Result<(Vec::<DetectionElement>,Vec::<DetectionElement>),CluEError>
+{
+  let mut defined = Vec::<DetectionElement>::new();
+  let mut undefined = Vec::<DetectionElement>::new();
+  for element in spin_ops.get_detection_elements().to_vec(){
+    spin_ops.set_detection_element(&element)?;
+    let Some(signal) = gcce(&[], states, spin_ops, tensors, config)? else{
+      return Err(CluEError::ClusterHasNoSignal("[]".to_string()));
+    };
+    let max = signal.data.iter().map(|v| v.norm()).fold(0.0, f64::max);
+    if max > zero_delay.tolerance*element.relative_size{
+      defined.push(element);
+    }else{
+      undefined.push(element);
+    }
+  }
+  Ok((defined, undefined))
+}
+//------------------------------------------------------------------------------
+// This function returns a warning about the elements of the detection operator
+// that are left out, or `None` if there are none.
+fn undefined_elements_warning(elements: &[DetectionElement]) -> Option<String>{
+  if elements.is_empty(){
+    return None;
+  }
+  let labels = elements.iter().map(|element| element.label())
+    .collect::<Vec::<String>>().join(", ");
+  Some(format!("the matrix elements {} of central_spin.detection_operator \
+(between energy levels, 0 = ground state) have no signal without a bath, so \
+their cluster correlation expansion is undefined, and they are left out. This \
+is exact unless the bath mixes the levels of the central spin", labels))
+}
 //------------------------------------------------------------------------------
 // For each active spin in structure, this function calculates the signal,
 // where the spin is dropped: `ref_signal` (the full signal) divided by the
 // product of the auxiliary signals of the clusters that contain the spin.
-// Column `sans_<i>` is the spin with reference index i, the `index` column
-// of bath.csv.
-fn caculate_sans_spin_signals(ref_signal: &Signal,
-    cluster_set: &ClusterSet, structure: &Structure, config: &Config, 
-    save_path: &str, tau_axes: &TauAxes)
-  -> Result<(),CluEError>
+fn calculate_sans_spin_signals(ref_signal: &Signal,
+    cluster_set: &ClusterSet, structure: &Structure, config: &Config)
+  -> Result<Vec::<Signal>,CluEError>
 {
   
   let mut spin_signals 
@@ -760,7 +881,15 @@ fn caculate_sans_spin_signals(ref_signal: &Signal,
   for sig in spin_signals.iter_mut(){
     *sig = ref_signal / sig;
   }
-
+  Ok(spin_signals)
+}
+//------------------------------------------------------------------------------
+// This function writes the signals of `calculate_sans_spin_signals()`. 
+// Column `sans_<i>` is the spin with reference index i, the `index` column
+// of bath.csv.
+fn write_sans_spin_signals(spin_signals: &[Signal], structure: &Structure,
+    save_path: &str, tau_axes: &TauAxes) -> Result<(),CluEError>
+{
   let mut headers = Vec::<String>::with_capacity(spin_signals.len());
   for (idx,particle) in structure.bath_particles.iter().enumerate(){
     if particle.active{
@@ -769,7 +898,7 @@ fn caculate_sans_spin_signals(ref_signal: &Signal,
     }
   }
 
-  write_vec_signals(tau_axes,&spin_signals,headers,save_path)
+  write_vec_signals(tau_axes,spin_signals,headers,save_path)
 }
 //------------------------------------------------------------------------------
 // For each active spin in structure, this function calculates the product of
@@ -823,18 +952,13 @@ fn caculate_bath_spin_contributions(
   Ok(spin_contributions)
 }
 //------------------------------------------------------------------------------
-// This function partition the auxiliary signals by which methyl groups
-// contribute to them and saves the partitions to csv files.
-fn calculate_methyl_partition_cce(
-    cluster_set: ClusterSet, structure: &Structure, config: &Config, 
-    save_path: &str, tau_axes: &TauAxes)
-  -> Result<(),CluEError>
+// This function returns, for each methyl partition (the methyl groups that
+// contribute to a cluster), the product of the auxiliary signals of its 
+// clusters, and whether the partition holds the empty cluster.
+fn calculate_methyl_partitions(cluster_set: ClusterSet, structure: &Structure, 
+    config: &Config) -> Result<BTreeMap::<String,(Signal,bool)>,CluEError>
 {
-  match std::fs::create_dir_all(save_path){
-    Ok(_) => (),
-    Err(err) => return Err(CluEError::CannotCreateDir(save_path.to_string(),
-          err.to_string())),
-  }
+  let mut partitions = BTreeMap::<String,(Signal,bool)>::new();
 
   if let Some(exchange_group_manager) = &structure.exchange_groups{
 
@@ -855,15 +979,79 @@ fn calculate_methyl_partition_cce(
         }
       }
 
-      let part_save_path = format!("{}/{}.csv",
-          save_path,key_name);
-      part_signal.write_to_csv(tau_axes, &part_save_path)?;
+      let has_empty_cluster = value_cluster_set.clusters.first()
+        .is_some_and(|clusters| !clusters.is_empty());
+      partitions.insert(key_name.clone(), (part_signal, has_empty_cluster));
     }
   }
 
-  //let signal = do_cluster_correlation_expansion_product(&cluster_set,config)?;
-  Ok(())
+  Ok(partitions)
 } 
+//------------------------------------------------------------------------------
+// `MethylPartitions` holds the signals of the methyl partitions, summed over
+// the elements e of the detection operator.
+// The product P_e of the auxiliary signals of a partition contains the signal
+// E_e of the empty cluster only if the partition holds this cluster. The other
+// products are ratios that start at 1. If `is_weighted`, their sum is 
+// Σ_e E_e P_e/Σ_e E_e, which starts at 1 as well. For one element without a 
+// conjugate, this is P_e, and no weights are needed.
+struct MethylPartitions{
+  is_weighted: bool,
+  partitions: BTreeMap::<String,(Signal,bool)>,
+  // Σ_e E_e.
+  bare_signal: Signal,
+}
+impl MethylPartitions{
+  //----------------------------------------------------------------------------
+  fn new(is_weighted: bool, n_tot: usize) -> Self{
+    MethylPartitions{
+      is_weighted,
+      partitions: BTreeMap::new(),
+      bare_signal: Signal::zeros(n_tot),
+    }
+  }
+  //----------------------------------------------------------------------------
+  // This function adds the partitions of an element with the signal 
+  // `bare_signal` of the empty cluster. `contribution` adds the signal of the
+  // conjugate element, if there is one.
+  fn add(&mut self, partitions: BTreeMap::<String,(Signal,bool)>, 
+      bare_signal: &Signal, contribution: impl Fn(Signal) -> Signal)
+  {
+    self.bare_signal = &self.bare_signal + &contribution(bare_signal.clone());
+    for (key, (product, has_empty_cluster)) in partitions{
+      let term = if self.is_weighted && !has_empty_cluster{
+        contribution(&product * bare_signal)
+      }else{
+        contribution(product)
+      };
+      match self.partitions.get_mut(&key){
+        Some((sum, _)) => *sum = &*sum + &term,
+        None => {
+          self.partitions.insert(key, (term, has_empty_cluster));
+        },
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // This function writes one file per partition to the directory `save_path`.
+  fn write(&self, save_path: &str, tau_axes: &TauAxes) -> Result<(),CluEError>
+  {
+    if let Err(err) = std::fs::create_dir_all(save_path){
+      return Err(CluEError::CannotCreateDir(save_path.to_string(),
+            err.to_string()));
+    }
+    for (key, (sum, has_empty_cluster)) in self.partitions.iter(){
+      let filename = format!("{}/{}.csv", save_path, key);
+      if self.is_weighted && !has_empty_cluster{
+        (sum / &self.bare_signal).write_to_csv(tau_axes, &filename)?;
+      }else{
+        sum.write_to_csv(tau_axes, &filename)?;
+      }
+    }
+    Ok(())
+  }
+  //----------------------------------------------------------------------------
+}
 //------------------------------------------------------------------------------
 // This function writes the files of the directory of structure `s_idx` 
 // (`output_manifest::structure_outputs()`), built as `structure`, and 

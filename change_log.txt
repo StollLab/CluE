@@ -19,6 +19,11 @@ NOTE:
   names.
 
 ADDED:
+  A warning for gCCE if matrix elements of central_spin.detection_operator are
+  left out, since the central spin alone has no signal in them, so that their 
+  cluster correlation expansion is undefined. Before, they gave arbitrary or
+  NaN values, or were part of one sum with the other elements.
+
   The key central_spin.drop_unpolarized_density_matrix (plan_norm.md): with
   true (default), gCCE subtracts the unpolarized part of the initial state of
   the central spin, rho_S - Tr(rho_S)/(2S+1), for every form of 
@@ -502,6 +507,28 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  gCCE makes one cluster correlation expansion for each matrix element of
+  central_spin.detection_operator between the energy levels of the central
+  spin, and sums the signals (plan_norm.md, step 5). Before, one product of 
+  the summed signals was made, which is wrong for sampled bath states, for 
+  example for "Sx". Signals of [i, j], and of "S+" and "S-" for S = 1/2 in the
+  eigen frame, do not change. With several elements, auxiliary_signals and 
+  cluster_signals have one subdirectory element_<i>_<j> for each.
+
+  In the Zeeman frame, the detection operators "S+", "S-", "Sx" and "Sy" keep
+  only the resonant part for central_spin.transition, as a spectrometer does
+  after down-conversion, and the phase of the ideal pulses follows S+ or S-. 
+  Averages over orientations no longer depend on the rotation angle about the
+  field, which the code chose, or on the phases of the eigenvectors. Signals
+  change if the levels are not Zeeman states (S > 1/2 with a zero-field 
+  splitting, or an anisotropic g). Matrices, "Sz", "S^2", and density_matrix 
+  are used as written, and still give a warning. A matrix equal to S+ can 
+  therefore give another signal than "S+".
+
+  The signal convention in clue_manifest.toml does not change. Do not resume a
+  partly finished gCCE output that was started before these two changes, if
+  its detection operator is affected: move it, or calculate it again.
+
   CCE signals have the scale of raw gCCE signals if conditions.temperature is
   set (plan_norm.md): at each orientation, the signals of all orders are 
   multiplied by the zero-delay amplitude of the thermal state for 

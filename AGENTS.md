@@ -128,6 +128,8 @@ tests/test_1omp.rs   integration test: compares a full run to a reference signal
 tests/test_gcce.rs   integration test: gCCE run against the same reference (looser tolerance)
 tests/test_raw_gcce.rs  integration test: scale of gCCE and CCE signals, their zero-delay amplitude,
                      and the unpolarized part of the initial state
+tests/test_detection_elements.rs  integration test: gCCE for each matrix element of the
+                     detection operator, and "S+", "S-", "Sx", "Sy" in the Zeeman frame
 tests/test_1omp_mmcif.rs  integration test: the 1omp run read from the mmCIF copy of the PDB file
 tests/test_rotating_frame.rs  integration test: FID of CCE and gCCE in the lab and rotating frames
 assets/              structures, TOML configs, and reference CSVs used by tests

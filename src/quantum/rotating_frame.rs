@@ -24,7 +24,7 @@ type CxMat = Array2::<Complex64>;
 //------------------------------------------------------------------------------
 /// This function returns the lower and the higher of the two levels of
 /// `transition`, whichever order they are given in.
-fn lower_and_upper(transition: &[usize;2]) -> (usize,usize){
+pub(crate) fn lower_and_upper(transition: &[usize;2]) -> (usize,usize){
   let [level_0, level_1] = *transition;
   (level_0.min(level_1), level_0.max(level_1))
 }

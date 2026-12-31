@@ -303,10 +303,9 @@ start at 1, but the bath is then at infinite temperature as well.", v0.amplitude
   }else{
     clue_println!("Warning: the zero-delay amplitude of the averaged signal \
 is zero ({} with the tolerance {}), so the signal cannot be normalized and \
-T_dec is not calculated. The raw signal is saved. Its values can be \
-meaningless or NaN if the empty cluster (the central spin without a bath) has \
-no signal at any time, since every cluster signal is divided by that of the \
-empty cluster. Check central_spin.density_matrix, \
+T_dec is not calculated. The raw signal is saved. It is zero if the central \
+spin has no signal without a bath at any time, since the cluster correlation \
+expansion is then undefined and left out. Check central_spin.density_matrix, \
 central_spin.detection_operator, conditions.temperature, and the pulse \
 sequence.", v0.amplitude, v0.tolerance);
   }
@@ -339,9 +338,9 @@ times the zero-delay amplitude. Do not use this signal.", number,
 mod tests{
   use super::*;
   use crate::io::FromTOMLString;
-  use crate::physical_constants::{BOLTZMANN,JOULES_TO_HERTZ};
+  use crate::physical_constants::{BOLTZMANN,JOULES_TO_HERTZ,PI};
   use crate::quantum::tensors::{Spin1Tensors,Spin2Tensors,SpinSphericalTensors};
-  use crate::space_3d::{SymmetricTensor3D,Vector3D};
+  use crate::space_3d::{SymmetricTensor3D,UnitSpherePoint,Vector3D};
   //----------------------------------------------------------------------------
   // This function returns the tensors of a central spin without a bath, with
   // the Zeeman frequency 33 GHz and, for S > 1/2, a tilted zero-field 
@@ -580,6 +579,68 @@ detection_operator = [[1.0, 1.0], [0.0, 1.0]]";
     cancelled.add_weighted(&a(0.3), 1.0/3.0);
     cancelled.add_weighted(&a(-0.15), 2.0/3.0);
     assert!(cancelled.is_negligible());
+  }
+  //----------------------------------------------------------------------------
+  // The rotation by χ about the field is not set by a field direction. The
+  // average of a over directions must not depend on it for "S+", "S-", "Sx" and 
+  // "Sy" in the Zeeman frame (plan_norm.md, step 5). For a matrix equal to S+, 
+  // it does.
+  #[test]
+  fn test_average_does_not_depend_on_the_rotation_about_the_field(){
+    let z_axis_turn = |chi: f64| UnitSpherePoint::new(0.0, chi*PI/180.0);
+    let axial = |xy: f64, z: f64| SymmetricTensor3D::from([xy, 0.0, 0.0,
+                                                               xy, 0.0,
+                                                                   z]);
+    let ge = -1.7609e11;
+    // The multiplicity, the field, g/g_e, and D (Hz).
+    for (multiplicity, field, g, d) in [(3, 1.2, axial(1.0, 1.0), 15.0e9),
+      (3, 0.34, axial(1.0, 1.0), 15.0e9), (2, 1.2, axial(0.5, 3.0), 0.0)]
+    {
+      let mut tensors = central_spin_tensors(multiplicity);
+      tensors.magnetic_field = Vector3D::from([0.0, 0.0, field]);
+      if multiplicity > 2{
+        tensors.spin2_tensors.set(0, 0, axial(-d/3.0, 2.0*d/3.0));
+      }
+      let average = |detect: &str, chi: f64|{
+        let config = get_config("gcce", "\"hahn\"", Some(50.0), &format!(
+              "multiplicity = {}\ntransition = [0, 1]\nframe = \"zeeman\"\n\
+detection_operator = {}", multiplicity, detect));
+        let mut sum = ZeroDelay::zero();
+        for (theta, phi, weight) in [(0.3, 0.2, 0.2), (1.0, 2.0, 0.5), 
+          (1.5, 4.0, 0.3)]
+        {
+          let mut rotated = tensors.clone();
+          rotated.central_spin_gamma_matrix = g.scale(ge);
+          let direction = UnitSpherePoint::new(theta, phi);
+          rotated.rotate_pasive(&direction).unwrap();
+          // `rotate_pasive()` starts from the unrotated gamma matrix.
+          rotated.central_spin_gamma_matrix = g.scale(ge)
+            .rotate_pasive(&direction);
+          rotated.rotate_pasive(&z_axis_turn(chi)).unwrap();
+          sum.add_weighted(&calculate_zero_delay_amplitude(&rotated, &config)
+              .unwrap(), weight);
+        }
+        sum.amplitude
+      };
+      let matrix = if multiplicity == 2{
+        "[[0.0, 1.0], [0.0, 0.0]]"
+      }else{
+        "[[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]"
+      };
+      let s_plus = average("\"S+\"", 0.0);
+      assert!(s_plus.norm() > 1e-3);
+      for chi in [0.0, 45.0, 90.0]{
+        for (name, expected) in [("S+", s_plus), ("S-", s_plus), 
+          ("Sx", s_plus), ("Sy", ZERO)]
+        {
+          let a = average(&format!("\"{}\"", name), chi);
+          assert!((a - expected).norm() < 1e-13, "{} {} {}: {} {}", 
+              multiplicity, field, name, a, expected);
+        }
+      }
+      let change = average(matrix, 90.0) - average(matrix, 0.0);
+      assert!(change.norm() > 0.05*s_plus.norm(), "{} {}", change, s_plus);
+    }
   }
   //----------------------------------------------------------------------------
   // The file gives back the same floating point numbers. A missing file and
