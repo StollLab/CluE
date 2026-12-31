@@ -205,8 +205,7 @@ mod seed_texts{
 /// `input_files` are the files read during the run, with their content 
 /// hashes; `structures` holds the progress of each structure; `warnings` are
 /// those about matrix elements of the detection operator and coherence transfer 
-/// pathways, found at the
-/// finished orientations of all structures.
+/// pathways, found at the finished orientations of all structures.
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct Manifest{
   pub manifest_format: u32,
@@ -1161,7 +1160,8 @@ pub struct OutputState{
   instance_outputs: Vec::<String>,
   orientation_outputs: Vec::<String>,
   structure_outputs: Vec::<String>,
-  // Not saved: the warnings that `warn_once()` has printed.
+  // Not saved: the warnings that `warn_once()` has printed, or
+  // the topics of `warn_once_about()`.
   printed_warnings: Vec::<String>,
 }
 
@@ -1170,9 +1170,15 @@ impl OutputState{
   /// This function prints `warning`, unless it has printed the same text
   /// before in this run. It is for warnings that are found for each instance.
   pub fn warn_once(&mut self, warning: String){
-    if !self.printed_warnings.contains(&warning){
+    self.warn_once_about(&warning.clone(), warning);
+  }
+  //----------------------------------------------------------------------------
+  /// This function prints `warning`, unless it has already printed one about 
+  /// `topic` in this run. Use it if the text differs between orientations.
+  pub fn warn_once_about(&mut self, topic: &str, warning: String){
+    if !self.printed_warnings.iter().any(|known| known == topic){
       clue_println!("Warning: {}.", warning);
-      self.printed_warnings.push(warning);
+      self.printed_warnings.push(topic.to_string());
     }
   }
   //----------------------------------------------------------------------------

@@ -34,6 +34,10 @@ use std::collections::HashMap;
 
 type CxMat = Array2::<Complex64>;
 
+// A pulse transfers nothing between two elements of the density matrix if the
+// product of its matrix elements is not larger than this, which is rounding.
+const ZERO_TRANSFER: f64 = 1e-12;
+
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// `CoherencePathway` is one coherence transfer pathway, or a pathway and its 
 /// mirror image (ket and bra exchanged) if `element.conjugate_ratio` is set. 
@@ -99,72 +103,160 @@ pub struct PathwayProjectors<'a>{
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+/// `PathwaySearch` holds what the coherence transfer pathways of a custom pulse 
+/// sequence follow from, as matrices in the levels of the bare central spin.
+pub struct PathwaySearch{
+  sequence: Vec::<PulseStepSpecifier>,
+  density_matrix: CxMat,
+  pulses: HashMap::<String,CxMat>,
+  // The matrix elements of the detection operator. Mirror images are found 
+  // later, so every element is listed.
+  elements: Vec::<DetectionElement>,
+  eigvecs: CxMat,
+  // Elements of the density matrix up to this absolute value count as zero.
+  limit: f64,
+}
+impl PathwaySearch{
+  //----------------------------------------------------------------------------
+  /// This function prepares the search for the custom pulse sequence in `config`
+  /// at the orientation to which `tensors` are rotated. `zero_delay` is that of 
+  /// this orientation; its tolerance decides which amplitudes count as zero.
+  pub fn new(tensors: &HamiltonianTensors, zero_delay: &ZeroDelay, 
+      config: &Config) -> Result<Self,CluEError>
+  {
+    let Some(PulseSequence::Custom(sequence)) = &config.pulse_sequence else{
+      return Err(CluEError::NoPulseSequence);
+    };
+    let central_spin = BareCentralSpin::new(tensors, config)?;
+    let eigvecs = &central_spin.eigvecs;
+    let eigvecs_dag = eigvecs.t().map(|v| v.conj());
+    let to_levels = |mat: &CxMat| eigvecs_dag.dot(&mat.dot(eigvecs));
+
+    let mut pulses = HashMap::<String,CxMat>::new();
+    for step in sequence.iter(){
+      if let PulseStepSpecifier::Pulse(name) = step{
+        pulses.insert(name.clone(), to_levels(central_spin.pulse(name)?));
+      }
+    }
+
+    // The tolerance is a fraction of ‖ρ_S - Tr(ρ_S)/d‖ ‖D‖, and pulses do not 
+    // make an element of the density matrix larger, so a branch below this 
+    // limit has no signal later. The limit is not used if D is zero, since there 
+    // are no elements.
+    let detection_operator = central_spin.detection_operator()?;
+    let limit = zero_delay.tolerance/detection_operator.norm();
+    Ok(PathwaySearch{
+      sequence: sequence.clone(),
+      density_matrix: to_levels(&central_spin.density_matrix),
+      pulses,
+      elements: get_detection_elements(detection_operator, eigvecs, false),
+      eigvecs: eigvecs.clone(),
+      limit,
+    })
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns an upper limit of the number of pathways, with 
+  /// mirror images, without listing them. It follows only the number of 
+  /// pathways in each element of the density matrix, and not their weights, 
+  /// except for the first elements. It is the exact number unless a later 
+  /// weight is too small.
+  pub fn max_number(&self) -> u128{
+    let dim = self.density_matrix.dim().0;
+    let count_first = |matrix: &CxMat| 
+      matrix.map(|weight| u128::from(weight.norm() > self.limit));
+
+    let mut number: u128 = 0;
+    // The numbers are `None` until the first pulse or delay, as in 
+    // `find_branches()`.
+    let mut counts: Option<Array2::<u128>> = None;
+    for step in self.sequence.iter(){
+      match step{
+        PulseStepSpecifier::Detect => {
+          let counts = counts.clone()
+            .unwrap_or_else(|| count_first(&self.density_matrix));
+          for element in self.elements.iter(){
+            let [b, k] = element.levels;
+            number = number.saturating_add(counts[[k, b]]);
+          }
+        },
+        PulseStepSpecifier::Pulse(name) => {
+          let u = &self.pulses[name];
+          counts = Some(match counts{
+            None => count_first(&transform(u, &self.density_matrix)),
+            Some(old) => {
+              let mut new = Array2::<u128>::zeros((dim, dim));
+              for ((k, b), &count) in old.indexed_iter(){
+                for ((m, n), sum) in new.indexed_iter_mut(){
+                  if (u[[m, k]]*u[[n, b]]).norm() > ZERO_TRANSFER{
+                    *sum = sum.saturating_add(count);
+                  }
+                }
+              }
+              new
+            },
+          });
+        },
+        PulseStepSpecifier::FixedDelay(..) | PulseStepSpecifier::FixedDelay2(..)
+          | PulseStepSpecifier::TauDelay | PulseStepSpecifier::Tau2Delay
+          | PulseStepSpecifier::InvTauDelay | PulseStepSpecifier::InvTau2Delay 
+          => if counts.is_none(){
+            counts = Some(count_first(&self.density_matrix));
+          },
+      }
+    }
+    number
+  }
+  //----------------------------------------------------------------------------
+  /// This function lists the coherence transfer pathways for which the bare 
+  /// central spin has a signal. Their amplitudes add up to the zero-delay 
+  /// amplitude. Without mean fields, the bare signal of a pathway has the 
+  /// absolute value of its amplitude at every time point; a transverse mean 
+  /// field tilts the central spin and changes it slightly.
+  /// A pathway and its mirror image are one entry if both are in the list and 
+  /// the initial state is Hermitian: the signals of their elements of the 
+  /// density matrix are then complex conjugates.
+  pub fn list(&self) -> Vec::<CoherencePathway>{
+    let mut pathways = Vec::<CoherencePathway>::new();
+    if self.elements.is_empty(){
+      return pathways;
+    }
+    let state_is_hermitian = is_hermitian(&self.density_matrix);
+    for detect_step in 0..number_detect_steps(&self.sequence){
+      let steps = steps_to_detection(&self.sequence, detect_step);
+      let mut of_step = Vec::<CoherencePathway>::new();
+      for branch in find_branches(&steps, &self.density_matrix, &self.pulses, 
+          self.limit)
+      {
+        let [k, b] = branch.last;
+        let Some(element) = self.elements.iter().find(|e| e.levels == [b, k]) 
+        else{
+          continue;
+        };
+        of_step.push(CoherencePathway{
+          detect_step,
+          steps: steps.clone(),
+          initial: branch.initial,
+          after_pulses: branch.after_pulses,
+          element: element.clone(),
+          amplitude: branch.weight*matrix_element(element, &self.eigvecs),
+        });
+      }
+      if state_is_hermitian{
+        of_step = pair_mirror_images(of_step, &self.eigvecs);
+      }
+      pathways.append(&mut of_step);
+    }
+    pathways
+  }
+  //----------------------------------------------------------------------------
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
 //------------------------------------------------------------------------------
-/// This function lists the coherence transfer pathways of the custom pulse
-/// sequence in `config` for which the bare central spin has a signal, at the 
-/// orientation to which `tensors` are rotated. Their amplitudes add up to the 
-/// zero-delay amplitude. `zero_delay` is that of this orientation; its 
-/// tolerance decides which amplitudes count as zero.
-/// A pathway and its mirror image are one entry if both are in the list and the
-/// initial state is Hermitian: the signals of their elements of the density
-/// matrix are then complex conjugates.
-pub fn find_coherence_pathways(tensors: &HamiltonianTensors, 
-    zero_delay: &ZeroDelay, config: &Config)
-  -> Result<Vec::<CoherencePathway>,CluEError>
-{
-  let Some(PulseSequence::Custom(sequence)) = &config.pulse_sequence else{
-    return Err(CluEError::NoPulseSequence);
-  };
-  let central_spin = BareCentralSpin::new(tensors, config)?;
-  let eigvecs = &central_spin.eigvecs;
-  let eigvecs_dag = eigvecs.t().map(|v| v.conj());
-  let to_levels = |mat: &CxMat| eigvecs_dag.dot(&mat.dot(eigvecs));
-
-  // Mirror images are found below, so every element is listed here.
-  let detection_operator = central_spin.detection_operator()?;
-  let elements = get_detection_elements(detection_operator, eigvecs, false);
-  if elements.is_empty(){
-    return Ok(Vec::<CoherencePathway>::new());
-  }
-  // The tolerance is a fraction of ‖ρ_S - Tr(ρ_S)/d‖ ‖D‖, and pulses do not 
-  // make an element of the density matrix larger, so a branch below this limit
-  // has no signal later.
-  let limit = zero_delay.tolerance/detection_operator.norm();
-
-  let density_matrix = to_levels(&central_spin.density_matrix);
-  let state_is_hermitian = is_hermitian(&density_matrix);
-
-  let mut pulses = HashMap::<&str,CxMat>::new();
-  for step in sequence.iter(){
-    if let PulseStepSpecifier::Pulse(name) = step{
-      pulses.insert(name, to_levels(central_spin.pulse(name)?));
-    }
-  }
-
-  let mut pathways = Vec::<CoherencePathway>::new();
-  for detect_step in 0..number_detect_steps(sequence){
-    let steps = steps_to_detection(sequence, detect_step);
-    let mut of_step = Vec::<CoherencePathway>::new();
-    for branch in find_branches(&steps, &density_matrix, &pulses, limit){
-      let [k, b] = branch.last;
-      let Some(element) = elements.iter().find(|e| e.levels == [b, k]) else{
-        continue;
-      };
-      of_step.push(CoherencePathway{
-        detect_step,
-        steps: steps.clone(),
-        initial: branch.initial,
-        after_pulses: branch.after_pulses,
-        element: element.clone(),
-        amplitude: branch.weight*matrix_element(element, eigvecs),
-      });
-    }
-    if state_is_hermitian{
-      of_step = pair_mirror_images(of_step, eigvecs);
-    }
-    pathways.append(&mut of_step);
-  }
-  Ok(pathways)
+// This function returns U ρ U†.
+fn transform(u: &CxMat, density_matrix: &CxMat) -> CxMat{
+  u.dot(&density_matrix.dot(&u.t().map(|v| v.conj())))
 }
 //------------------------------------------------------------------------------
 // `Branch` is the beginning of a pathway: its elements so far, the last one,
@@ -181,7 +273,7 @@ struct Branch{
 // whose `pulses` are matrices in the levels of the central spin. Delays do not 
 // mix the levels. Branches with |weight| <= `limit` are dropped.
 fn find_branches(steps: &[PulseStepSpecifier], density_matrix: &CxMat, 
-    pulses: &HashMap::<&str,CxMat>, limit: f64) -> Vec::<Branch>
+    pulses: &HashMap::<String,CxMat>, limit: f64) -> Vec::<Branch>
 {
   let split = |matrix: &CxMat, initial: Option<[usize;2]>, 
       after_pulses: &[[usize;2]], is_pulse: bool| -> Vec::<Branch>
@@ -203,10 +295,9 @@ fn find_branches(steps: &[PulseStepSpecifier], density_matrix: &CxMat,
     match step{
       PulseStepSpecifier::Detect => (),
       PulseStepSpecifier::Pulse(name) => {
-        let u = &pulses[name.as_str()];
-        let u_dag = u.t().map(|v| v.conj());
+        let u = &pulses[name];
         branches = Some(match branches{
-          None => split(&u.dot(&density_matrix.dot(&u_dag)), None, &[], true),
+          None => split(&transform(u, density_matrix), None, &[], true),
           Some(old) => old.iter().flat_map(|branch|{
             let [k, b] = branch.last;
             // w U|k⟩⟨b|U†.
@@ -348,7 +439,12 @@ mod tests{
     -> (Vec::<CoherencePathway>, ZeroDelay)
   {
     let zero_delay = calculate_zero_delay_amplitude(tensors, config).unwrap();
-    (find_coherence_pathways(tensors, &zero_delay, config).unwrap(), zero_delay)
+    let search = PathwaySearch::new(tensors, &zero_delay, config).unwrap();
+    let pathways = search.list();
+    // No weight is too small in these tests, so the limit is the number.
+    assert_eq!(search.max_number(), 
+        pathways.iter().map(|p| p.number() as u128).sum::<u128>());
+    (pathways, zero_delay)
   }
   const S_PLUS: &str = "detection_operator = \"S+\"";
   const TRIPLET: &str 
@@ -400,6 +496,20 @@ mod tests{
       names.sort();
       names.dedup();
       assert_eq!(names.len(), pathways.len(), "{:?}", names);
+    }
+  }
+  //----------------------------------------------------------------------------
+  // The number of pathways is found without a list, which would not fit in the
+  // memory for 30 π/2 pulses: 2·4^(n-2) for n pulses and "S+".
+  #[test]
+  fn test_large_number_of_pathways(){
+    let tensors = tensors(2, 0.0);
+    for n in [5, 30]{
+      let config = config(&format!("{}d", "90 t ".repeat(n)), S_PLUS);
+      let zero_delay = calculate_zero_delay_amplitude(&tensors, &config)
+        .unwrap();
+      let search = PathwaySearch::new(&tensors, &zero_delay, &config).unwrap();
+      assert_eq!(search.max_number(), 2*4u128.pow(n as u32 - 2));
     }
   }
   //----------------------------------------------------------------------------

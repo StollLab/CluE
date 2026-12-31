@@ -139,7 +139,8 @@ tests/test_coherence_pathways.rs  integration test: gCCE for each coherence tran
                      pathway and `detect` step of custom sequences
 tests/test_1omp_mmcif.rs  integration test: the 1omp run read from the mmCIF copy of the PDB file
 tests/test_rotating_frame.rs  integration test: FID of CCE and gCCE in the lab and rotating frames
-assets/              structures, TOML configs, and reference CSVs used by tests
+assets/              structures, TOML configs, and reference CSVs used by tests, and the numpy
+                     program of the reference values in tests/test_coherence_pathways.rs
 pyclue/src/          current Python bindings (py_*.rs wrappers around the core crate)
 config.md            AI-generated reference of all config.toml keys (keep up to date)
 ```

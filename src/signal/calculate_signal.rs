@@ -76,7 +76,7 @@ use crate::quantum::{
     resonance_frequency,
   },
   cluster_operators::{ClusterSpinOperators,DetectionElement},
-  coherence_pathways::{CoherencePathway,find_coherence_pathways},
+  coherence_pathways::{CoherencePathway,PathwaySearch},
   spin_states::SpinStates,
 };
 use crate::math;
@@ -94,6 +94,10 @@ use rayon::prelude::*;
 // choice: for an electron with three protons, the expansion diverged at 1e-7, 
 // and was still good at 1e-5 (plan_norm.md, step 5_audit, C2).
 const SMALL_BARE_SIGNAL: f64 = 1e-3;
+// A run warns if a custom sequence has more coherence transfer pathways than this
+// (plan_norm.md, step 6). Three π/2 pulses give 8, and four 32, for S = 1/2 and
+// "S+".
+const MANY_PATHWAYS: u128 = 32;
 // The polarization of a bath spin is small compared with that of the central
 // spin if the ratio of their Zeeman frequencies is not above this value
 // (`polarized_bath_warning()`). It is a choice, not a derived limit: the ratio
@@ -440,7 +444,7 @@ fn calculate_structure_signal(seed: u64, config: &Config,
         let mut ori_rng = ChaCha20Rng::seed_from_u64(orientation_seeds[iori]);
         let (signals, zero_delay, warnings) = calculate_signal_at_orientation(&mut ori_rng, rot_dir,
             &mut spin_ops,tensors.clone(), rotating_frame_frequency, 
-            &structure,config, &ori_name, &ori_path_opt, tau_axes)?;
+            &structure,config, &ori_name, &ori_path_opt, tau_axes, output)?;
         output.add_element_warnings(warnings);
         output.finish_orientation(s_idx, k, iori, &ori_path_opt)?;
         (signals, zero_delay)
@@ -580,7 +584,7 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
     spin_ops: &mut ClusterSpinOperators,
     mut tensors: HamiltonianTensors, rotating_frame_frequency: Option<f64>,
     structure: &Structure, config: &Config, save_dir: &str, save_path_opt: &Option<String>,
-    tau_axes: &TauAxes)
+    tau_axes: &TauAxes, output: &mut OutputState)
   -> Result<(Vec::<Signal>,ZeroDelay,Vec::<ElementWarning>),CluEError>
 {
 
@@ -713,17 +717,24 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   let expansions = if is_gcce 
     && matches!(config.pulse_sequence, Some(PulseSequence::Custom(_)))
   {
-    let pathways = find_coherence_pathways(&tensors, &zero_delay, config)?;
-    let size = estimate_dropped_signal(&pathways, &cluster_set, spin_ops, 
-        &states, &tensors, config)?;
-    warnings.extend(size.map(ElementWarning::dropped_pathways));
-    warnings.extend(ElementWarning::new(ElementProblem::SmallPathwaySignal,
-          &elements_with_small_amplitude(&pathways, &zero_delay), None));
+    let search = PathwaySearch::new(&tensors, &zero_delay, config)?;
+    // Before the list, which can be too long for the memory.
+    let number = search.max_number();
+    if number > MANY_PATHWAYS{
+      output.warn_once_about("many pathways", format!("the pulse sequence has \
+{} coherence transfer pathways. gCCE makes one cluster correlation expansion \
+for each, or for a pathway and its mirror image, so the run time grows with \
+this number. Each further \"pi/2\" pulse multiplies it by about 4", number));
+    }
+    let pathways = search.list();
     if pathways.len() > 1{
       clue_println!("{} cluster correlation expansions, for {} coherence \
 transfer pathways.", pathways.len(), 
           pathways.iter().map(|p| p.number()).sum::<usize>());
     }
+    let size = estimate_dropped_signal(&pathways, &cluster_set, spin_ops, 
+        &states, &tensors, config)?;
+    warnings.extend(size.map(ElementWarning::dropped_pathways));
     pathways.into_iter().map(Expansion::Pathway).collect()
   }else if is_gcce{
     let split = split_elements_without_bare_signal(spin_ops, &states, &tensors,
@@ -847,7 +858,7 @@ transfer pathways.", pathways.len(),
 
     if save_methyl_partitions{
       let save_path = format!("{}/{}",save_dir,SAVE_FILE_METHYL_PARTITIONS);
-      methyl_partitions.write(&save_path, tau_axes)?;
+      methyl_partitions.write(&save_path, tau_axes, zero_delay.tolerance)?;
     }
   }
 
@@ -998,7 +1009,8 @@ fn estimate_left_out_signal(undefined: &[DetectionElement],
 // signal as well. The estimate is the largest difference between the signal of
 // the whole sequence and the sum of the pathways in a cluster of size 1, or 
 // `None` if there are no such clusters. It is for one cluster, and not for the 
-// whole bath (plan_norm.md, Q37).
+// whole bath (plan_norm.md, Q37). The `detect` steps are summed, as in the output, 
+// so missing parts of different steps can cancel (Q42).
 // Call it before a pathway is set in `spin_ops`.
 fn estimate_dropped_signal(pathways: &[CoherencePathway], 
     cluster_set: &ClusterSet, spin_ops: &mut ClusterSpinOperators, 
@@ -1036,26 +1048,6 @@ fn estimate_dropped_signal(pathways: &[CoherencePathway],
   }
   Ok(Some(differences.iter().map(largest_absolute_value)
         .fold(0.0, f64::max)))
-}
-//------------------------------------------------------------------------------
-// This function returns the elements of the detection operator at the end of the
-// pathways whose signal of the bare central spin is very small, but not zero, so
-// that their expansion can diverge (as in `split_elements_without_bare_signal()`). 
-// This signal has the absolute value of the amplitude at every time point.
-fn elements_with_small_amplitude(pathways: &[CoherencePathway], 
-    zero_delay: &ZeroDelay) -> Vec::<DetectionElement>
-{
-  let mut elements = Vec::<DetectionElement>::new();
-  for pathway in pathways.iter(){
-    let element = &pathway.element;
-    if pathway.amplitude.norm() 
-      < SMALL_BARE_SIGNAL*zero_delay.scale()*element.relative_size
-      && !elements.contains(element)
-    {
-      elements.push(element.clone());
-    }
-  }
-  elements
 }
 //------------------------------------------------------------------------------
 // For each active spin in structure, this function calculates the signal,
@@ -1224,14 +1216,40 @@ impl MethylPartitions{
     }
   }
   //----------------------------------------------------------------------------
+  // This function returns `true` if Σ_e E_e is zero within `tolerance` at a time 
+  // point, so that the average weighted by E_e does not exist there. This 
+  // happens if the signals of coherence transfer pathways cancel, as for 
+  // π/2 – τ – π/2.
+  fn has_no_average(&self, tolerance: f64) -> bool{
+    self.is_weighted 
+      && self.bare_signal.data.iter().any(|v| v.norm() <= tolerance)
+  }
+  //----------------------------------------------------------------------------
   // This function writes one file per partition to the directory `save_path`.
-  fn write(&self, save_path: &str, tau_axes: &TauAxes) -> Result<(),CluEError>
+  // Averages that do not exist are left out. `tolerance` is that of the 
+  // zero-delay amplitude (`has_no_average()`).
+  fn write(&self, save_path: &str, tau_axes: &TauAxes, tolerance: f64) 
+    -> Result<(),CluEError>
   {
     if let Err(err) = std::fs::create_dir_all(save_path){
       return Err(CluEError::CannotCreateDir(save_path.to_string(),
             err.to_string()));
     }
+    let has_no_average = self.has_no_average(tolerance);
+    let number_left_out = if has_no_average{
+      self.partitions.values().filter(|(_, has_empty)| !has_empty).count()
+    }else{
+      0
+    };
+    if number_left_out > 0{
+      clue_println!("{} methyl partitions are not written: they are averages \
+weighted by the signals of the central spin alone, whose sum is zero at one or \
+more time points.", number_left_out);
+    }
     for (key, (sum, has_empty_cluster)) in self.partitions.iter(){
+      if has_no_average && !has_empty_cluster{
+        continue;
+      }
       let filename = format!("{}/{}.csv", save_path, key);
       if self.is_weighted && !has_empty_cluster{
         (sum / &self.bare_signal).write_to_csv(tau_axes, &filename)?;

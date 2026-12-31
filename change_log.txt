@@ -24,6 +24,10 @@ ADDED:
   central spin alone are dropped, is not small: above 1e-3 of the zero-delay 
   amplitude in a cluster of size 1. The estimate is saved in clue_manifest.toml.
 
+  A warning for gCCE, once per run and before the calculation, if a custom pulse 
+  sequence has more than 32 coherence transfer pathways, since the run time 
+  grows with their number.
+
   For gCCE (plan_norm.md, step 5_audit; no signal changes): 
   - The warning about left-out matrix elements of
     central_spin.detection_operator gives an estimate of the missing signal, from
@@ -537,6 +541,16 @@ CHANGED:
   every method, so outputs of earlier versions are not resumed, although only
   the signals of custom sequences change: move these outputs, or calculate them
   again. No input key sets this entry yet.
+
+  gCCE does not write methyl partitions that are averages with a total weight of
+  zero, as for pi/2 - tau - pi/2 - detect, and prints a line that says so. Commit
+  50a6315 wrote meaningless values of up to 1e12 for them. Signals do not change.
+
+  The warning about a very small signal of the central spin alone in a coherence
+  transfer pathway (only in commit 50a6315) is removed, since it does not make
+  the expansion diverge. An output of that commit with this entry
+  ("small_pathway_signal") in clue_manifest.toml cannot be read: move it, or 
+  calculate it again.
 
   gCCE makes one cluster correlation expansion for each matrix element of
   central_spin.detection_operator between the energy levels of the central

@@ -26,6 +26,9 @@ struct Input<'a>{
   // A toml value.
   sequence: &'a str,
   detect: &'a str,
+  density_matrix: &'a str,
+  // More lines of [central_spin].
+  central_spin: &'a str,
   field: f64,
   protons: &'a [[f64;3]],
   ensemble: bool,
@@ -42,6 +45,8 @@ impl<'a> Input<'a>{
       name,
       sequence,
       detect: S_PLUS,
+      density_matrix: "\"thermal\"",
+      central_spin: "",
       field: 1.2,
       protons: &PROTONS,
       ensemble: false,
@@ -69,7 +74,8 @@ infer_bonds = false
 [central_spin]
 position = [0.0, 0.0, 0.0]
 detection_operator = {}
-density_matrix = "thermal"
+density_matrix = {}
+{}
 [conditions]
 magnetic_field = {:?}
 temperature = 50
@@ -89,7 +95,8 @@ rng_seed = 1
 [output]
 directory = "out"
 {}
-"##, self.detect, self.field, self.sequence, self.max_cluster_size, 
+"##, self.detect, self.density_matrix, self.central_spin, self.field, 
+      self.sequence, self.max_cluster_size, 
       self.ensemble, self.orientations, self.output)).unwrap();
     dir
   }
@@ -130,7 +137,8 @@ fn max_difference(a: &[Complex::<f64>], b: &[Complex::<f64>]) -> f64{
 //------------------------------------------------------------------------------
 // One cluster holds the whole bath at order 3, where every pathway is exact, so
 // the lower orders must converge to it. With one expansion for the sum of the 
-// pathways, order 1 was wrong by up to 1.5 |a|, and order 2 by up to 54 |a|.
+// pathways, order 1 was wrong by up to 1.7 |a|, and order 2 by up to 3.8 |a|.
+// An error that all orders share does not show here, but in the next test.
 #[test]
 fn int_test_stimulated_echo_converges(){
   for ensemble in [true, false]{
@@ -147,6 +155,31 @@ fn int_test_stimulated_echo_converges(){
     assert_eq!(text.matches("8 cluster correlation expansions, for 8 coherence \
 transfer pathways.").count(), 1, "{}", text);
     assert!(!text.contains("Warning: the"), "{}", text);
+  }
+}
+//------------------------------------------------------------------------------
+// The orders 1 and 2 of the stimulated echo at τ = 0, 0.25, 0.5 and 1 μs, against 
+// a numpy program that uses no CluE code, assets/stimulated_echo_pathways.py. It
+// forms its own CCE product for each pathway, but takes the sense of the pulses 
+// from CluE. This covers S = 1/2, a thermal bath, and a field along z.
+#[test]
+fn int_test_stimulated_echo_reference(){
+  // The index of τ, and Re(V/a) at the orders 1 and 2.
+  let reference = [
+    (0, 0.98196222, 0.98193005),
+    (5, 0.85386223, 0.85377917),
+    (10, 0.56066006, 0.56055138),
+    (20, 0.34233842, 0.34237507),
+  ];
+  let (signals, a, _) = Input{ensemble: true, max_cluster_size: 2, 
+    orientations: vec![[0.0, 0.0, 1.0, 1.0]],
+    ..Input::new("reference", STIMULATED)}.run();
+  for (index, order_1, order_2) in reference{
+    for (order, expected) in [(1, order_1), (2, order_2)]{
+      let v = (signals[order][index]/a).re;
+      assert!((v - expected).abs() < 1e-6, "order {}, point {}: {} {}", order, 
+          index, v, expected);
+    }
   }
 }
 //------------------------------------------------------------------------------
@@ -307,5 +340,141 @@ fn int_test_batch_files_of_the_pathways(){
     assert!(max_difference(&after[order], &expected) < 1e-12);
   }
   std::fs::remove_dir_all(&dir).unwrap();
+}
+//------------------------------------------------------------------------------
+// S = 1 with the zero-field splitting D = 15 GHz along z.
+const TRIPLET: &str = "multiplicity = 3
+transition = [0, 1]
+zerofield.values = [-5000.0, -5000.0, 10000.0]
+zerofield.axes.x = [1.0, 0.0, 0.0]
+zerofield.axes.y = [0.0, 1.0, 0.0]";
+//------------------------------------------------------------------------------
+// A pathway with a very small signal of the central spin alone, here from the
+// coherence ε in the density matrix, does not diverge: the projections make the 
+// cluster signals as small, so the ratio does not depend on ε. (For the named 
+// echo, it does: int_test_diverging_signal_is_reported in test_raw_gcce.rs.)
+#[test]
+fn int_test_pathway_with_a_small_signal(){
+  let hahn = r#"[["pulse","pi/2"], ["delay","tau"], ["pulse","pi"], 
+    ["delay","tau"], ["detect"]]"#;
+  let [large, small] = ["1e-2", "1e-7"].map(|epsilon|{
+    let density_matrix = format!("[[0.3, {}, 0.0], [{}, 0.33, 0.0], \
+[0.0, 0.0, 0.37]]", epsilon, epsilon);
+    let (signals, a, text) = Input{detect: "[2, 1]", field: 0.34, 
+      density_matrix: &density_matrix, central_spin: TRIPLET, 
+      max_cluster_size: 2,
+      ..Input::new(&format!("small_{}", epsilon), hahn)}.run();
+    assert!(!text.contains("very small signal"), "{}", text);
+    signals[2].iter().map(|v| v/a).collect::<Vec::<_>>()
+  });
+  assert!(max_difference(&large, &small) < 1e-8);
+  // The bath contributes.
+  assert!(large.iter().any(|v| (v - 1.0).norm() > 1e-3));
+}
+//------------------------------------------------------------------------------
+// Near a level crossing, the bath mixes the levels strongly, and the expansion
+// diverges. The estimate of the dropped pathways reports it.
+#[test]
+fn int_test_level_crossing_is_reported(){
+  let run = |name: &str, field: f64| Input{detect: "[1, 0]", field, 
+    central_spin: TRIPLET, ensemble: true, max_cluster_size: 2,
+    orientations: vec![[0.0, 0.0, 1.0, 1.0]], 
+    ..Input::new(name, STIMULATED)}.run();
+  let largest = |signals: &Signals, a: Complex::<f64>| signals[2].iter()
+    .map(|v| v.norm()).fold(0.0, f64::max)/a.norm();
+  let (signals, a, text) = run("crossing", 0.5358);
+  assert!(largest(&signals, a) > 10.0, "{}", largest(&signals, a));
+  assert_eq!(text.matches(DROPPED).count(), 1, "{}", text);
+  let (signals, a, text) = run("no_crossing", 1.2);
+  assert!(largest(&signals, a) < 1.0 + 1e-9 && !text.contains(DROPPED), "{}", 
+      text);
+}
+//------------------------------------------------------------------------------
+// More than 32 pathways give one warning, before the calculation, also for two
+// orientations.
+#[test]
+fn int_test_many_pathways_are_reported(){
+  let run = |n: usize|{
+    let pulses = r#"["pulse","pi/2"], ["delay",1], "#.repeat(n);
+    Input{protons: &PROTONS[..1], max_cluster_size: 1,
+      orientations: vec![[0.48, 0.60, 0.64, 0.5], [0.0, 0.0, 1.0, 0.5]],
+      ..Input::new(&format!("many_{}", n), 
+          &format!(r#"[{}["delay","tau"], ["detect"]]"#, pulses))}.run().2
+  };
+  let warning = "coherence transfer pathways. gCCE makes one cluster \
+correlation expansion for each";
+  let text = run(5);
+  assert_eq!(text.matches(warning).count(), 1, "{}", text);
+  assert!(text.contains("Warning: the pulse sequence has 128 coherence"), "{}", 
+      text);
+  assert!(text.find(warning) < text.find("128 cluster correlation expansions"));
+  // 32 pathways are not more than 32.
+  assert!(!run(4).contains(warning));
+}
+//------------------------------------------------------------------------------
+// The name and the signal of a file.
+type NamedSignal = (String,Vec::<Complex::<f64>>);
+//------------------------------------------------------------------------------
+// The files of `methyl_partitions/` of the 1omp structure, and the terminal 
+// output of two runs into the same output.
+fn run_methyl_partitions(name: &str, sequence: &str) 
+  -> (Vec::<NamedSignal>, [String;2])
+{
+  let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+  let mut toml = std::fs::read_to_string(
+      root.join("1omp_K26R1_0.003228966616048703_gcce.toml")).unwrap();
+  for (old, new) in [("assets/", format!("{}/", root.display())), 
+    ("radius = 300", "radius = 8".to_string()), 
+    ("[301]", "[11]".to_string()), 
+    ("\"hahn\"", sequence.to_string()),
+    ("[output]", "[run]\n  rng_seed = 0\n[output]\n  directory = \"out\"".to_string())]
+  {
+    assert_eq!(toml.matches(old).count(), 1, "{}", old);
+    toml = toml.replace(old, &new);
+  }
+  assert!(toml.contains("methyl_partitions = true"));
+  let dir = std::env::temp_dir().join(format!(
+        "clue_oxide_int_test_pathways_methyl_{}_{}", name, std::process::id()));
+  let _ = std::fs::remove_dir_all(&dir);
+  std::fs::create_dir_all(&dir).unwrap();
+  std::fs::write(dir.join("input.toml"), toml).unwrap();
+  let texts = [run_in(&dir), run_in(&dir)];
+
+  let ori = std::fs::read_dir(dir.join("out/structure_1/run_1")).unwrap()
+    .map(|entry| entry.unwrap().path())
+    .find(|path| path.is_dir()).unwrap();
+  let mut files = std::fs::read_dir(ori.join("methyl_partitions")).unwrap()
+    .map(|entry|{
+      let path = entry.unwrap().path();
+      (path.file_stem().unwrap().to_str().unwrap().to_string(), 
+       read_signals(&path).remove(0))
+    }).collect::<Vec::<_>>();
+  files.sort_by(|a, b| a.0.cmp(&b.0));
+  std::fs::remove_dir_all(&dir).unwrap();
+  (files, texts)
+}
+//------------------------------------------------------------------------------
+// The methyl partitions without the empty cluster are averages, weighted by the
+// signals of the central spin alone. For π/2 – τ – π/2, these cancel, so the 
+// averages do not exist and are not written (values of up to 1e12 before).
+#[test]
+fn int_test_methyl_partitions_of_pathways_that_cancel(){
+  let message = "methyl partitions are not written";
+  let (files, texts) = run_methyl_partitions("cancel", 
+      r#"[["pulse","pi/2"], ["delay","tau"], ["pulse","pi/2"], ["detect"]]"#);
+  let names = files.iter().map(|(name, _)| name.as_str())
+    .collect::<Vec::<_>>();
+  assert_eq!(names, ["bath"]);
+  assert!(files[0].1.iter().all(|v| v.norm() < 0.081), "{:?}", files[0].1);
+  assert_eq!(texts[0].matches(message).count(), 1, "{}", texts[0]);
+  assert!(texts[1].contains("already complete"), "{}", texts[1]);
+
+  let (files, texts) = run_methyl_partitions("exist", STIMULATED);
+  assert!(files.len() > 2, "{}", files.len());
+  for (name, signal) in files.iter().filter(|(name, _)| name != "bath"){
+    assert!((signal[0] - 1.0).norm() < 0.1, "{}: {}", name, signal[0]);
+    assert!(signal.iter().all(|v| v.norm() < 1.1), "{}: {:?}", name, signal);
+  }
+  assert!(!texts[0].contains(message), "{}", texts[0]);
 }
 //------------------------------------------------------------------------------

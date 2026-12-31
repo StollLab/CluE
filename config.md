@@ -6,9 +6,10 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `a5897df` ("split cce calculation up by matrix elements", branch `dev`, crate
-> version `1.0.0-dev`), with the uncommitted changes of step 6a of
-> `plan_norm.md` (coherence transfer pathways of custom sequences) included. Keys, defaults, or behavior
+> `50a6315` ("fixed gCCE handling of multiple coherence pathways", branch `dev`, crate
+> version `1.0.0-dev`), with the uncommitted changes of step 6a_audit of
+> `plan_norm.md` (methyl partitions without an average, and the warning about many coherence transfer
+> pathways) included. Keys, defaults, or behavior
 > added or changed after that are not covered.
 
 The sources of truth are:
@@ -838,7 +839,14 @@ the pathway after each pulse.
   many, but a pathway and its mirror image (k and b exchanged) have complex conjugate signals if
   `density_matrix` is Hermitian (or not set), and need one expansion. If there is more than one,
   the run prints the number of expansions and pathways at each orientation. The run time grows
-  with this number; for a stimulated echo with 8 pathways it was 9 times as long.
+  with this number; for a stimulated echo with 8 pathways it was 9 times as long. Each further
+  π/2 pulse multiplies the number by about 4. A run **prints a warning** (once) before the
+  calculation if there are more than 32 pathways, mirror images included. It is not stopped.
+- **Pulses without a delay between them.** Each `"pi/2"` pulse adds expansions, also if no delay
+  separates it from the pulse before it. The signal is right, but the run takes longer. Write
+  `"pi"` instead of two `"pi/2"` in a row: π/2 – τ – π/2 – π/2 – τ – detect needs 8 expansions, and
+  the same Hahn echo with `"pi"` needs 1. Leave out a delay of zero before the first pulse, which
+  doubles their number.
 - If the sequence starts with a delay, the elements of the initial state are separate pathways
   as well, for example the populations of the two levels.
 - A pathway **without a signal of the central spin alone** is dropped, since its expansion is
@@ -854,8 +862,13 @@ the pathway after each pulse.
   which the part can be larger. With `max_cluster_size = 0`, there is no estimate. For a stimulated
   echo with one proton at 2.8 Å, it was 7e-6 at 1.2 T, 2e-5 at 0.34 T, and 1.8e-3 at 0.02 T, and
   1.3e-3 for the 1omp test structure at 1.2 T with the nitroxide ¹⁴N.
-- If the central spin alone has a very small signal in a pathway, below 1e-3 of
-  ‖ρ_S − Tr(ρ_S)/d‖·|D_bk|, the run prints a warning, since its expansion can diverge.
+- **Several `detect` steps** have one estimate, for the sum of the steps. Missing parts of
+  different steps can cancel in this sum. They may cancel less well for the whole bath, and the
+  estimate can then be too small. To check the steps separately, run the sequence with one
+  `detect` step at a time.
+- If the two levels of `transition` have almost the same energy, the bath mixes them strongly, and
+  the expansion can **diverge**. An example is S = 1 with D = 15 GHz along the field near 0.535 T.
+  The estimate is then large, so the run prints the warning about the dropped part.
 - For a stimulated echo of three protons (whole bath in one cluster), the error of order 2 is
   3e-5 of the zero-delay amplitude for a thermal bath and 8e-5 for a sampled one.
 
@@ -1076,6 +1089,12 @@ each coherence transfer pathway (section 8): n is the number of the `detect` ste
 the pairs are the levels k and b of the element |v_k⟩⟨v_b| after the first pulse and after each
 later `"pi/2"` pulse. π pulses only exchange levels and have no pair. If the sequence starts with a
 delay, the first pair is the element of the initial state.
+
+**Missing methyl partitions.** The weighted average of a methyl partition does not exist if the sum of
+the weights, the signals of the empty cluster, is zero (not above `tolerance` in `zero_delay.csv`) at
+one or more time points. This happens if the pathways cancel, as for π/2 – τ – π/2 – detect. The
+files of these partitions are then not written, and the run prints a line that says so.
+`methyl_partitions/bath.csv` is a sum and is always written.
 
 `zero_delay.csv` holds the reference for normalized signals in one row:
 

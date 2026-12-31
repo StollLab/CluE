@@ -183,7 +183,7 @@ impl PulseSequence{
   //----------------------------------------------------------------------------
   /// This function returns the number of π/2 pulses. More than one gives
   /// several coherence transfer pathways 
-  /// (`quantum::coherence_pathways::find_coherence_pathways()`).
+  /// (`quantum::coherence_pathways::PathwaySearch`).
   pub fn number_half_pi_pulses(&self) -> usize{
     match self{
       PulseSequence::FreeEvolution => 0,

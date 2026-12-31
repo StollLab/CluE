@@ -30,8 +30,6 @@ pub enum ElementProblem{
   /// are dropped. There are no levels, and the text is printed only if the 
   /// estimated signal is above `DROPPED_SIGNAL_LIMIT`.
   DroppedPathways,
-  /// As `SmallBareSignal`, for pathways that end in the elements.
-  SmallPathwaySignal,
 }
 
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
@@ -136,10 +134,6 @@ central spin alone are dropped, since their cluster correlation expansion is \
 undefined, but the bath mixes the levels of the central spin during the delays \
 and gives them a signal{}", size)
       },
-      ElementProblem::SmallPathwaySignal => format!("coherence transfer pathways \
-that end in {} have a very small signal without a bath. Every cluster signal is \
-divided by it, so their cluster correlation expansion can diverge. Compare the \
-signals of different orders", elements),
     };
     Some(text)
   }
