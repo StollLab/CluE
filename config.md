@@ -6,9 +6,9 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `460d20a` ("split cce calculation up by matrix elements", branch `dev`, crate
-> version `1.0.0-dev`), with the uncommitted changes of step 5_audit of
-> `plan_norm.md` (warnings about matrix elements of `detection_operator`) included. Keys, defaults, or behavior
+> `a5897df` ("split cce calculation up by matrix elements", branch `dev`, crate
+> version `1.0.0-dev`), with the uncommitted changes of step 6a of
+> `plan_norm.md` (coherence transfer pathways of custom sequences) included. Keys, defaults, or behavior
 > added or changed after that are not covered.
 
 The sources of truth are:
@@ -560,7 +560,9 @@ The cluster correlation expansion is a product, and only a single matrix element
 the central spin is a product over independent bath spins. `gcce` therefore writes D
 as D = Σ_ij D_ij |v_i⟩⟨v_j| in the energy levels v_i of the bare central spin at each
 orientation, makes one expansion for each element with D_ij ≠ 0, and sums the
-signals before the average over orientations.
+signals before the average over orientations. This section describes the named pulse
+sequences. For custom sequences, `gcce` makes one expansion for each coherence transfer
+pathway, which ends in one element (section 8, "Coherence transfer pathways").
 
 - `[i, j]`, and `"S+"` or `"S-"` with S = 1/2 in the eigen frame, have one element.
   `"Sx"` and `"Sy"` have two, D_ij and D_ji. If `density_matrix` is Hermitian (or
@@ -794,13 +796,9 @@ An array of steps, each an array:
 
 Unlike the named sequences, a custom sequence has **no implicit initial
 π/2 pulse**. The signal is not normalized; section 13 explains how to divide
-it by `zero_delay.csv`. A sequence with two or more π/2 pulses prints a
-warning: several coherence transfer pathways can contribute, and the cluster
-correlation expansion of their sum is **not reliable: the signal can diverge**, by
-many orders of magnitude for more than one bath spin per cluster. A second warning
-is printed after the calculation if a point of the averaged signal is not finite,
-or larger than 10 times the zero-delay amplitude. A smaller signal can still be
-wrong.
+it by `zero_delay.csv`. A warning is printed after the calculation if a point of
+the averaged `gcce` signal is not finite, or larger than 10 times the zero-delay
+amplitude (this holds for named sequences as well).
 Example (Hahn echo):
 
 ```toml
@@ -822,6 +820,44 @@ K = (|upper⟩⟨upper| − |lower⟩⟨lower|)/2 for the levels of
 refocuses the phase of the frame, but differs slightly from the named echo,
 whose pulses are fixed in the lab frame, through the non-secular terms; with
 `rotating_frame_frequency = 0` the two are the same.
+
+#### Coherence transfer pathways
+
+After each pulse, the central spin is in one element |v_k⟩⟨v_b| of its density matrix:
+a coherence (k ≠ b) or a population (k = b) of the energy levels. A pathway names this
+element after every pulse, and ends at one `detect` step with one matrix element
+D_bk |v_b⟩⟨v_k| of `detection_operator`. The cluster correlation expansion is a product,
+which holds for one pathway at one time, but not for a sum. `gcce` therefore makes **one
+expansion for each pathway and `detect` step** of a custom sequence, and sums the raw
+signals before the average over orientations. In every cluster, the ket and the bra of
+the density matrix are propagated separately, and are projected onto the two levels of
+the pathway after each pulse.
+
+- **Number of expansions.** π pulses only exchange levels and add no pathways. With S = 1/2 and
+  `"S+"`, there are 1, 2, 8, and 32 pathways for one to four π/2 pulses. `"Sx"` has twice as
+  many, but a pathway and its mirror image (k and b exchanged) have complex conjugate signals if
+  `density_matrix` is Hermitian (or not set), and need one expansion. If there is more than one,
+  the run prints the number of expansions and pathways at each orientation. The run time grows
+  with this number; for a stimulated echo with 8 pathways it was 9 times as long.
+- If the sequence starts with a delay, the elements of the initial state are separate pathways
+  as well, for example the populations of the two levels.
+- A pathway **without a signal of the central spin alone** is dropped, since its expansion is
+  undefined. This is exact unless the bath mixes the levels of the central spin during a delay.
+  This also applies to sequences with one pathway, so a custom Hahn echo can differ slightly from
+  `"hahn"` (3e-7 of the zero-delay amplitude or less for three protons at 2.8 to 3.8 Å).
+- **Estimated size of the dropped part.** For each cluster of size 1, the sum of the pathways is
+  compared with the signal of the whole sequence. The largest difference, over all time points,
+  orientations, instances, and structures, is saved in `clue_manifest.toml`, and a run (also one
+  that loads the signals) prints a warning if it exceeds 1e-3 of the zero-delay amplitude of the
+  averaged signal, or of ‖ρ_S − Tr(ρ_S)/d‖·‖D‖ if the amplitude is zero. The 1e-3 is a
+  choice, not a derived limit. The estimate is for one cluster, and not for the whole bath, for
+  which the part can be larger. With `max_cluster_size = 0`, there is no estimate. For a stimulated
+  echo with one proton at 2.8 Å, it was 7e-6 at 1.2 T, 2e-5 at 0.34 T, and 1.8e-3 at 0.02 T, and
+  1.3e-3 for the 1omp test structure at 1.2 T with the nitroxide ¹⁴N.
+- If the central spin alone has a very small signal in a pathway, below 1e-3 of
+  ‖ρ_S − Tr(ρ_S)/d‖·|D_bk|, the run prints a warning, since its expansion can diverge.
+- For a stimulated echo of three protons (whole bath in one cluster), the error of order 2 is
+  3e-5 of the zero-delay amplitude for a thermal bath and 8e-5 for a sampled one.
 
 ## 9. `[cluster_expansion]`
 
@@ -974,7 +1010,8 @@ marked "always" are written whenever the output is saved):
                                      with the rotating frame frequency
                                      (Hz) if the signal depends on it,
                                      and the warnings about matrix 
-                                     elements of detection_operator
+                                     elements of detection_operator and
+                                     coherence transfer pathways
   rng_seed.txt                       always: the main seed
   output_log.txt                     always: the terminal output, appended
   signal.csv                         always: weighted average over structures
@@ -1033,6 +1070,12 @@ files. `signal.csv` and `sans_spin_signals.csv` are sums over the elements. In
 `methyl_partitions/`, the partition with the empty cluster (`bath`) is a sum as well; the
 others, which are ratios that start at 1, are averages weighted by the signals of the
 empty cluster.
+
+For a custom sequence, the subdirectories are `detect_<n>_pathway_<k>-<b>_<k>-<b>.../`, one for
+each coherence transfer pathway (section 8): n is the number of the `detect` step (from 1), and
+the pairs are the levels k and b of the element |v_k⟩⟨v_b| after the first pulse and after each
+later `"pi/2"` pulse. π pulses only exchange levels and have no pair. If the sequence starts with a
+delay, the first pair is the element of the initial state.
 
 `zero_delay.csv` holds the reference for normalized signals in one row:
 

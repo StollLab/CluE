@@ -599,7 +599,7 @@ cluster_signals = true\nsans_spin_signals = true\nmethyl_partitions = true";
     names
   };
   for name in ["auxiliary_signals", "cluster_signals"]{
-    assert_eq!(subdirs(name), ["element_1_0", "element_1_1"]);
+    assert_eq!(subdirs(name), ["detect_1_pathway_0-1", "detect_1_pathway_1-1"]);
   }
 
   // A run without the averages gives the same signal.
@@ -643,7 +643,7 @@ cluster_signals = true\nsans_spin_signals = true\nmethyl_partitions = true";
   // element [1, 1] gives twice its part, 0.7 times the signal of `d11`.
   let before = read(&dir, "signal.csv");
   let batch = dir.join(ori)
-    .join("auxiliary_signals/element_1_1/cluster_size_0_batch_0.csv");
+    .join("auxiliary_signals/detect_1_pathway_1-1/cluster_size_0_batch_0.csv");
   let text = std::fs::read_to_string(&batch).unwrap();
   let (header, values) = text.split_once('\n').unwrap();
   let doubled = values.lines().map(|line| line.split(',')

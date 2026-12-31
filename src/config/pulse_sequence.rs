@@ -182,7 +182,8 @@ impl PulseSequence{
   }
   //----------------------------------------------------------------------------
   /// This function returns the number of π/2 pulses. More than one gives
-  /// several coherence transfer pathways.
+  /// several coherence transfer pathways 
+  /// (`quantum::coherence_pathways::find_coherence_pathways()`).
   pub fn number_half_pi_pulses(&self) -> usize{
     match self{
       PulseSequence::FreeEvolution => 0,
@@ -194,6 +195,35 @@ impl PulseSequence{
   }
   //----------------------------------------------------------------------------
 }
+
+//------------------------------------------------------------------------------
+/// This function returns the number of `detect` steps of a custom sequence.
+pub fn number_detect_steps(steps: &[PulseStepSpecifier]) -> usize{
+  steps.iter().filter(|step| **step == PulseStepSpecifier::Detect).count()
+}
+//------------------------------------------------------------------------------
+/// This function returns the steps of a custom sequence up to the `detect` step
+/// with the index `detect_step` (from 0), without the earlier `detect` steps, 
+/// which do not change the state.
+pub fn steps_to_detection(steps: &[PulseStepSpecifier], detect_step: usize) 
+  -> Vec::<PulseStepSpecifier>
+{
+  let mut out = Vec::<PulseStepSpecifier>::with_capacity(steps.len());
+  let mut number = 0;
+  for step in steps.iter(){
+    if *step != PulseStepSpecifier::Detect{
+      out.push(step.clone());
+      continue;
+    }
+    if number == detect_step{
+      out.push(PulseStepSpecifier::Detect);
+      break;
+    }
+    number += 1;
+  }
+  out
+}
+//------------------------------------------------------------------------------
 
 impl FromStr for PulseSequence {
   type Err = CluEError;

@@ -15,14 +15,17 @@ use crate::config::{
   SAVE_FILE_CENTRAL_SPIN_COOR,
   SAVE_FILE_ROTORS,
   SAVE_FILE_METHYL_PARTITIONS,
+  SAVE_DIR_DETECT_PREFIX,
   SAVE_DIR_ELEMENT_PREFIX,
   SAVE_DIR_ORIENTATION_PREFIX,
+  SAVE_DIR_PATHWAY_PREFIX,
   SAVE_FILE_ORIENTATIONS,
   SAVE_FILE_PRIMARY_CELL_PDB,
   SAVE_FILE_SANS_SPIN_SIGNALS,
   SAVE_FILE_TENSORS,
 };
 use crate::CluEError;
+use crate::config::pulse_sequence::PulseSequence;
 use crate::cluster_methods::cce::gcce;
 use crate::cluster::methyl_clusters::partition_cluster_set_by_exchange_groups;
 use crate::cluster::{
@@ -73,6 +76,7 @@ use crate::quantum::{
     resonance_frequency,
   },
   cluster_operators::{ClusterSpinOperators,DetectionElement},
+  coherence_pathways::{CoherencePathway,find_coherence_pathways},
   spin_states::SpinStates,
 };
 use crate::math;
@@ -700,12 +704,28 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   }
 
 
-  // The gCCE is made for each matrix element of the detection operator, and
-  // the signals are summed (`DetectionElement`). The elements are those of this 
-  // orientation, so they are summed before the average. The other methods have 
-  // one coherence, `None` here.
+  // The gCCE is made for each matrix element of the detection operator 
+  // (`DetectionElement`), or for each coherence transfer pathway of a custom
+  // sequence (`CoherencePathway`), and the signals are summed. The elements are
+  // those of this orientation, so they are summed before the average. The other
+  // methods have one coherence.
   let mut warnings = Vec::<ElementWarning>::new();
-  let elements = if is_gcce{
+  let expansions = if is_gcce 
+    && matches!(config.pulse_sequence, Some(PulseSequence::Custom(_)))
+  {
+    let pathways = find_coherence_pathways(&tensors, &zero_delay, config)?;
+    let size = estimate_dropped_signal(&pathways, &cluster_set, spin_ops, 
+        &states, &tensors, config)?;
+    warnings.extend(size.map(ElementWarning::dropped_pathways));
+    warnings.extend(ElementWarning::new(ElementProblem::SmallPathwaySignal,
+          &elements_with_small_amplitude(&pathways, &zero_delay), None));
+    if pathways.len() > 1{
+      clue_println!("{} cluster correlation expansions, for {} coherence \
+transfer pathways.", pathways.len(), 
+          pathways.iter().map(|p| p.number()).sum::<usize>());
+    }
+    pathways.into_iter().map(Expansion::Pathway).collect()
+  }else if is_gcce{
     let split = split_elements_without_bare_signal(spin_ops, &states, &tensors,
         &zero_delay, config)?;
     let size = estimate_left_out_signal(&split.undefined, &cluster_set, 
@@ -714,46 +734,47 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
           &split.undefined, size));
     warnings.extend(ElementWarning::new(ElementProblem::SmallBareSignal, 
           &split.small, None));
-    split.defined.into_iter().map(Some)
-      .collect::<Vec::<Option<DetectionElement>>>()
-  }else{
-    vec![None]
-  };
-  let has_several_elements = elements.len() > 1;
-  if has_several_elements{
-    let labels = elements.iter().flatten().map(|element| element.label())
-      .collect::<Vec::<String>>();
-    clue_println!("{} cluster correlation expansions, for the matrix elements \
+    if split.defined.len() > 1{
+      let labels = split.defined.iter().map(|element| element.label())
+        .collect::<Vec::<String>>();
+      clue_println!("{} cluster correlation expansions, for the matrix elements \
 {}.", labels.len(), labels.join(", "));
-  }
+    }
+    split.defined.into_iter().map(Expansion::Element).collect()
+  }else{
+    vec![Expansion::Whole]
+  };
+  let number_expansions = expansions.len();
 
   let n_tot = config.get_total_number_timesteps();
   let mut order_n_signals = Vec::<Signal>::new();
   let mut sans_spin_signals = Vec::<Signal>::new();
-  let mut methyl_partitions = MethylPartitions::new(has_several_elements
-      || elements.iter().flatten().any(|e| e.conjugate_ratio.is_some()), n_tot);
+  let mut methyl_partitions = MethylPartitions::new(number_expansions > 1
+      || expansions.iter().filter_map(|expansion| expansion.element())
+        .any(|e| e.conjugate_ratio.is_some()), n_tot);
   let save_sans_spin_signals = save_path_opt.is_some() 
     && config.write_sans_spin_signals == Some(true);
   let save_methyl_partitions = save_path_opt.is_some() 
     && config.write_methyl_partitions == Some(true);
 
-  let number_elements = elements.len();
-  for (ielement, element) in elements.into_iter().enumerate(){
-    // Each element needs clusters without signals. The last one can take them.
-    let mut clusters = if ielement + 1 < number_elements{
+  for (iexpansion, expansion) in expansions.iter().enumerate(){
+    // Each expansion needs clusters without signals. The last one can take them.
+    let mut clusters = if iexpansion + 1 < number_expansions{
       cluster_set.clone()
     }else{
       std::mem::replace(&mut cluster_set, ClusterSet::from(Vec::new()))
     };
 
-    // Batch files are loaded if they exist, so each element has its own.
-    let mut element_dir: Option<String> = None;
-    if let Some(element) = &element{
-      spin_ops.set_detection_element(element)?;
-      if has_several_elements{
-        let [i, j] = element.levels;
-        element_dir = Some(format!("{}{}_{}", SAVE_DIR_ELEMENT_PREFIX, i, j));
-      }
+    // Batch files are loaded if they exist, so each expansion has its own.
+    let element_dir = if number_expansions > 1{
+      expansion.dir()
+    }else{
+      None
+    };
+    match expansion{
+      Expansion::Whole => (),
+      Expansion::Element(element) => spin_ops.set_detection_element(element)?,
+      Expansion::Pathway(pathway) => spin_ops.set_pathway(pathway)?,
     }
 
     let batch_files = save_path_opt.as_ref().map(|path| BatchFiles{
@@ -776,8 +797,8 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
       }
     }
 
-    // The contribution of the element, and of its conjugate, to a sum.
-    let contribution = |signal: Signal| match &element{
+    // The contribution of the expansion, and of its conjugate, to a sum.
+    let contribution = |signal: Signal| match expansion.element(){
       Some(element) => element.add_conjugate(signal),
       None => signal,
     };
@@ -799,8 +820,8 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
         signals.into_iter().map(&contribution).collect());
   }
 
-  // Without any element, the signal is zero.
-  if number_elements == 0{
+  // Without any element or pathway, the signal is zero.
+  if number_expansions == 0{
     order_n_signals = vec![Signal::zeros(n_tot); max_cluster_size + 1];
     sans_spin_signals = vec![Signal::zeros(n_tot); structure.number_active()];
   }
@@ -832,6 +853,42 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
 
   Ok((order_n_signals, zero_delay, warnings))
 } 
+//------------------------------------------------------------------------------
+// `Expansion` is what one cluster correlation expansion is made for.
+enum Expansion{
+  // The only coherence of a method without a central spin in its clusters.
+  Whole,
+  // A matrix element of the detection operator, for a named pulse sequence. 
+  Element(DetectionElement),
+  // A coherence transfer pathway of a custom pulse sequence.
+  Pathway(CoherencePathway),
+}
+impl Expansion{
+  //----------------------------------------------------------------------------
+  fn element(&self) -> Option<&DetectionElement>{
+    match self{
+      Expansion::Whole => None,
+      Expansion::Element(element) => Some(element),
+      Expansion::Pathway(pathway) => Some(&pathway.element),
+    }
+  }
+  //----------------------------------------------------------------------------
+  // This function returns the subdirectory of the batch files, which are those 
+  // of only this expansion.
+  fn dir(&self) -> Option<String>{
+    match self{
+      Expansion::Whole => None,
+      Expansion::Element(element) => {
+        let [i, j] = element.levels;
+        Some(format!("{}{}_{}", SAVE_DIR_ELEMENT_PREFIX, i, j))
+      },
+      Expansion::Pathway(pathway) => Some(format!("{}{}_{}{}", 
+            SAVE_DIR_DETECT_PREFIX, pathway.detect_step + 1, 
+            SAVE_DIR_PATHWAY_PREFIX, pathway.name())),
+    }
+  }
+  //----------------------------------------------------------------------------
+}
 //------------------------------------------------------------------------------
 // This function adds `signals` to `sums`, which is empty at first.
 fn add_signals(sums: &mut Vec::<Signal>, signals: Vec::<Signal>){
@@ -933,6 +990,72 @@ fn estimate_left_out_signal(undefined: &[DetectionElement],
     }
   }
   Ok(largest)
+}
+//------------------------------------------------------------------------------
+// This function estimates the signal that a custom sequence loses because only 
+// `pathways`, those with a signal of the bare central spin, are calculated. 
+// The bath can mix the levels during a delay, and then gives other pathways a 
+// signal as well. The estimate is the largest difference between the signal of
+// the whole sequence and the sum of the pathways in a cluster of size 1, or 
+// `None` if there are no such clusters. It is for one cluster, and not for the 
+// whole bath (plan_norm.md, Q37).
+// Call it before a pathway is set in `spin_ops`.
+fn estimate_dropped_signal(pathways: &[CoherencePathway], 
+    cluster_set: &ClusterSet, spin_ops: &mut ClusterSpinOperators, 
+    states: &SpinStates, tensors: &HamiltonianTensors, config: &Config)
+  -> Result<Option<f64>,CluEError>
+{
+  let Some(run_in_parallel) = config.run_in_parallel else{
+    return Err(CluEError::NoRunInParallel);
+  };
+  let clusters = match cluster_set.clusters.get(1){
+    Some(clusters) if !clusters.is_empty() => clusters,
+    _ => return Ok(None),
+  };
+  let calculate = |spin_ops: &ClusterSpinOperators| 
+    -> Result<Vec::<Signal>,CluEError>
+  {
+    let signal_of = |cluster: &Cluster| gcce(cluster.vertices(), states, 
+        spin_ops, tensors, config)?
+      .ok_or_else(|| CluEError::ClusterHasNoSignal(cluster.to_string()));
+    if run_in_parallel{
+      clusters.par_iter().map(signal_of).collect()
+    }else{
+      clusters.iter().map(signal_of).collect()
+    }
+  };
+
+  let mut differences = calculate(spin_ops)?;
+  for pathway in pathways.iter(){
+    spin_ops.set_pathway(pathway)?;
+    for (difference, signal) in differences.iter_mut()
+      .zip(calculate(spin_ops)?)
+    {
+      *difference = &*difference - &pathway.element.add_conjugate(signal);
+    }
+  }
+  Ok(Some(differences.iter().map(largest_absolute_value)
+        .fold(0.0, f64::max)))
+}
+//------------------------------------------------------------------------------
+// This function returns the elements of the detection operator at the end of the
+// pathways whose signal of the bare central spin is very small, but not zero, so
+// that their expansion can diverge (as in `split_elements_without_bare_signal()`). 
+// This signal has the absolute value of the amplitude at every time point.
+fn elements_with_small_amplitude(pathways: &[CoherencePathway], 
+    zero_delay: &ZeroDelay) -> Vec::<DetectionElement>
+{
+  let mut elements = Vec::<DetectionElement>::new();
+  for pathway in pathways.iter(){
+    let element = &pathway.element;
+    if pathway.amplitude.norm() 
+      < SMALL_BARE_SIGNAL*zero_delay.scale()*element.relative_size
+      && !elements.contains(element)
+    {
+      elements.push(element.clone());
+    }
+  }
+  elements
 }
 //------------------------------------------------------------------------------
 // For each active spin in structure, this function calculates the signal,

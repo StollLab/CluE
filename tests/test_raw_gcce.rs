@@ -132,7 +132,7 @@ the signal has the total delay time 4 μs, not 0"), "{}", text_fixed);
 }
 //------------------------------------------------------------------------------
 // Two π/2 pulses leave no coherence at zero delay. The run warns about the 
-// pathways and the amplitude, does not calculate T_dec, and saves the signal.
+// amplitude, does not calculate T_dec, and saves the signal.
 #[test]
 fn int_test_negligible_amplitude_is_reported(){
   let (signals, zero_delay, text) = simulate("two_pulses", 
@@ -141,9 +141,7 @@ fn int_test_negligible_amplitude_is_reported(){
   assert!(zero_delay.is_negligible());
   assert_eq!(signals[2].len(), N);
   assert!(!text.contains("T_dec = "), "{}", text);
-  for message in ["Warning: the pulse sequence has 2 \"pi/2\" pulses",
-    "so the result is not reliable, and the signal can diverge",
-    "Structure average: T_dec is not calculated: the zero-delay amplitude is \
+  for message in ["Structure average: T_dec is not calculated: the zero-delay amplitude is \
 zero", "Warning: the zero-delay amplitude of the averaged signal is zero"]
   {
     assert_eq!(text.matches(message).count(), 1, "{}: {}", message, text);
@@ -240,11 +238,12 @@ const KEEP: &str = "[central_spin]\n  drop_unpolarized_density_matrix = false";
 //------------------------------------------------------------------------------
 // One π/2 pulse gives no signal from the unpolarized part, apart from the 
 // mixing of the electron levels, for the joint thermal state and for a 
-// product state. For the echo, the difference is not zero (8e-8 when written),
-// so the key is used; for the FID, it is of the size of rounding errors.
+// product state. For the named echo, the difference is not zero (8e-8 when 
+// written), so the key is used; for the FID, it is of the size of rounding 
+// errors. A custom sequence has no pathway for this part.
 #[test]
 fn int_test_unpolarized_part_does_not_change_an_echo(){
-  for (name, sequence) in [("hahn", HAHN), ("fid", 
+  for (name, sequence) in [("hahn", "\"hahn\""), ("custom", HAHN), ("fid", 
         r#"[["pulse","pi/2"], ["delay","tau"], ["detect"]]"#)]
   {
     for (state, line) in [("joint", ""), 
@@ -350,36 +349,50 @@ fn int_test_unpolarized_part_of_a_stimulated_echo(){
     a.iter().flatten().zip(b.iter().flatten()).map(|(v, w)| (v - w).norm())
       .fold(0.0, f64::max)
   };
-  let (dropped, a, _) = simulate_three_spins("thermal", &[]);
-  let (kept, a_kept, _) = simulate_three_spins("thermal_keep", &[KEEP_THREE]);
-  assert!((a - a_kept).norm() < 1e-12*a.norm());
-  let change = difference(&dropped, &kept)/a.norm();
-  assert!(change > 1e-6 && change < 1e-4, "{}", change);
-
   let sampled = [("ensemble = true", "ensemble = false"), 
     ("number_runs = 1", "number_runs = 50")];
-  let largest = |name: &str, edits: &[(&str,&str)]|{
-    let (signals, a, _) = simulate_three_spins(name, edits);
-    assert_eq!(signals.len(), 50);
-    signals.iter().flatten().map(|v| v.norm()).fold(0.0, f64::max)/a.norm()
-  };
-  let max_dropped = largest("sampled", &sampled);
-  assert!(max_dropped < 1.0 + 1e-9, "{}", max_dropped);
-  let max_kept = largest("sampled_keep", &[sampled[0], sampled[1], 
-      KEEP_THREE]);
-  assert!(max_kept > 1.1, "{}", max_kept);
-
-  // Dropping the part is the same as giving the traceless matrix.
   let whole = ("density_matrix = \"thermal\"", 
       "density_matrix = [[0.492, 0.0], [0.0, 0.508]]");
   let traceless = ("density_matrix = \"thermal\"", 
       "density_matrix = [[-0.008, 0.0], [0.0, 0.008]]");
-  let (dropped, a, _) = simulate_three_spins("whole", &[sampled[0], 
-      sampled[1], whole]);
-  let (expected, _, _) = simulate_three_spins("traceless", &[sampled[0],
-      sampled[1], traceless, KEEP_THREE]);
+  // The runs are independent, so they run at the same time.
+  let inputs = [
+    ("thermal", vec![]),
+    ("thermal_keep", vec![KEEP_THREE]),
+    ("sampled", sampled.to_vec()),
+    ("sampled_keep", vec![sampled[0], sampled[1], KEEP_THREE]),
+    ("whole", vec![sampled[0], sampled[1], whole]),
+    ("traceless", vec![sampled[0], sampled[1], traceless, KEEP_THREE]),
+  ];
+  let results = std::thread::scope(|scope|{
+    let threads = inputs.iter().map(|(name, edits)| 
+        scope.spawn(move || simulate_three_spins(name, edits)))
+      .collect::<Vec::<_>>();
+    threads.into_iter().map(|thread| thread.join().unwrap())
+      .collect::<Vec::<_>>()
+  });
+  let [thermal, thermal_keep, sampled, sampled_keep, whole, traceless] 
+    = results.as_slice() else{ panic!("{}", results.len()); };
+
+  let ((dropped, a, _), (kept, a_kept, _)) = (thermal, thermal_keep);
+  assert!((a - a_kept).norm() < 1e-12*a.norm());
+  let change = difference(dropped, kept)/a.norm();
+  assert!(change > 1e-6 && change < 1e-4, "{}", change);
+
+  let largest = |(signals, a, _): &(Vec::<Vec::<Complex::<f64>>>, 
+        Complex::<f64>, String)|{
+    assert_eq!(signals.len(), 50);
+    signals.iter().flatten().map(|v| v.norm()).fold(0.0, f64::max)/a.norm()
+  };
+  let max_dropped = largest(sampled);
+  assert!(max_dropped < 1.0 + 1e-9, "{}", max_dropped);
+  let max_kept = largest(sampled_keep);
+  assert!(max_kept > 1.1, "{}", max_kept);
+
+  // Dropping the part is the same as giving the traceless matrix.
+  let ((dropped, a, _), (expected, _, _)) = (whole, traceless);
   assert!((a.norm() - 0.008).abs() < 1e-12, "{}", a);
-  assert!(difference(&dropped, &expected) < 1e-9*a.norm());
+  assert!(difference(dropped, expected) < 1e-9*a.norm());
 }
 //------------------------------------------------------------------------------
 // A run warns if the dropped part is not small: with electrons in the bath, or
@@ -418,27 +431,38 @@ is not small").count(), expected, "{}: {}", name, text);
   }
 }
 //------------------------------------------------------------------------------
-// The CCE product of several pathways diverges for the 1omp bath; the run says
-// so, also when the output is loaded. A Hahn echo has no such warning.
+// The CCE product diverges if the central spin alone has a very small signal, 
+// here in the element [2, 1] of "S+", from a coherence of 1e-6 in the density
+// matrix. The run says so, also when the output is loaded. A Hahn echo has no 
+// such warning, and neither has a stimulated echo, which diverged when its 
+// pathways were in one expansion.
 #[test]
 fn int_test_diverging_signal_is_reported(){
   let diverges = "Warning: the cluster correlation expansion diverges";
-  let unreliable = "so the result is not reliable, and the signal can diverge";
-  let dir = write_input("diverging", r#"[["pulse","pi/2"], ["delay",1], 
-    ["pulse","pi/2"], ["delay","tau"], ["pulse","pi/2"], ["delay",1], 
-    ["detect"]]"#, &[]);
+  let detection = "  detection_operator = [\n    [0.0,1.0],\n    [0.0,0.0],\n  ]";
+  let dir = write_input("diverging", "\"hahn\"", &[(detection, 
+    "  multiplicity = 3
+  transition = [0, 1]
+  detection_operator = \"S+\"
+  density_matrix = [[0.3, 1e-6, 0.0], [1e-6, 0.33, 0.0], [0.0, 0.0, 0.37]]
+  zerofield.values = [-5000.0, -5000.0, 10000.0]
+  zerofield.axes.x = [1.0, 0.0, 0.0]
+  zerofield.axes.y = [0.0, 1.0, 0.0]")]);
   let (success, text) = run(&dir);
   assert!(success, "{}", text);
-  for message in [diverges, unreliable]{
-    assert_eq!(text.matches(message).count(), 1, "{}: {}", message, text);
-  }
+  assert_eq!(text.matches(diverges).count(), 1, "{}", text);
   let (success, text) = run(&dir);
   assert!(success && text.contains("already complete"), "{}", text);
   assert_eq!(text.matches(diverges).count(), 1, "{}", text);
   std::fs::remove_dir_all(&dir).unwrap();
 
-  let (_, _, text) = simulate("not_diverging", HAHN, &[]);
-  assert!(!text.contains(diverges) && !text.contains(unreliable), "{}", text);
+  let stimulated = r#"[["pulse","pi/2"], ["delay",1], ["pulse","pi/2"], 
+    ["delay","tau"], ["pulse","pi/2"], ["delay",1], ["detect"]]"#;
+  for (name, sequence) in [("hahn", HAHN), ("stimulated", stimulated)]{
+    let (_, _, text) = simulate(&format!("not_diverging_{}", name), sequence, 
+        &[]);
+    assert!(!text.contains(diverges), "{}", text);
+  }
 }
 //------------------------------------------------------------------------------
 // Without a field, the levels have equal populations, so the amplitude and all

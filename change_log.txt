@@ -19,6 +19,11 @@ NOTE:
   names.
 
 ADDED:
+  A warning for gCCE with a custom pulse sequence if the part of the signal that
+  is missing, because coherence transfer pathways without a signal of the 
+  central spin alone are dropped, is not small: above 1e-3 of the zero-delay 
+  amplitude in a cluster of size 1. The estimate is saved in clue_manifest.toml.
+
   For gCCE (plan_norm.md, step 5_audit; no signal changes): 
   - The warning about left-out matrix elements of
     central_spin.detection_operator gives an estimate of the missing signal, from
@@ -55,8 +60,8 @@ ADDED:
   these methods do not use.
 
   A warning if the averaged gCCE signal diverges: a point is not finite, or 
-  larger than 10 times the zero-delay amplitude. This happens for sequences 
-  with two or more "pi/2" pulses.
+  larger than 10 times the zero-delay amplitude. This happens if the central
+  spin alone has a very small signal in a matrix element.
 
   The output file zero_delay.csv beside every signal.csv (plan_norm.md): 
   the zero-delay amplitude a = Tr[rho_S P^dagger D P], the signal of the 
@@ -72,10 +77,8 @@ ADDED:
   orientation signals (output.orientation_signals = false), the instances 
   are computed again.
 
-  Warnings for gCCE: a custom sequence with two or more "pi/2" pulses (the
-  cluster correlation expansion does not hold for the sum of several
-  coherence transfer pathways), an averaged zero-delay amplitude that is
-  zero, and averages over orientations that depend on arbitrary choices of 
+  Warnings for gCCE: an averaged zero-delay amplitude that is zero, and 
+  averages over orientations that depend on arbitrary choices of 
   the code (central_spin.frame = "zeeman" with a matrix or an operator name
   as detection_operator or density_matrix, and S > 1/2 or a strongly
   anisotropic g_matrix; see "frame and orientation averages" in config.md).
@@ -518,6 +521,23 @@ ADDED:
   process (threads) write into the log opened last.
 
 CHANGED:
+  gCCE makes one cluster correlation expansion for each coherence transfer 
+  pathway and each "detect" step of a custom pulse sequence, and sums the 
+  signals (plan_norm.md, step 6a). Before, one product of the summed signals was
+  made, which was wrong, and could diverge, for two or more "pi/2" pulses, 
+  and wrong without a warning for several "detect" steps, also with one 
+  pathway. A stimulated echo needs 8 expansions for S = 1/2 and "S+", so the run
+  takes about that many times longer. With several expansions, auxiliary_signals
+  and cluster_signals have one subdirectory detect_<n>_pathway_<k>-<b>... for 
+  each. Custom sequences with one pathway and one "detect" step change slightly, 
+  by the signal that the bath gives to other pathways (about 1e-7 of the 
+  zero-delay amplitude for a Hahn echo with three protons). Named sequences do 
+  not change.
+  The physics fingerprint has a new entry, coherence_transfer_pathways, for 
+  every method, so outputs of earlier versions are not resumed, although only
+  the signals of custom sequences change: move these outputs, or calculate them
+  again. No input key sets this entry yet.
+
   gCCE makes one cluster correlation expansion for each matrix element of
   central_spin.detection_operator between the energy levels of the central
   spin, and sums the signals (plan_norm.md, step 5). Before, one product of 

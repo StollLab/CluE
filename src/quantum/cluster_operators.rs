@@ -1,6 +1,8 @@
 use crate::physical_constants::*;
 use crate::clue_errors::*;
 use crate::config::{Config, CentralSpinPopulation,DetectionOp,CentralSpinFrame};
+use crate::config::pulse_sequence::PulseSequence;
+use crate::quantum::coherence_pathways::{CoherencePathway,PathwayProjectors};
 use crate::quantum::pulse_sequences::{
   ideal_pulse,
   PI_OVER_2_PULSE_NAME,
@@ -63,6 +65,11 @@ const HERMITIAN_TOLERANCE: f64 = 1e-12;
 /// `rotating_frame` is also `None` in the lab frame.
 /// `detection_elements` are the matrix elements of the detection operator 
 /// (gCCE) at the current orientation (`DetectionElement`).
+/// `level_projectors` are the projectors onto the levels of the central spin 
+/// at the current orientation, for each bath multiplicity and level. They are 
+/// built only for a custom pulse sequence, whose signals are calculated for 
+/// each coherence transfer pathway. `pathway` is the current one; without it, 
+/// the signal is the sum of all pathways and `detect` steps.
 pub struct ClusterSpinOperators {
   det_multiplicity: usize,
   bath_multiplicities: Vec<usize>, 
@@ -70,6 +77,8 @@ pub struct ClusterSpinOperators {
   cluster_spin_ops: Vec<KronSpinOperators>,
   detection_ops: Vec<DetectionSpinOperators>,
   detection_elements: Vec<DetectionElement>,
+  level_projectors: Vec::<Vec::<DetectionSpinOpList>>,
+  pathway: Option<CoherencePathway>,
   cce_fid_phase: Option<Signal>,
   rotating_frame: Option<RotatingFrameOperators>,
 }
@@ -92,6 +101,8 @@ impl<'a> ClusterSpinOperators {
 
     let mut cluster_spin_ops = Vec::<KronSpinOperators>::with_capacity(n_mults);
 
+    let level_projectors = build_level_projectors(&det_hamiltonian.1, 
+        bath_multiplicities, max_size, config)?;
     let (detection_ops, detection_elements) = build_detection_operators(
         det_hamiltonian, 
         bath_multiplicities, max_size, config)?;
@@ -111,6 +122,8 @@ impl<'a> ClusterSpinOperators {
         cluster_spin_ops,
         detection_ops,
         detection_elements,
+        level_projectors,
+        pathway: None,
         cce_fid_phase: None,
         rotating_frame: None,
         })
@@ -123,6 +136,7 @@ impl<'a> ClusterSpinOperators {
   /// orientation (`build_central_spin_hamiltonian` of the rotated tensors).
   /// The bath spin operators do not depend on the orientation and are kept.
   /// The central-spin multiplicity must equal the one used in `new`.
+  /// No pathway is set afterwards.
   pub fn set_central_spin(&mut self, 
       det_hamiltonian: (Array1::<f64>,CxMat), config: &Config)
     -> Result<(),CluEError>
@@ -132,6 +146,9 @@ impl<'a> ClusterSpinOperators {
       return Err(CluEError::CentralSpinMultiplicityChanged(
             self.det_multiplicity, det_multiplicity));
     }
+    self.level_projectors = build_level_projectors(&det_hamiltonian.1, 
+        &self.bath_multiplicities, self.max_size, config)?;
+    self.pathway = None;
     (self.detection_ops, self.detection_elements) = build_detection_operators(
         det_hamiltonian, &self.bath_multiplicities, self.max_size, config)?;
     Ok(())
@@ -158,6 +175,45 @@ impl<'a> ClusterSpinOperators {
           self.max_size)?;
     }
     Ok(())
+  }
+  //----------------------------------------------------------------------------
+  /// This function selects the coherence transfer pathway of the gCCE signals
+  /// of a custom pulse sequence, until the next call of this function or of 
+  /// `set_central_spin()`. The detection operator is replaced by the element 
+  /// that detects the pathway.
+  pub fn set_pathway(&mut self, pathway: &CoherencePathway)
+    -> Result<(),CluEError>
+  {
+    self.set_detection_element(&pathway.element)?;
+    self.pathway = Some(pathway.clone());
+    Ok(())
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the pathway set by `set_pathway()`.
+  pub fn get_pathway(&'a self) -> Option<&'a CoherencePathway>{
+    self.pathway.as_ref()
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns the projectors of `pathway` for clusters of 
+  /// `cluster_size` spins (the central spin included).
+  pub fn get_pathway_projectors(&'a self, pathway: &CoherencePathway, 
+      spin_multiplicity: usize, cluster_size: usize) 
+    -> Result<PathwayProjectors<'a>,CluEError>
+  {
+    let Some(projectors) = self.bath_multiplicities.iter()
+      .position(|&mult| mult == spin_multiplicity)
+      .and_then(|ii| self.level_projectors.get(ii))
+    else{
+      return Err(CluEError::NoDetOpWithMultiplicity(spin_multiplicity));
+    };
+    let ket_and_bra = |[k, b]: [usize;2]| -> Result<[&'a CxMat;2],CluEError>{
+      Ok([projectors[k].get(cluster_size)?, projectors[b].get(cluster_size)?])
+    };
+    Ok(PathwayProjectors{
+      initial: pathway.initial.map(ket_and_bra).transpose()?,
+      after_pulses: pathway.after_pulses.iter().map(|e| ket_and_bra(*e))
+        .collect::<Result<Vec::<_>,_>>()?,
+    })
   }
   //----------------------------------------------------------------------------
   /// This function sets the factor of every CCE cluster signal of an FID at
@@ -401,11 +457,8 @@ fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
   };
 
   // The state of a cluster is Hermitian if that of the central spin is.
-  let state_is_hermitian = match &density_matrix_opt{
-    Some(rho) => (rho - &rho.t().map(|v| v.conj())).norm() 
-      <= HERMITIAN_TOLERANCE*rho.norm(),
-    None => true,
-  };
+  let state_is_hermitian = density_matrix_opt.as_ref()
+    .is_none_or(is_hermitian);
   let detection_elements = get_detection_elements(&detection_operator, eigvecs,
       state_is_hermitian);
 
@@ -454,6 +507,33 @@ fn build_detection_operators(det_hamiltonian: (Array1::<f64>,CxMat),
   }
 
   Ok((detection_ops, detection_elements))
+}
+//------------------------------------------------------------------------------
+// This function returns the projectors onto the levels of the central spin, the
+// columns of `eigvecs`, for each bath multiplicity and level. The list is empty
+// if no pathways are needed: without a custom pulse sequence, or without a 
+// central spin (CCE).
+fn build_level_projectors(eigvecs: &CxMat, bath_multiplicities: &[usize], 
+    max_size: usize, config: &Config) 
+  -> Result<Vec::<Vec::<DetectionSpinOpList>>,CluEError>
+{
+  let det_multiplicity = eigvecs.dim().0;
+  if det_multiplicity <= 1 
+    || !matches!(config.pulse_sequence, Some(PulseSequence::Custom(_)))
+  {
+    return Ok(Vec::<Vec::<DetectionSpinOpList>>::new());
+  }
+  bath_multiplicities.iter().map(|&spin_multiplicity|
+      (0..det_multiplicity).map(|level| DetectionSpinOpList::new(
+          &ket_bra(eigvecs, level, level), det_multiplicity, spin_multiplicity,
+          max_size)).collect()
+  ).collect()
+}
+//------------------------------------------------------------------------------
+/// This function returns `true` if `matrix` is Hermitian up to rounding.
+pub(crate) fn is_hermitian(matrix: &CxMat) -> bool{
+  (matrix - &matrix.t().map(|v| v.conj())).norm() 
+    <= HERMITIAN_TOLERANCE*matrix.norm()
 }
 //------------------------------------------------------------------------------
 // This function returns |v_i⟩⟨v_j| of the columns i and j of `eigvecs`.
@@ -558,11 +638,11 @@ fn resonant_detection_operator(sop: &SpinOp, eigvecs: &CxMat,
   }
 }
 //------------------------------------------------------------------------------
-// This function returns the elements D_ij = ⟨v_i|D|v_j⟩ of the detection 
-// operator D in the levels of the central spin, the columns of `eigvecs`. 
-// Elements that are zero up to rounding are left out, which is exact, since the
-// signal is linear in D. For a Hermitian state, (j, i) is given by (i, j).
-fn get_detection_elements(detection_operator: &CxMat, eigvecs: &CxMat,
+/// This function returns the elements D_ij = ⟨v_i|D|v_j⟩ of the detection 
+/// operator D in the levels of the central spin, the columns of `eigvecs`. 
+/// Elements that are zero up to rounding are left out, which is exact, since the
+/// signal is linear in D. For a Hermitian state, (j, i) is given by (i, j).
+pub(crate) fn get_detection_elements(detection_operator: &CxMat, eigvecs: &CxMat,
     state_is_hermitian: bool) -> Vec::<DetectionElement>
 {
   let eigvecs_dag = eigvecs.t().map(|v| v.conj());

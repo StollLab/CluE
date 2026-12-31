@@ -204,7 +204,8 @@ mod seed_texts{
 /// `config_fingerprint` is `Config::physics_fingerprint()`;
 /// `input_files` are the files read during the run, with their content 
 /// hashes; `structures` holds the progress of each structure; `warnings` are
-/// those about matrix elements of the detection operator, found at the
+/// those about matrix elements of the detection operator and coherence transfer 
+/// pathways, found at the
 /// finished orientations of all structures.
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 pub struct Manifest{

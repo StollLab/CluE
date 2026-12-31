@@ -80,6 +80,8 @@ pub const SAVE_FILE_METHYL_PARTITIONS: &str = "methyl_partitions";
 /// `ori_theta_<θ>deg_phi_<φ>deg`.
 pub const SAVE_DIR_ORIENTATION_PREFIX: &str = "ori_";
 pub const SAVE_DIR_ELEMENT_PREFIX: &str = "element_";
+pub const SAVE_DIR_DETECT_PREFIX: &str = "detect_";
+pub const SAVE_DIR_PATHWAY_PREFIX: &str = "pathway_";
 pub const SAVE_FILE_ORIENTATIONS: &str = "orientation_grid";
 pub const SAVE_FILE_PARTITION_TABLE: &str = "partition_table";
 /// The primary cell of a structure, written once per structure in
@@ -116,6 +118,11 @@ pub struct Config{
   /// central spin 
   /// (`general_spin_hamiltonian::remove_unpolarized_central_spin()`).
   pub drop_unpolarized_density_matrix: Option<bool>,
+  /// The coherence transfer pathways to use; `None` stands for all. No input 
+  /// key sets it yet (plan_norm.md, step 6b). It is here since it changes the 
+  /// physics fingerprint: outputs with gCCE signals of custom sequences from
+  /// one expansion for the sum of the pathways are not resumed.
+  pub coherence_transfer_pathways: Option<Vec::<Vec::<String>>>,
   pub central_spin_zerofield_coupling: Option<TensorSpecifier>,
   pub mean_fields: Option<bool>,
   pub pulses: HashMap::<String,CxMat>,

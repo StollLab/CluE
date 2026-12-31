@@ -1124,20 +1124,6 @@ spin".to_string());
       }
     }
 
-    // The CCE product holds for one coherence transfer pathway. A sum of
-    // pathways is not a product (report_norm.md, 8.3).
-    if let (Some(ClusterMethod::GCCE), Some(pulse_sequence)) 
-      = (&self.cluster_method, &self.pulse_sequence)
-    {
-      let n = pulse_sequence.number_half_pi_pulses();
-      if n > 1{
-        warnings.push(format!("the pulse sequence has {} \"pi/2\" pulses, so \
-several coherence transfer pathways can contribute to the signal; the cluster \
-correlation expansion multiplies their sum as if it were one pathway, so the \
-result is not reliable, and the signal can diverge", n));
-      }
-    }
-
     // Only gCCE has operators of the central spin. CCE gives the coherence of
     // the transition, for the thermal state (`signal::zero_delay`), and APPA 
     // and LCE that of a spin-1/2 without a temperature.

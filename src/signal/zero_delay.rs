@@ -97,6 +97,59 @@ impl ZeroDelay{
 }
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+/// `BareCentralSpin` holds the operators of a cluster of only the central 
+/// spin, from the same code as those of the gCCE clusters, in the Zeeman basis.
+pub struct BareCentralSpin{
+  multiplicity: usize,
+  // Its density matrix is the whole one, which gives the scale of the rounding
+  // errors in the tolerance of the amplitude.
+  spin_ops: ClusterSpinOperators,
+  /// The eigenvectors (columns) in ascending energy order.
+  pub eigvecs: CxMat,
+  /// `central_spin.density_matrix`, or the thermal state if it is not set, 
+  /// without its unpolarized part if this part is dropped.
+  pub density_matrix: CxMat,
+}
+impl BareCentralSpin{
+  //----------------------------------------------------------------------------
+  /// This function builds the operators at the orientation to which `tensors`
+  /// are rotated.
+  pub fn new(tensors: &HamiltonianTensors, config: &Config) 
+    -> Result<Self,CluEError>
+  {
+    let mut config = config.clone();
+    if config.central_spin_population.is_none(){
+      config.central_spin_population = Some(CentralSpinPopulation::Thermal);
+    }
+    let drop_unpolarized = config.drop_unpolarized_density_matrix;
+    config.drop_unpolarized_density_matrix = Some(false);
+
+    let (eigvals, eigvecs) = build_central_spin_hamiltonian(tensors)?;
+    let multiplicity = eigvals.len();
+    let spin_ops = ClusterSpinOperators::new((eigvals, eigvecs.clone()), 
+        &[multiplicity], 1, &config)?;
+    let whole_density_matrix = spin_ops.get_density_matrix(multiplicity, 1)?;
+    let density_matrix = match drop_unpolarized{
+      Some(true) => remove_unpolarized_central_spin(whole_density_matrix, 
+          multiplicity)?,
+      Some(false) => whole_density_matrix.clone(),
+      None => return Err(CluEError::NoDropUnpolarizedDensityMatrix),
+    };
+    Ok(BareCentralSpin{multiplicity, spin_ops, eigvecs, density_matrix})
+  }
+  //----------------------------------------------------------------------------
+  pub fn detection_operator(&self) -> Result<&CxMat,CluEError>{
+    self.spin_ops.get_detection_operator(self.multiplicity, 1)
+  }
+  //----------------------------------------------------------------------------
+  pub fn pulse(&self, name: &str) -> Result<&CxMat,CluEError>{
+    self.spin_ops.get_pulse_operator(name, self.multiplicity, 1)
+  }
+  //----------------------------------------------------------------------------
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
 //------------------------------------------------------------------------------
 /// This function returns the zero-delay amplitude at the orientation to 
 /// which `tensors` are rotated, with its tolerance.
@@ -114,11 +167,7 @@ pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors,
 {
   let mut config = config.clone();
   match config.cluster_method{
-    Some(ClusterMethod::GCCE) => {
-      if config.central_spin_population.is_none(){
-        config.central_spin_population = Some(CentralSpinPopulation::Thermal);
-      }
-    },
+    Some(ClusterMethod::GCCE) => (),
     Some(ClusterMethod::CCE) => {
       if config.temperature.is_none(){
         return Ok(ZeroDelay::one());
@@ -134,33 +183,20 @@ pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors,
     None => return Err(CluEError::NoClusterMethod),
   }
 
-  // The operators of a cluster of only the central spin, from the same code
-  // as those of the gCCE clusters.
-  let central_spin = build_central_spin_hamiltonian(tensors)?;
-  let multiplicity = central_spin.0.len();
-  // The whole density matrix gives the scale of the rounding errors in the 
-  // tolerance; its unpolarized part is dropped below.
-  let drop_unpolarized = config.drop_unpolarized_density_matrix;
-  config.drop_unpolarized_density_matrix = Some(false);
-  let spin_ops = ClusterSpinOperators::new(central_spin, &[multiplicity], 1,
-      &config)?;
-  let whole_density_matrix = spin_ops.get_density_matrix(multiplicity, 1)?;
-  let density_matrix = match drop_unpolarized{
-    Some(true) => remove_unpolarized_central_spin(whole_density_matrix, 
-        multiplicity)?,
-    Some(false) => whole_density_matrix.clone(),
-    None => return Err(CluEError::NoDropUnpolarizedDensityMatrix),
-  };
+  let central_spin = BareCentralSpin::new(tensors, &config)?;
+  let BareCentralSpin{multiplicity, spin_ops, density_matrix, ..} 
+    = &central_spin;
+  let multiplicity = *multiplicity;
 
   let Some(pulse_sequence) = &config.pulse_sequence else{
     return Err(CluEError::NoPulseSequence);
   };
   let steps = match pulse_sequence{
     PulseSequence::Custom(specifiers) => generate_pulse_sequence(specifiers,
-        &spin_ops, multiplicity, 1)?,
+        spin_ops, multiplicity, 1)?,
     named => {
       let [pi_over_2, pi, detect]: [PulseStep; 3] 
-        = match get_standard_pulses(&spin_ops, multiplicity, 1)?.try_into(){
+        = match get_standard_pulses(spin_ops, multiplicity, 1)?.try_into(){
           Ok(pulses) => pulses,
           Err(_) => return Err(CluEError::UnexpectedPulseStep(2,
                 "a detection operator".to_string())),
@@ -182,9 +218,10 @@ pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors,
   };
 
   Ok(ZeroDelay{
-    amplitude: amplitude_without_delays(&steps, &density_matrix),
-    tolerance: amplitude_tolerance(whole_density_matrix, 
-        spin_ops.get_detection_operator(multiplicity, 1)?),
+    amplitude: amplitude_without_delays(&steps, density_matrix),
+    tolerance: amplitude_tolerance(
+        spin_ops.get_density_matrix(multiplicity, 1)?, 
+        central_spin.detection_operator()?),
   })
 }
 //------------------------------------------------------------------------------
@@ -320,9 +357,9 @@ sequence.", v0.amplitude, v0.tolerance);
 //------------------------------------------------------------------------------
 /// This function prints a warning if the averaged highest-order gCCE signal
 /// `signal` is not finite, or larger than `DIVERGED_SIGNAL` times its 
-/// zero-delay amplitude `v0`. The CCE product then diverges, as it can for 
-/// several coherence transfer pathways: their sum passes through zero, and
-/// cluster signals are divided by it. If `v0` is negligible, there is no
+/// zero-delay amplitude `v0`. The CCE product then diverges, as it can if the
+/// signal of the bare central spin is very small in a matrix element of the 
+/// detection operator, since cluster signals are divided by it. If `v0` is negligible, there is no
 /// scale, and `warn_if_negligible()` prints a warning.
 pub fn warn_if_diverged(signal: &[Complex64], v0: &ZeroDelay, config: &Config){
   if config.cluster_method != Some(ClusterMethod::GCCE) || v0.is_negligible(){

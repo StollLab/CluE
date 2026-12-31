@@ -116,6 +116,8 @@ src/
                      (partition.rs, methyl_clusters.rs), cluster TOML I/O
   quantum/           spin Hamiltonian construction and coupling tensors
     rotating_frame.rs  frame of the FID (conditions.rotating_frame_frequency)
+    coherence_pathways.rs  `CoherencePathway`: the coherence transfer pathways of a
+                     custom pulse sequence, each with its own gCCE
   signal/            signal calculation, CCE, analytic 2-cluster signals
     element_warnings.rs  `ElementWarning`: left-out matrix elements of the detection
                      operator, and those with a very small bare signal; saved in the 
@@ -133,6 +135,8 @@ tests/test_raw_gcce.rs  integration test: scale of gCCE and CCE signals, their z
                      and the unpolarized part of the initial state
 tests/test_detection_elements.rs  integration test: gCCE for each matrix element of the
                      detection operator, and "S+", "S-", "Sx", "Sy" in the Zeeman frame
+tests/test_coherence_pathways.rs  integration test: gCCE for each coherence transfer
+                     pathway and `detect` step of custom sequences
 tests/test_1omp_mmcif.rs  integration test: the 1omp run read from the mmCIF copy of the PDB file
 tests/test_rotating_frame.rs  integration test: FID of CCE and gCCE in the lab and rotating frames
 assets/              structures, TOML configs, and reference CSVs used by tests
