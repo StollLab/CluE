@@ -23,6 +23,7 @@ g_matrix.axes.y = [0.0, 1.0, 0.0]";
 // Directions off the axes, with their weights.
 const FIELDS: [[f64;4]; 4] = [[0.48, 0.60, 0.64, 0.4], [0.36, 0.48, -0.80, 0.3],
   [-0.96, 0.0, 0.28, 0.2], [0.0, 0.28, 0.96, 0.1]];
+const ONE_FIELD: [[f64;4]; 1] = [[0.48, 0.60, 0.64, 1.0]];
 const PROTONS: [[f64;3]; 3] = [[2.2, 1.0, 1.5], [3.3, -0.4, 1.9], 
   [1.4, 2.4, 2.3]];
 
@@ -40,6 +41,7 @@ struct Input<'a>{
   protons: [[f64;3]; 3],
   ensemble: bool,
   max_cluster_size: usize,
+  number_runs: usize,
   // The lines of [output] without the directory.
   output: &'a str,
 }
@@ -55,6 +57,7 @@ impl<'a> Input<'a>{
       protons: PROTONS,
       ensemble: true,
       max_cluster_size: 2,
+      number_runs: 1,
       output: "",
     }
   }
@@ -93,11 +96,12 @@ grid = "vector_grid"
 vector_grid = {:?}
 [run]
 rng_seed = 1
+number_runs = {}
 [output]
 directory = "out"
 {}
 "##, self.central_spin, self.field, self.sequence, self.max_cluster_size, 
-      self.ensemble, self.orientations, self.output)).unwrap();
+      self.ensemble, self.orientations, self.number_runs, self.output)).unwrap();
     dir
   }
   //----------------------------------------------------------------------------
@@ -347,6 +351,8 @@ central_spin.detection_operator", levels);
   let (all, a, text) = run("left_out_all", "\"Sx\"");
   assert_eq!(text.matches(&warning("[2, 1] and [1, 2]")).count(), 1, "{}", 
       text);
+  // One run needs one expansion here, and the left-out elements are not counted.
+  assert!(!text.contains("cluster correlation expansions, for"), "{}", text);
   let (driven, _, text) = run("left_out_driven", "[1, 0]");
   assert!(!text.contains("are left out"), "{}", text);
   // Sx has the element 1/√2, twice.
@@ -357,8 +363,214 @@ central_spin.detection_operator", levels);
   // Nothing is left of D = |v_2⟩⟨v_1|.
   let (none, _, text) = run("left_out_none", "[2, 1]");
   assert_eq!(text.matches(&warning("[2, 1]")).count(), 1, "{}", text);
+  // The zero-delay amplitude is zero, so the size has another reference.
+  assert!(text.contains("of the largest possible amplitude"), "{}", text);
+  let size = left_out_size(&text).unwrap();
+  assert!(size > 1e-6 && size < 1e-2, "{}", size);
   assert!(none.iter().flatten().all(|v| v.norm() == 0.0));
   assert_eq!((none.len(), none[0].len()), (3, 21));
+}
+//------------------------------------------------------------------------------
+// The estimated size in the warning about left-out elements.
+fn left_out_size(text: &str) -> Option<f64>{
+  let (_, rest) = text.split_once("give a left-out signal of up to ")?;
+  rest.split(' ').next()?.parse().ok()
+}
+//------------------------------------------------------------------------------
+// The size of the left-out signal comes from the mixing of the levels by the 
+// bath, so it vanishes for distant protons. The run has one warning, also if the 
+// size differs between instances (sampled bath states).
+#[test]
+fn int_test_size_of_the_left_out_signal(){
+  let input = |name|{
+    let mut input = Input::new(name, 
+        &format!("{}\ndetection_operator = \"S+\"\n\
+density_matrix = \"thermal\"", TRIPLET));
+    input.orientations = ONE_FIELD.to_vec();
+    input
+  };
+  let count = |text: &str| text.matches("are left out").count();
+
+  let (_, _, text) = input("size_near").run();
+  let near = left_out_size(&text).unwrap();
+  assert!(near > 1e-5 && near < 1e-2, "{}", near);
+
+  let far = Input{protons: PROTONS.map(|r| r.map(|x| x + 55.0)), 
+    ..input("size_far")};
+  let far = left_out_size(&far.run().2).unwrap();
+  assert!(far < 1e-8, "{}", far);
+
+  let sampled = |name, number_runs| Input{ensemble: false, number_runs, 
+    ..input(name)}.run().2;
+  let (one, two) = (sampled("size_one", 1), sampled("size_two", 2));
+  assert_eq!((count(&one), count(&two)), (1, 1), "{}", two);
+  assert!(left_out_size(&two) >= left_out_size(&one));
+
+  // There are no clusters for an estimate.
+  let (_, _, text) = Input{max_cluster_size: 0, ..input("size_zero")}.run();
+  assert_eq!((count(&text), left_out_size(&text)), (1, None), "{}", text);
+}
+//------------------------------------------------------------------------------
+// A density matrix with the coherence ε between the levels 1 and 2 gives the
+// element [2, 1] of "S+" a bare signal of the order of ε. Every cluster signal is
+// divided by it.
+#[test]
+fn int_test_warning_about_a_small_bare_signal(){
+  for (epsilon, is_small, is_left_out) in [("0.0", false, true), 
+    ("1e-7", true, false), ("1e-6", true, false), ("1e-2", false, false)]
+  {
+    let mut input = Input{field: 0.34, 
+      ..Input::new("small_bare_signal", &format!(
+          "{}\ndetection_operator = \"S+\"\ndensity_matrix = [[0.3, {}, 0.0], \
+[{}, 0.33, 0.0], [0.0, 0.0, 0.37]]", TRIPLET, epsilon, epsilon))};
+    input.orientations = ONE_FIELD.to_vec();
+    let text = input.run().2;
+    let small = "Warning: the matrix elements [2, 1] of \
+central_spin.detection_operator (between energy levels, 0 = ground state) have \
+a very small signal";
+    assert_eq!(text.matches(small).count(), usize::from(is_small), "{}: {}", 
+        epsilon, text);
+    assert_eq!(text.contains("are left out"), is_left_out, "{}: {}", epsilon, 
+        text);
+  }
+}
+//------------------------------------------------------------------------------
+// The warning about left-out elements is saved in the output, so runs that load
+// all signals, or those of some orientations, print the same text once. The 
+// estimate of the first orientation is the larger one, and is not calculated
+// again in the last run.
+#[test]
+fn int_test_warnings_of_a_loaded_output(){
+  let dir = Input{
+    orientations: vec![[0.48, 0.60, 0.64, 0.5], [0.0, 0.0, 1.0, 0.5]],
+    output: "orientation_signals = true",
+    ..Input::new("loaded_warnings", 
+        &format!("{}\ndetection_operator = \"S+\"", TRIPLET))}.write();
+  let warnings = |text: &str| text.lines()
+    .filter(|line| line.contains("are left out")).map(|line| line.to_string())
+    .collect::<Vec::<String>>();
+
+  let first = warnings(&run_in(&dir));
+  assert_eq!(first.len(), 1);
+  assert!(left_out_size(&first[0]).unwrap() > 1e-5, "{}", first[0]);
+
+  let text = run_in(&dir);
+  assert!(text.contains("already complete"), "{}", text);
+  assert_eq!(warnings(&text), first);
+
+  for file in ["signal.csv", "structure_1/signal.csv", 
+    "structure_1/run_1/signal.csv", 
+    "structure_1/run_1/ori_theta_0deg_phi_0deg/signal.csv"]
+  {
+    std::fs::remove_file(dir.join("out").join(file)).unwrap();
+  }
+  let text = run_in(&dir);
+  assert_eq!(text.matches("Loaded the saved signal of this orientation").count(),
+      1, "{}", text);
+  assert_eq!(warnings(&text), first);
+  std::fs::remove_dir_all(&dir).unwrap();
+}
+//------------------------------------------------------------------------------
+// A run says how many expansions it makes, if there are several.
+#[test]
+fn int_test_number_of_expansions(){
+  let run = |name: &str, lines: &str|{
+    let mut input = Input::new(name, lines);
+    input.orientations = ONE_FIELD.to_vec();
+    input.run().2
+  };
+  let text = run("number_general", &format!("{}\ndetection_operator = \
+[[0.1, 0.2, 0.3], [0.2, 0.0, 0.4], [0.3, 0.4, -0.1]]\ndensity_matrix = \
+[[0.3, 0.1, 0.05], [0.1, 0.3, 0.1], [0.05, 0.1, 0.4]]", TRIPLET));
+  let line = text.lines().find(|line| line.contains("expansions, for"))
+    .unwrap_or_else(|| panic!("{}", text));
+  assert!(line.starts_with("5 cluster correlation expansions, for the matrix \
+elements"), "{}", line);
+  for levels in ["[1, 0] and [0, 1]", "[2, 0] and [0, 2]", "[2, 1] and [1, 2]", 
+    "[0, 0]", "[2, 2]"]
+  {
+    assert!(line.contains(levels), "{}: {}", levels, line);
+  }
+  for detect in ["S+", "Sx"]{
+    let text = run(&format!("number_{}", detect), 
+        &format!("detection_operator = \"{}\"", detect));
+    assert!(!text.contains("expansions, for"), "{}", text);
+  }
+}
+//------------------------------------------------------------------------------
+// A methyl partition without the empty cluster is a ratio P that starts at 1.
+// For "Sx", it is the average of P and P* with the bare signals E and E* as 
+// weights, Re(E P)/Re(E), where P and E are those of "S+". The FID has two
+// orientations, so that E, in the frame of the mean frequency, is not real.
+#[test]
+fn int_test_methyl_partitions_of_several_elements(){
+  let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+  let asset = std::fs::read_to_string(
+      root.join("1omp_K26R1_0.003228966616048703_gcce.toml")).unwrap();
+  let old_operator = "[
+    [0.0,1.0],
+    [0.0,0.0],
+  ]";
+  for (sequence, increment) in [("hahn", "5e-1"), ("fid", "2e-3")]{
+    let run = |detect: &str|{
+      let mut toml = asset.clone();
+      for (old, new) in [("assets/", format!("{}/", root.display())), 
+        ("radius = 300", "radius = 8".to_string()), 
+        ("[301]", "[11]".to_string()), 
+        ("[5e-2]", format!("[{}]", increment)),
+        ("\"hahn\"", format!("\"{}\"", sequence)),
+        (old_operator, format!("\"{}\"", detect)),
+        ("grid = \"vector\"", "grid = \"vector_grid\"".to_string()),
+        ("vector = [0.67436015, 0.67436015, 0.3007936 ]", "vector_grid = \
+[[0.67436015, 0.67436015, 0.3007936, 0.5], [0.64, 0.70, 0.3170, 0.5]]"
+         .to_string()),
+        ("[output]", "[output]\n  directory = \"out\"".to_string())]
+      {
+        assert!(toml.contains(old), "{}", old);
+        toml = toml.replace(old, &new);
+      }
+      let dir = std::env::temp_dir().join(format!(
+            "clue_oxide_int_test_methyl_{}_{}_{}", sequence, detect, 
+            std::process::id()));
+      let _ = std::fs::remove_dir_all(&dir);
+      std::fs::create_dir_all(&dir).unwrap();
+      std::fs::write(dir.join("input.toml"), toml).unwrap();
+      run_in(&dir);
+      dir
+    };
+    let (plus, x) = (run("S+"), run("Sx"));
+
+    let instance = "out/structure_1/run_1";
+    let mut number_partitions = 0;
+    let mut largest_phase = 0.0f64;
+    for entry in std::fs::read_dir(plus.join(instance)).unwrap(){
+      let name = entry.unwrap().file_name().into_string().unwrap();
+      if !name.starts_with("ori_"){ continue; }
+      let ori = Path::new(instance).join(&name);
+      let bare = read_signals(&plus.join(&ori).join("signal.csv"))[0].clone();
+      largest_phase = bare.iter().map(|e| (e.im/e.re).abs())
+        .fold(largest_phase, f64::max);
+
+      let partitions = ori.join("methyl_partitions");
+      for entry in std::fs::read_dir(plus.join(&partitions)).unwrap(){
+        let file = entry.unwrap().file_name();
+        if file == "bath.csv"{ continue; }
+        let p = &read_signals(&plus.join(&partitions).join(&file))[0];
+        let expected = p.iter().zip(bare.iter())
+          .map(|(p, e)| Complex::from((e*p).re/e.re)).collect();
+        let found = read_signals(&x.join(&partitions).join(&file));
+        let difference = max_difference(&found, &vec![expected], same);
+        assert!(difference < 1e-10, "{} {:?}: {}", sequence, file, difference);
+        number_partitions += 1;
+      }
+    }
+    assert!(number_partitions > 2, "{}", number_partitions);
+    if sequence == "fid"{
+      assert!(largest_phase > 0.1, "{}", largest_phase);
+    }
+    std::fs::remove_dir_all(&plus).unwrap();
+    std::fs::remove_dir_all(&x).unwrap();
+  }
 }
 //------------------------------------------------------------------------------
 // The other files of an orientation, for D with several elements: each element
@@ -390,7 +602,7 @@ cluster_signals = true\nsans_spin_signals = true\nmethyl_partitions = true";
     assert_eq!(subdirs(name), ["element_1_0", "element_1_1"]);
   }
 
-  // A run without the averages loads the batches, including a changed one.
+  // A run without the averages gives the same signal.
   let signal_file = dir.join(ori).join("signal.csv");
   let first = std::fs::read(&signal_file).unwrap();
   let restart = |dir: &Path|{
@@ -426,6 +638,23 @@ cluster_signals = true\nsans_spin_signals = true\nmethyl_partitions = true";
   let bath = read(&dir, "methyl_partitions/bath.csv");
   assert!(max_difference(&bath, &vec![read(&dir, "signal.csv")[2].clone()], 
         same) < 1e-12);
+
+  // The batches of each element are loaded: twice the empty cluster of the 
+  // element [1, 1] gives twice its part, 0.7 times the signal of `d11`.
+  let before = read(&dir, "signal.csv");
+  let batch = dir.join(ori)
+    .join("auxiliary_signals/element_1_1/cluster_size_0_batch_0.csv");
+  let text = std::fs::read_to_string(&batch).unwrap();
+  let (header, values) = text.split_once('\n').unwrap();
+  let doubled = values.lines().map(|line| line.split(',')
+      .map(|v| (2.0*v.trim().parse::<f64>().unwrap()).to_string())
+      .collect::<Vec::<String>>().join(",") + "\n").collect::<String>();
+  std::fs::write(&batch, format!("{}\n{}", header, doubled)).unwrap();
+  restart(&dir);
+  let expected = before.iter().zip(read(d11, "signal.csv")).map(|(u, v)| 
+      u.iter().zip(v).map(|(u, v)| u + 0.7*v).collect()).collect();
+  assert!(max_difference(&before, &expected, same) > 1e-3);
+  assert!(max_difference(&read(&dir, "signal.csv"), &expected, same) < 1e-12);
 
   for dir in [&dir, d10, d11]{
     std::fs::remove_dir_all(dir).unwrap();
