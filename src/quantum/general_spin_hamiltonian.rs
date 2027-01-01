@@ -10,7 +10,11 @@ use crate::quantum::block_diagonal_spin_hamiltonian::{
   thermal_density_matrix,
   thermal_density_matrix_from_eig,
 };
-use crate::quantum::coherence_pathways::PathwayProjectors;
+use crate::quantum::coherence_pathways::{
+  ElementTransfers,
+  PathwayProjectors,
+  PathwayPropagation,
+};
 use crate::quantum::pulse_sequences::{
   PulseStep,  
 };
@@ -43,17 +47,223 @@ type CxMat = Array2::<Complex<f64>>;
 /// normalized: a normalization of only some of the clusters would enter the 
 /// CCE product once per cluster. The amplitude of the empty cluster enters 
 /// the product exactly once (`signal::zero_delay`).
-/// With `projectors`, the signal is that of one coherence transfer pathway 
-/// (`quantum::coherence_pathways`): the ket and the bra of the density matrix are
-/// propagated separately, U_k ρ U_b†, and are projected onto the levels of the 
-/// pathway after each pulse (and at the start, if the pathway has an initial 
-/// element). The signal is then Tr[ρ U_b† D U_k].
+/// `propagation` selects the whole sequence, one coherence transfer pathway, or
+/// the sum of the pathways (`quantum::coherence_pathways`).
 pub fn propagate_custom_pulse_sequence(
     pulse_sequence: &[PulseStep],
     density_matrix: &CxMat, //hamiltonian: &CxMat, 
     h_eigvals: &Array1::<f64>, h_eigvecs: &CxMat,
     rotating_frame: Option<&RotatingFrame>, 
-    projectors: Option<&PathwayProjectors>, config: &Config)
+    propagation: &PathwayPropagation, config: &Config)
+  -> Result<Signal,CluEError>
+{
+  let propagators = |projectors: Option<&PathwayProjectors>|{
+    propagate_sequence_state(pulse_sequence, h_eigvals, h_eigvecs, 
+        rotating_frame, || Propagators::new(density_matrix, projectors), config)
+  };
+  match propagation{
+    PathwayPropagation::Whole => propagators(None),
+    PathwayPropagation::Pathway(projectors) => propagators(Some(projectors)),
+    PathwayPropagation::Blocks{transfers, projectors} 
+      => propagate_sequence_state(pulse_sequence, h_eigvals, h_eigvecs, 
+          rotating_frame, || DensityMatrixBlocks{density_matrix, transfers, 
+            projectors, blocks: None, pulse_index: 0}, config),
+  }
+}
+//------------------------------------------------------------------------------
+// `SequenceState` is what a custom pulse sequence propagates at one time point.
+// `time` is the time since the start of the sequence.
+trait SequenceState{
+  fn evolve(&mut self, u_step: &CxMat);
+  fn apply_pulse(&mut self, pulse: &CxMat, 
+      rotating_frame: Option<&RotatingFrame>, time: f64);
+  // This function returns the signal of the detection operator.
+  fn detect(&self, detection_op: &CxMat, 
+      rotating_frame: Option<&RotatingFrame>, time: f64) -> Complex<f64>;
+}
+//------------------------------------------------------------------------------
+// `Propagators` holds the propagator U of the whole sequence so far, or for one 
+// coherence transfer pathway, those of the ket and the bra of the density
+// matrix, U_k ρ U_b†. These are projected onto the levels of the pathway after 
+// each pulse (and at the start, if the pathway has an initial element). The 
+// signal is Tr[ρ U_b† D U_k].
+struct Propagators<'a>{
+  density_matrix: &'a CxMat,
+  sides: Vec::<CxMat>,
+  projectors: Option<&'a PathwayProjectors<'a>>,
+  pulse_index: usize,
+}
+impl<'a> Propagators<'a>{
+  //----------------------------------------------------------------------------
+  fn new(density_matrix: &'a CxMat, projectors: Option<&'a PathwayProjectors<'a>>)
+    -> Self
+  {
+    let sides = match projectors{
+      None => vec![CxMat::eye(density_matrix.dim().0)],
+      Some(PathwayProjectors{initial: Some([ket, bra]), ..}) 
+        => vec![(*ket).clone(), (*bra).clone()],
+      Some(_) => vec![CxMat::eye(density_matrix.dim().0); 2],
+    };
+    Propagators{density_matrix, sides, projectors, pulse_index: 0}
+  }
+  //----------------------------------------------------------------------------
+}
+impl SequenceState for Propagators<'_>{
+  //----------------------------------------------------------------------------
+  fn evolve(&mut self, u_step: &CxMat){
+    for u_sequence in self.sides.iter_mut(){
+      *u_sequence = u_step.dot(u_sequence);
+    }
+  }
+  //----------------------------------------------------------------------------
+  fn apply_pulse(&mut self, pulse: &CxMat, 
+      rotating_frame: Option<&RotatingFrame>, time: f64)
+  {
+    for (side, u_sequence) in self.sides.iter_mut().enumerate(){
+      *u_sequence = pulse_dot(pulse, u_sequence, rotating_frame, time);
+      if let Some(projectors) = self.projectors{
+        *u_sequence = projectors.after_pulses[self.pulse_index][side]
+          .dot(u_sequence);
+      }
+    }
+    self.pulse_index += 1;
+  }
+  //----------------------------------------------------------------------------
+  fn detect(&self, detection_op: &CxMat, 
+      rotating_frame: Option<&RotatingFrame>, time: f64) -> Complex<f64>
+  {
+    let u_detect = self.sides.iter().map(|u_sequence| 
+        match rotating_frame{
+          Some(frame) => frame.to_rotating_frame(u_sequence, time),
+          None => u_sequence.clone(),
+        }).collect::<Vec::<CxMat>>();
+    let u_ket = &u_detect[0];
+    let u_bra = &u_detect[u_detect.len() - 1];
+    let u_bra_dag = u_bra.t().map(|u_ij| u_ij.conj() );
+    let detection_op = u_bra_dag.dot(&detection_op.dot(u_ket));
+    trace_of_product(self.density_matrix, &detection_op)
+  }
+  //----------------------------------------------------------------------------
+}
+//------------------------------------------------------------------------------
+// `DensityMatrixBlocks` holds the density matrix of the cluster for the sum of 
+// all coherence transfer pathways and `detect` steps: one block 
+// (|v_k⟩⟨v_k| ⊗ 1) ρ (|v_b⟩⟨v_b| ⊗ 1) for each element [k, b] of the central spin, 
+// made after each pulse (`ElementTransfers`). The blocks are `None` before the
+// first pulse or delay, where the density matrix is the initial one.
+struct DensityMatrixBlocks<'a>{
+  density_matrix: &'a CxMat,
+  transfers: &'a ElementTransfers,
+  projectors: &'a [&'a CxMat],
+  blocks: Option<Vec::<([usize;2],CxMat)>>,
+  pulse_index: usize,
+}
+impl DensityMatrixBlocks<'_>{
+  //----------------------------------------------------------------------------
+  fn block(&self, density_matrix: &CxMat, [k, b]: [usize;2]) -> CxMat{
+    self.projectors[k].dot(density_matrix).dot(self.projectors[b])
+  }
+  //----------------------------------------------------------------------------
+  fn initial_blocks(&self) -> Vec::<([usize;2],CxMat)>{
+    self.transfers.initial.iter()
+      .map(|&element| (element, self.block(self.density_matrix, element)))
+      .collect()
+  }
+  //----------------------------------------------------------------------------
+}
+impl SequenceState for DensityMatrixBlocks<'_>{
+  //----------------------------------------------------------------------------
+  fn evolve(&mut self, u_step: &CxMat){
+    let mut blocks = self.blocks.take()
+      .unwrap_or_else(|| self.initial_blocks());
+    for (_, block) in blocks.iter_mut(){
+      *block = both_sides(block, |mat| u_step.dot(mat));
+    }
+    self.blocks = Some(blocks);
+  }
+  //----------------------------------------------------------------------------
+  fn apply_pulse(&mut self, pulse: &CxMat, 
+      rotating_frame: Option<&RotatingFrame>, time: f64)
+  {
+    let apply = |block: &CxMat| both_sides(block, 
+        |mat| pulse_dot(pulse, mat, rotating_frame, time));
+    let mut new = Vec::<([usize;2],CxMat)>::new();
+    match &self.blocks{
+      None => {
+        let rho = apply(self.density_matrix);
+        new.extend(self.transfers.first.iter()
+            .map(|&element| (element, self.block(&rho, element))));
+      },
+      Some(old) => for (element, block) in old.iter(){
+        let rho = apply(block);
+        for target in self.transfers.after_pulse(self.pulse_index, *element){
+          let part = self.block(&rho, target);
+          match new.iter_mut().find(|(element, _)| *element == target){
+            Some((_, sum)) => *sum += &part,
+            None => new.push((target, part)),
+          }
+        }
+      },
+    }
+    self.blocks = Some(new);
+    self.pulse_index += 1;
+  }
+  //----------------------------------------------------------------------------
+  // The element [b, k] of the detection operator detects the block [k, b]. The 
+  // projectors commute with the rotation of the frame.
+  fn detect(&self, detection_op: &CxMat, 
+      rotating_frame: Option<&RotatingFrame>, time: f64) -> Complex<f64>
+  {
+    let initial;
+    let blocks = match &self.blocks{
+      Some(blocks) => blocks,
+      None => {
+        initial = self.initial_blocks();
+        &initial
+      },
+    };
+    blocks.iter().map(|([k, b], block)|{
+      let element = self.block(detection_op, [*b, *k]);
+      match rotating_frame{
+        Some(frame) => trace_of_product(&both_sides(block, 
+              |mat| frame.to_rotating_frame(mat, time)), &element),
+        None => trace_of_product(block, &element),
+      }
+    }).sum()
+  }
+  //----------------------------------------------------------------------------
+}
+//------------------------------------------------------------------------------
+// This function returns P U, where the pulse P is fixed in the rotating frame if 
+// there is one.
+fn pulse_dot(pulse: &CxMat, u: &CxMat, rotating_frame: Option<&RotatingFrame>,
+    time: f64) -> CxMat
+{
+  match rotating_frame{
+    Some(frame) => frame.apply_pulse(pulse, u, time),
+    None => pulse.dot(u),
+  }
+}
+//------------------------------------------------------------------------------
+// This function returns U ρ U† = (U (U ρ)†)†, where `u_dot(M)` returns U M.
+fn both_sides(density_matrix: &CxMat, u_dot: impl Fn(&CxMat) -> CxMat) -> CxMat{
+  let dagger = |mat: CxMat| mat.t().map(|v| v.conj());
+  dagger(u_dot(&dagger(u_dot(density_matrix))))
+}
+//------------------------------------------------------------------------------
+// This function returns Tr[ρ D] = Σ_ij ρ_ji D_ij.
+fn trace_of_product(density_matrix: &CxMat, operator: &CxMat) -> Complex<f64>{
+  std::iter::zip(density_matrix.t(), operator)
+    .map(|(rho_ji,u_ij)| rho_ji*u_ij).sum::<Complex<f64>>()
+}
+//------------------------------------------------------------------------------
+// This function propagates a new state from `new_state` through a custom pulse 
+// sequence at each time point, and returns the signal, summed over the `detect`
+// steps.
+fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
+    h_eigvals: &Array1::<f64>, h_eigvecs: &CxMat,
+    rotating_frame: Option<&RotatingFrame>, 
+    new_state: impl Fn() -> S, config: &Config)
   -> Result<Signal,CluEError>
 {
 
@@ -100,37 +310,13 @@ pub fn propagate_custom_pulse_sequence(
         for _inumt2 in 0..n_timepoints2{
     
           let mut v = ZERO;
-          // The propagators of the ket and the bra, or one for both.
-          let mut u_sides = match projectors{
-            None => vec![CxMat::eye(dus[0].dim().0)],
-            Some(PathwayProjectors{initial: Some([ket, bra]), ..}) 
-              => vec![(*ket).clone(), (*bra).clone()],
-            Some(_) => vec![CxMat::eye(dus[0].dim().0); 2],
-          };
-          let mut pulse_index = 0;
-          let evolve = |u_sides: &mut Vec::<CxMat>, u_step: &CxMat|{
-            for u_sequence in u_sides.iter_mut(){
-              *u_sequence = u_step.dot(u_sequence);
-            }
-          };
+          let mut state = new_state();
           // The time since the start of the sequence.
           let mut time = 0.0;
 
           for step in pulse_sequence.iter(){
             match step{
-              PulseStep::Pulse(p) => {
-                for (side, u_sequence) in u_sides.iter_mut().enumerate(){
-                  *u_sequence = match rotating_frame{
-                    Some(frame) => frame.apply_pulse(p, u_sequence, time),
-                    None => p.dot(u_sequence),
-                  };
-                  if let Some(projectors) = projectors{
-                    *u_sequence = projectors.after_pulses[pulse_index][side]
-                      .dot(u_sequence);
-                  }
-                }
-                pulse_index += 1;
-              },
+              PulseStep::Pulse(p) => state.apply_pulse(p, rotating_frame, time),
               PulseStep::FixedDelay(number, index_opt) =>{
                 let delay_idx = match index_opt{ 
                   Some(i) => *i,
@@ -139,7 +325,7 @@ pub fn propagate_custom_pulse_sequence(
 
                 let u_step = cxmat_pow_n(&dus[delay_idx],*number);
                 time += (*number as f64)*tau_increments[delay_idx];
-                evolve(&mut u_sides, &u_step);
+                state.evolve(&u_step);
 
               }, 
               PulseStep::InvFixedDelay(number,index_opt) =>{
@@ -151,7 +337,7 @@ pub fn propagate_custom_pulse_sequence(
                 let u = dus[delay_idx].t().map(|u_ij| u_ij.conj() );
                 time -= (*number as f64)*tau_increments[delay_idx];
                 let u_step = cxmat_pow_n(&u,*number);
-                evolve(&mut u_sides, &u_step);
+                state.evolve(&u_step);
               }, 
               PulseStep::FixedDelay2(number, index_opt) =>{
                 let delay_idx = match index_opt{ 
@@ -161,7 +347,7 @@ pub fn propagate_custom_pulse_sequence(
 
                 let u_step = cxmat_pow_n(&du2s[delay_idx],*number);
                 time += (*number as f64)*tau2_increments[delay_idx];
-                evolve(&mut u_sides, &u_step);
+                state.evolve(&u_step);
 
               }, 
               PulseStep::InvFixedDelay2(number,index_opt) =>{
@@ -173,40 +359,28 @@ pub fn propagate_custom_pulse_sequence(
                 let u = du2s[delay_idx].t().map(|u_ij| u_ij.conj() );
                 time -= (*number as f64)*tau2_increments[delay_idx];
                 let u_step = cxmat_pow_n(&u,*number);
-                evolve(&mut u_sides, &u_step);
+                state.evolve(&u_step);
               }, 
               PulseStep::TauDelay => {
-                  evolve(&mut u_sides, &u_of_tau);
+                  state.evolve(&u_of_tau);
                   time += tau;
               },
               PulseStep::InvTauDelay => {
                   let u_of_tau_dag = u_of_tau.t().map(|u_ij| u_ij.conj() );
-                  evolve(&mut u_sides, &u_of_tau_dag);
+                  state.evolve(&u_of_tau_dag);
                   time -= tau;
               },
               PulseStep::Tau2Delay => {
-                  evolve(&mut u_sides, &u_of_tau2);
+                  state.evolve(&u_of_tau2);
                   time += tau2;
               },
               PulseStep::InvTau2Delay => {
                   let u_of_tau2_dag = u_of_tau2.t().map(|u_ij| u_ij.conj() );
-                  evolve(&mut u_sides, &u_of_tau2_dag);
+                  state.evolve(&u_of_tau2_dag);
                   time -= tau2;
               },
-              PulseStep::Detect(detection_op0) => {
-                let u_detect = u_sides.iter().map(|u_sequence| 
-                    match rotating_frame{
-                      Some(frame) => frame.to_rotating_frame(u_sequence, time),
-                      None => u_sequence.clone(),
-                    }).collect::<Vec::<CxMat>>();
-                let u_ket = &u_detect[0];
-                let u_bra = &u_detect[u_detect.len() - 1];
-                let u_bra_dag = u_bra.t().map(|u_ij| u_ij.conj() );
-                let detection_op = u_bra_dag.dot(&detection_op0.dot(u_ket));
-                // Tr[ρ D] = Σ_ij ρ_ji D_ij.
-                let it = std::iter::zip(density_matrix.t(),&detection_op);
-                v += it.map(|(rho_ji,u_ij)| rho_ji*u_ij).sum::<Complex<f64>>();
-              },
+              PulseStep::Detect(detection_op) 
+                => v += state.detect(detection_op, rotating_frame, time),
               /*
               PulseStep::Integrate(delay,detection_op0) =>{
                 let delay_idx = match delay.index{ 
@@ -862,7 +1036,7 @@ mod tests{
 
     let signal = propagate_custom_pulse_sequence(
         &pulse_sequence, &density_matrix, &h_eigvals,&h_eigvecs, None,
-        None, &config)
+        &PathwayPropagation::Whole, &config)
         .unwrap();
 
     let spin_indices = vec![1,2];
@@ -1242,7 +1416,7 @@ mod tests{
     // Custom pulse sequence.
     let pulse_sequence = vec![PulseStep::TauDelay, PulseStep::Detect(&sx)];
     let signal = propagate_custom_pulse_sequence(&pulse_sequence, &rho,
-        &eigvals, &eigvecs, None, None, &config).unwrap();
+        &eigvals, &eigvecs, None, &PathwayPropagation::Whole, &config).unwrap();
     assert_eq!(signal.len(), expected.len());
     for (v,v0) in signal.data.iter().zip(expected.iter()){
       assert!((v - v0).norm() < 1e-12);

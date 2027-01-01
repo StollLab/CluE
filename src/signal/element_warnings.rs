@@ -46,6 +46,14 @@ pub struct ElementWarning{
   /// there are no such clusters.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub largest_cluster_signal: Option<f64>,
+  /// For `DroppedPathways` with selected pathways 
+  /// (`central_spin.coherence_transfer_pathways`), the largest ratio of the 
+  /// estimated signal to the zero-delay amplitude of the whole pulse sequence at 
+  /// the same orientation, or to its scale if the amplitude is negligible. The 
+  /// saved amplitude is that of the selected pathways, which can be much smaller
+  /// (plan_norm.md, Q43).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ratio_to_whole_sequence: Option<f64>,
 }
 impl ElementWarning{
   //----------------------------------------------------------------------------
@@ -65,21 +73,29 @@ impl ElementWarning{
         levels.push([j, i]);
       }
     }
-    Some(ElementWarning{problem, levels, largest_cluster_signal})
+    Some(ElementWarning{problem, levels, largest_cluster_signal, 
+      ratio_to_whole_sequence: None})
   }
   //----------------------------------------------------------------------------
   /// This function returns the record of the estimated signal of all dropped 
-  /// pathways.
-  pub fn dropped_pathways(largest_cluster_signal: f64) -> Self{
+  /// pathways. `whole_sequence` is the zero-delay amplitude of the whole pulse 
+  /// sequence at the orientation if pathways are selected.
+  pub fn dropped_pathways(largest_cluster_signal: f64, 
+      whole_sequence: Option<&ZeroDelay>) -> Self
+  {
     ElementWarning{
       problem: ElementProblem::DroppedPathways,
       levels: Vec::<[usize;2]>::new(),
       largest_cluster_signal: Some(largest_cluster_signal),
+      ratio_to_whole_sequence: whole_sequence.map(|v0| reference(v0).0)
+        .filter(|reference| *reference > 0.0)
+        .map(|reference| largest_cluster_signal/reference),
     }
   }
   //----------------------------------------------------------------------------
   /// This function adds this warning to `warnings`, which holds at most one 
-  /// for each problem: the levels are united, and the larger signal is kept.
+  /// for each problem: the levels are united, and the larger signal and ratio are 
+  /// kept.
   pub fn merge_into(self, warnings: &mut Vec::<ElementWarning>){
     let Some(known) = warnings.iter_mut().find(|w| w.problem == self.problem) 
     else{
@@ -95,11 +111,15 @@ impl ElementWarning{
     if self.largest_cluster_signal > known.largest_cluster_signal{
       known.largest_cluster_signal = self.largest_cluster_signal;
     }
+    if self.ratio_to_whole_sequence > known.ratio_to_whole_sequence{
+      known.ratio_to_whole_sequence = self.ratio_to_whole_sequence;
+    }
   }
   //----------------------------------------------------------------------------
   /// This function returns the text of the warning. The size of the signal is 
   /// given relative to the zero-delay amplitude `v0` of the averaged signal,
-  /// or to its scale if it is negligible. It returns `None` if the signal of the
+  /// or to its scale if it is negligible, and with selected pathways as
+  /// `ratio_to_whole_sequence`. It returns `None` if the signal of the
   /// dropped pathways is small.
   pub fn text(&self, v0: &ZeroDelay) -> Option<String>{
     let size = self.size_text(v0);
@@ -124,9 +144,14 @@ without a bath. Every cluster signal is divided by it, so their cluster \
 correlation expansion can diverge. Compare the signals of different orders", 
         elements),
       ElementProblem::DroppedPathways => {
-        let (reference, _) = reference(v0);
-        let limit = DROPPED_SIGNAL_LIMIT*reference;
-        if self.largest_cluster_signal.is_none_or(|size| size <= limit){
+        let is_small = match self.ratio_to_whole_sequence{
+          Some(ratio) => ratio <= DROPPED_SIGNAL_LIMIT,
+          None => {
+            let limit = DROPPED_SIGNAL_LIMIT*reference(v0).0;
+            self.largest_cluster_signal.is_none_or(|size| size <= limit)
+          },
+        };
+        if is_small{
           return None;
         }
         format!("the coherence transfer pathways without a signal of the \
@@ -140,6 +165,12 @@ and gives them a signal{}", size)
   //----------------------------------------------------------------------------
   // This function returns the sentence about the size of the left-out signal.
   fn size_text(&self, v0: &ZeroDelay) -> String{
+    if let Some(ratio) = self.ratio_to_whole_sequence{
+      return format!(". Estimated size: for the whole pulse sequence, the bath \
+spins of one cluster of size 1 give a dropped signal of up to {:.1e} of the \
+zero-delay amplitude of the whole sequence. This shows how strongly the bath \
+mixes the levels, and is not the error of the selected pathways", ratio);
+    }
     let (reference, name) = reference(v0);
     match self.largest_cluster_signal{
       Some(size) if reference > 0.0 => format!(". Estimated size: the bath \
@@ -184,9 +215,10 @@ mod tests{
   fn test_merged_warnings(){
     let left_out = |levels: &[[usize;2]], size| ElementWarning{
       problem: ElementProblem::LeftOut, levels: levels.to_vec(), 
-      largest_cluster_signal: size};
+      largest_cluster_signal: size, ratio_to_whole_sequence: None};
     let small = ElementWarning{problem: ElementProblem::SmallBareSignal, 
-      levels: vec![[1,0]], largest_cluster_signal: None};
+      levels: vec![[1,0]], largest_cluster_signal: None, 
+      ratio_to_whole_sequence: None};
 
     let mut warnings = Vec::<ElementWarning>::new();
     for warning in [left_out(&[[2,1]], Some(2e-3)), small.clone(), 
@@ -210,11 +242,26 @@ mod tests{
         .contains("Estimated"));
 
     // Dropped pathways are reported above 1e-3 of |a|, or of the scale.
-    let dropped = |size| ElementWarning::dropped_pathways(size);
+    let dropped = |size| ElementWarning::dropped_pathways(size, None);
     assert_eq!(dropped(4e-4).text(&v0(0.5)), None);
     assert!(dropped(6e-4).text(&v0(0.5)).unwrap().contains("up to 1.2e-3 of"));
     assert_eq!(dropped(9e-4).text(&v0(0.0)), None);
     assert!(dropped(2e-3).text(&v0(0.0)).is_some());
+
+    // With selected pathways, the reference is that of the whole sequence at the
+    // orientation, and not the averaged amplitude, here 1e-3.
+    let of_whole = |size, whole| ElementWarning::dropped_pathways(size, 
+        Some(&v0(whole)));
+    assert_eq!(of_whole(4e-4, 0.5).text(&v0(1e-3)), None);
+    let mut warnings = vec![of_whole(4e-4, 0.5)];
+    of_whole(3e-4, 0.1).merge_into(&mut warnings);
+    assert_eq!(warnings[0].largest_cluster_signal, Some(4e-4));
+    let text = warnings[0].text(&v0(1e-3)).unwrap();
+    assert!(text.contains("up to 3.0e-3 of the zero-delay amplitude of the whole \
+sequence"), "{}", text);
+    // The scale 1 if the amplitude of the whole sequence is negligible.
+    assert_eq!(of_whole(9e-4, 0.0).text(&v0(1e-3)), None);
+    assert!(of_whole(2e-3, 0.0).text(&v0(1e-3)).is_some());
   }
   //----------------------------------------------------------------------------
 }

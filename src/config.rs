@@ -11,6 +11,10 @@ use crate::config::particle_config::{
   CellType, ParticleConfig,EigSpecifier,TensorSpecifier,
   IsotopeAbundance, DEFAULT_ABUNDANCE_TOLERANCE
 };
+use crate::config::pathway_selection::{
+  PathwayEntry,
+  pathway_rows_from_toml_value,
+};
 use crate::config::pulse_sequence::*;
 use crate::isotopes::Isotope;
 use crate::physical_constants::*;
@@ -48,6 +52,7 @@ type CxMat = Array2::<Complex64>;
 pub mod command_line_input;
 pub mod config_toml;
 pub mod particle_config;
+pub mod pathway_selection;
 pub mod toml_keys;
 pub mod pulse_sequence;
 pub mod structure_files;
@@ -118,11 +123,10 @@ pub struct Config{
   /// central spin 
   /// (`general_spin_hamiltonian::remove_unpolarized_central_spin()`).
   pub drop_unpolarized_density_matrix: Option<bool>,
-  /// The coherence transfer pathways to use; `None` stands for all. No input 
-  /// key sets it yet (plan_norm.md, step 6b). It is here since it changes the 
-  /// physics fingerprint: outputs with gCCE signals of custom sequences from
-  /// one expansion for the sum of the pathways are not resumed.
-  pub coherence_transfer_pathways: Option<Vec::<Vec::<String>>>,
+  /// `central_spin.coherence_transfer_pathways`: the coherence transfer 
+  /// pathways of a custom pulse sequence to use (`config::pathway_selection`); 
+  /// `None` stands for all. 
+  pub coherence_transfer_pathways: Option<Vec::<Vec::<PathwayEntry>>>,
   pub central_spin_zerofield_coupling: Option<TensorSpecifier>,
   pub mean_fields: Option<bool>,
   pub pulses: HashMap::<String,CxMat>,
@@ -1843,6 +1847,11 @@ impl Config{
               format!("a matrix, \"{}\", or a spin operator name",
                 KEY_DENSITY_MATRIX_THERMAL), other.type_str().to_string())),
       }
+    }
+
+    if let Some(rows) = &central_spin.coherence_transfer_pathways{
+      self.coherence_transfer_pathways 
+        = Some(pathway_rows_from_toml_value(rows)?);
     }
 
     if central_spin.drop_unpolarized_density_matrix.is_some(){

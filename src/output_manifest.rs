@@ -1160,9 +1160,9 @@ pub struct OutputState{
   instance_outputs: Vec::<String>,
   orientation_outputs: Vec::<String>,
   structure_outputs: Vec::<String>,
-  // Not saved: the warnings that `warn_once()` has printed, or
-  // the topics of `warn_once_about()`.
-  printed_warnings: Vec::<String>,
+  // Not saved: the warnings that `warn_once()` has printed, or the topics of 
+  // `warn_once_about()` and `is_first_message_about()`.
+  printed_topics: Vec::<String>,
 }
 
 impl OutputState{
@@ -1176,10 +1176,19 @@ impl OutputState{
   /// This function prints `warning`, unless it has already printed one about 
   /// `topic` in this run. Use it if the text differs between orientations.
   pub fn warn_once_about(&mut self, topic: &str, warning: String){
-    if !self.printed_warnings.iter().any(|known| known == topic){
+    if self.is_first_message_about(topic){
       clue_println!("Warning: {}.", warning);
-      self.printed_warnings.push(topic.to_string());
     }
+  }
+  //----------------------------------------------------------------------------
+  /// This function returns `true` the first time it is called with `topic` in
+  /// this run, for messages that are printed once.
+  pub fn is_first_message_about(&mut self, topic: &str) -> bool{
+    let is_first = !self.printed_topics.iter().any(|known| known == topic);
+    if is_first{
+      self.printed_topics.push(topic.to_string());
+    }
+    is_first
   }
   //----------------------------------------------------------------------------
   /// This function starts the output of a run of `config` with the status
@@ -1217,7 +1226,7 @@ impl OutputState{
       instance_outputs: instance_outputs(config),
       orientation_outputs: orientation_outputs(config),
       structure_outputs: structure_outputs(config),
-      printed_warnings: Vec::<String>::new(),
+      printed_topics: Vec::<String>::new(),
     };
 
     if let Some(dir) = &state.dir{
@@ -2163,9 +2172,14 @@ label: \"h\",\n        },\n    ],\n}";
       input_files: vec![InputFileRecord{path: "c.toml".to_string(), 
         content_hash: "0011223344556677".to_string()}],
       warnings: vec![ElementWarning{problem: ElementProblem::LeftOut,
-        levels: vec![[2, 1], [1, 2]], largest_cluster_signal: Some(1.5e-7)},
+        levels: vec![[2, 1], [1, 2]], largest_cluster_signal: Some(1.5e-7),
+        ratio_to_whole_sequence: None},
         ElementWarning{problem: ElementProblem::SmallBareSignal, 
-          levels: vec![[1, 0]], largest_cluster_signal: None}],
+          levels: vec![[1, 0]], largest_cluster_signal: None,
+          ratio_to_whole_sequence: None},
+        ElementWarning{problem: ElementProblem::DroppedPathways, 
+          levels: vec![], largest_cluster_signal: Some(1.5e-7),
+          ratio_to_whole_sequence: Some(2.5e-4)}],
       structures: vec![StructureRecord{
         id: "structure_1".to_string(),
         file: "a.pdb".to_string(),

@@ -2,7 +2,12 @@ use crate::physical_constants::*;
 use crate::clue_errors::*;
 use crate::config::{Config, CentralSpinPopulation,DetectionOp,CentralSpinFrame};
 use crate::config::pulse_sequence::PulseSequence;
-use crate::quantum::coherence_pathways::{CoherencePathway,PathwayProjectors};
+use crate::quantum::coherence_pathways::{
+  CoherencePathway,
+  ElementTransfers,
+  PathwayProjectors,
+  PathwayPropagation,
+};
 use crate::quantum::pulse_sequences::{
   ideal_pulse,
   PI_OVER_2_PULSE_NAME,
@@ -48,6 +53,18 @@ const PHASE_TOLERANCE: f64 = 1e-14;
 // The largest ‖ρ - ρ†‖/‖ρ‖ of a Hermitian matrix.
 const HERMITIAN_TOLERANCE: f64 = 1e-12;
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
+// `SequencePart` is the part of a custom pulse sequence whose gCCE signals are
+// calculated.
+enum SequencePart{
+  // The whole sequence, without projections.
+  Whole,
+  Pathway(CoherencePathway),
+  // The sum of all pathways and `detect` steps.
+  SumOfPathways(ElementTransfers),
+}
+//>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
+
+//<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 /// 'ClusterSpinOperators' contains the spin operators used for clusters of 
 /// spins of the form 'S⊗I⊗...I'.
 /// Within a given 'S⊗I⊗...I', all the 'I's have the same dimension.
@@ -68,8 +85,8 @@ const HERMITIAN_TOLERANCE: f64 = 1e-12;
 /// `level_projectors` are the projectors onto the levels of the central spin 
 /// at the current orientation, for each bath multiplicity and level. They are 
 /// built only for a custom pulse sequence, whose signals are calculated for 
-/// each coherence transfer pathway. `pathway` is the current one; without it, 
-/// the signal is the sum of all pathways and `detect` steps.
+/// each coherence transfer pathway. `sequence_part` is the part of the sequence
+/// whose signal is calculated.
 pub struct ClusterSpinOperators {
   det_multiplicity: usize,
   bath_multiplicities: Vec<usize>, 
@@ -78,7 +95,7 @@ pub struct ClusterSpinOperators {
   detection_ops: Vec<DetectionSpinOperators>,
   detection_elements: Vec<DetectionElement>,
   level_projectors: Vec::<Vec::<DetectionSpinOpList>>,
-  pathway: Option<CoherencePathway>,
+  sequence_part: SequencePart,
   cce_fid_phase: Option<Signal>,
   rotating_frame: Option<RotatingFrameOperators>,
 }
@@ -123,7 +140,7 @@ impl<'a> ClusterSpinOperators {
         detection_ops,
         detection_elements,
         level_projectors,
-        pathway: None,
+        sequence_part: SequencePart::Whole,
         cce_fid_phase: None,
         rotating_frame: None,
         })
@@ -136,7 +153,7 @@ impl<'a> ClusterSpinOperators {
   /// orientation (`build_central_spin_hamiltonian` of the rotated tensors).
   /// The bath spin operators do not depend on the orientation and are kept.
   /// The central-spin multiplicity must equal the one used in `new`.
-  /// No pathway is set afterwards.
+  /// The signal is that of the whole pulse sequence afterwards.
   pub fn set_central_spin(&mut self, 
       det_hamiltonian: (Array1::<f64>,CxMat), config: &Config)
     -> Result<(),CluEError>
@@ -148,7 +165,7 @@ impl<'a> ClusterSpinOperators {
     }
     self.level_projectors = build_level_projectors(&det_hamiltonian.1, 
         &self.bath_multiplicities, self.max_size, config)?;
-    self.pathway = None;
+    self.sequence_part = SequencePart::Whole;
     (self.detection_ops, self.detection_elements) = build_detection_operators(
         det_hamiltonian, &self.bath_multiplicities, self.max_size, config)?;
     Ok(())
@@ -185,34 +202,55 @@ impl<'a> ClusterSpinOperators {
     -> Result<(),CluEError>
   {
     self.set_detection_element(&pathway.element)?;
-    self.pathway = Some(pathway.clone());
+    self.sequence_part = SequencePart::Pathway(pathway.clone());
     Ok(())
+  }
+  //----------------------------------------------------------------------------
+  /// This function selects the sum of all coherence transfer pathways and 
+  /// `detect` steps, `transfers`, for the gCCE signals of a custom pulse 
+  /// sequence. The detection operator is kept, so no element or pathway can be
+  /// set before.
+  pub fn set_sum_of_pathways(&mut self, transfers: ElementTransfers){
+    self.sequence_part = SequencePart::SumOfPathways(transfers);
   }
   //----------------------------------------------------------------------------
   /// This function returns the pathway set by `set_pathway()`.
   pub fn get_pathway(&'a self) -> Option<&'a CoherencePathway>{
-    self.pathway.as_ref()
+    match &self.sequence_part{
+      SequencePart::Pathway(pathway) => Some(pathway),
+      SequencePart::Whole | SequencePart::SumOfPathways(_) => None,
+    }
   }
   //----------------------------------------------------------------------------
-  /// This function returns the projectors of `pathway` for clusters of 
+  /// This function returns how the signal of a custom pulse sequence is 
+  /// propagated for the current part of the sequence, in clusters of 
   /// `cluster_size` spins (the central spin included).
-  pub fn get_pathway_projectors(&'a self, pathway: &CoherencePathway, 
-      spin_multiplicity: usize, cluster_size: usize) 
-    -> Result<PathwayProjectors<'a>,CluEError>
+  pub fn get_pathway_propagation(&'a self, spin_multiplicity: usize, 
+      cluster_size: usize) -> Result<PathwayPropagation<'a>,CluEError>
   {
-    let Some(projectors) = self.bath_multiplicities.iter()
+    if let SequencePart::Whole = self.sequence_part{
+      return Ok(PathwayPropagation::Whole);
+    }
+    let Some(levels) = self.bath_multiplicities.iter()
       .position(|&mult| mult == spin_multiplicity)
       .and_then(|ii| self.level_projectors.get(ii))
     else{
       return Err(CluEError::NoDetOpWithMultiplicity(spin_multiplicity));
     };
-    let ket_and_bra = |[k, b]: [usize;2]| -> Result<[&'a CxMat;2],CluEError>{
-      Ok([projectors[k].get(cluster_size)?, projectors[b].get(cluster_size)?])
-    };
-    Ok(PathwayProjectors{
-      initial: pathway.initial.map(ket_and_bra).transpose()?,
-      after_pulses: pathway.after_pulses.iter().map(|e| ket_and_bra(*e))
-        .collect::<Result<Vec::<_>,_>>()?,
+    let projectors = levels.iter().map(|level| level.get(cluster_size))
+      .collect::<Result<Vec::<&'a CxMat>,_>>()?;
+    Ok(match &self.sequence_part{
+      SequencePart::Whole => PathwayPropagation::Whole,
+      SequencePart::Pathway(pathway) => {
+        let ket_and_bra = |[k, b]: [usize;2]| [projectors[k], projectors[b]];
+        PathwayPropagation::Pathway(PathwayProjectors{
+          initial: pathway.initial.map(ket_and_bra),
+          after_pulses: pathway.after_pulses.iter().map(|e| ket_and_bra(*e))
+            .collect(),
+        })
+      },
+      SequencePart::SumOfPathways(transfers) 
+        => PathwayPropagation::Blocks{transfers, projectors},
     })
   }
   //----------------------------------------------------------------------------

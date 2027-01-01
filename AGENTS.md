@@ -85,6 +85,8 @@ src/
     validate.rs      per-table key check (`check_toml_keys`: unknown or misplaced
                      keys are errors) and `Config::check_completeness`
     particle_config.rs  per-group / per-isotope particle settings
+    pathway_selection.rs  `PathwayEntry` (central_spin.coherence_transfer_pathways)
+                     and the input check of the rows
     infer_bonds.rs   `InferBondsSetting`, `InferBonds` (structure.infer_bonds) and
                      their defaults
     command_line_input.rs  CLI flags (-c, -h, -l, -V, -W, -O)
@@ -117,7 +119,8 @@ src/
   quantum/           spin Hamiltonian construction and coupling tensors
     rotating_frame.rs  frame of the FID (conditions.rotating_frame_frequency)
     coherence_pathways.rs  `CoherencePathway`: the coherence transfer pathways of a
-                     custom pulse sequence, each with its own gCCE
+                     custom pulse sequence, each with its own gCCE; their selection,
+                     and the sum of all of them in blocks (`ElementTransfers`)
   signal/            signal calculation, CCE, analytic 2-cluster signals
     element_warnings.rs  `ElementWarning`: left-out matrix elements of the detection
                      operator, and those with a very small bare signal; saved in the 
@@ -136,7 +139,8 @@ tests/test_raw_gcce.rs  integration test: scale of gCCE and CCE signals, their z
 tests/test_detection_elements.rs  integration test: gCCE for each matrix element of the
                      detection operator, and "S+", "S-", "Sx", "Sy" in the Zeeman frame
 tests/test_coherence_pathways.rs  integration test: gCCE for each coherence transfer
-                     pathway and `detect` step of custom sequences
+                     pathway and `detect` step of custom sequences, and for selected
+                     pathways
 tests/test_1omp_mmcif.rs  integration test: the 1omp run read from the mmCIF copy of the PDB file
 tests/test_rotating_frame.rs  integration test: FID of CCE and gCCE in the lab and rotating frames
 assets/              structures, TOML configs, and reference CSVs used by tests, and the numpy

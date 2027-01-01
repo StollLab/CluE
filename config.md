@@ -6,10 +6,9 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `50a6315` ("fixed gCCE handling of multiple coherence pathways", branch `dev`, crate
-> version `1.0.0-dev`), with the uncommitted changes of step 6a_audit of
-> `plan_norm.md` (methyl partitions without an average, and the warning about many coherence transfer
-> pathways) included. Keys, defaults, or behavior
+> `9d02aa5` ("gCCE signal no longer auto-normalized", branch `dev`, crate
+> version `1.0.0-dev`), with the uncommitted changes of step 6b of
+> `plan_norm.md` (`central_spin.coherence_transfer_pathways`) included. Keys, defaults, or behavior
 > added or changed after that are not covered.
 
 The sources of truth are:
@@ -22,6 +21,7 @@ The sources of truth are:
 | Cross-key requirements | `Config::check_completeness` in `src/config/validate.rs` |
 | `[[groups]]` | `src/config/particle_config.rs`, `src/structure/particle_filter.rs` |
 | `pulse_sequence.sequence` | `src/config/pulse_sequence.rs` |
+| `central_spin.coherence_transfer_pathways` | `src/config/pathway_selection.rs` |
 | `structure.file` | `src/config/structure_files.rs` |
 | `structure.infer_bonds` | `src/config/infer_bonds.rs`, `src/structure/infer_bonds.rs`, `src/structure/atomic_radii.rs` |
 | `structure.residue_numbers` | `ResidueNumbering` in `src/config.rs`, `SequentialResidues` in `src/structure/pdb.rs`, `read_atoms` in `src/structure/cif/mmcif.rs`, `src/structure/residue_numbering.rs` |
@@ -513,6 +513,7 @@ infer_bonds.metal_radii = "high-spin"
 | `transition` | `[i, j]` integers | `[0, 1]` if multiplicity = 2, otherwise none | The two energy levels (0 = ground state) driven by the ideal `pi/2` and `pi` pulses and used by CCE. `cce` takes level l as the state m_S with the l-th lowest energy ⟨m_S\|H_S\|m_S⟩ (Zeeman and zero-field terms, equal energies in ascending order of m_S), at each orientation; it assumes that the levels are states of m_S, so use `gcce` if the zero-field term mixes them strongly. Required by `cce` and `gcce` when multiplicity > 2; must be two different levels in 0…m−1. |
 | `detection_operator` | `[i, j]`, matrix, or spin-operator name | none | Detected observable; **required for `gcce`**. `[i, j]` (integers): \|v_i⟩⟨v_j\| between energy levels i and j (0 = ground). A matrix (m×m, floats or complex, section 15). A name: `"Sx"`, `"Sy"`, `"Sz"`, `"S+"`, `"S-"`, `"S^2"` (or lower-case `s`). Example: `[[0.0, 0.0], [1.0, 0.0]]`. Used only by `gcce`; `cce` ignores it (a run prints a warning) and returns the coherence \|v_j⟩⟨v_i\| of `transition = [i, j]` for every pulse sequence. With a thermal central-spin state, `gcce` has the same scale (section 13) with `[j, i]` for `transition = [i, j]`, or, for multiplicity 2 and `transition = [0, 1]`, with `"S+"` in the eigen frame. |
 | `density_matrix` | matrix, `"thermal"`, or spin-operator name | none | Initial central-spin state ρ_S for `gcce`. `"thermal"` (requires `conditions.temperature`) is exp(−βH_S)/Z. A name is the matrix of that spin operator. Used only by `gcce` (`cce` ignores it, and a run prints a warning); see section 16 for when it is required, and `drop_unpolarized_density_matrix` for the part that is subtracted. |
+| `coherence_transfer_pathways` | array of rows | all pathways | `gcce` with a custom pulse sequence only (otherwise an error): the coherence transfer pathways to calculate, with one entry for each pulse, for example `[["+", "0", "-"]]` for a stimulated echo. See section 8, "Selecting pathways". |
 | `drop_unpolarized_density_matrix` | bool | `true` | `gcce` only: subtract the unpolarized part of the central-spin state, Tr(ρ_S)/(2S+1)·1. See "The unpolarized part of the density matrix" below. |
 | `frame` | `"eigen"` or `"zeeman"` | `"eigen"` | Basis in which the matrices and operator names of `density_matrix` and `detection_operator` are read. `"zeeman"`: index i is \|m_S = S − i⟩. (The names `"S+"`, `"S-"`, `"Sx"`, and `"Sy"` of `detection_operator` keep only their resonant part, see below.) `"eigen"`: eigenbasis of the central-spin Hamiltonian at each orientation, in descending energy (index i is level m−1−i, ground state bottom-right). Level indices (`transition`, `detection_operator = [i, j]`) name energy levels in both frames, and `"thermal"` does not depend on the frame. For an electron whose eigenstates are its Zeeman states, both frames are identical. For averages over orientations, see "`frame` and orientation averages" below. |
 | `weight_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation from 1 of the sum of the weights of a `position` distribution or of group-centroid sites; weights within tolerance are renormalized (a message is printed if the change exceeds rounding), otherwise it is an error. |
@@ -838,10 +839,13 @@ the pathway after each pulse.
   `"S+"`, there are 1, 2, 8, and 32 pathways for one to four π/2 pulses. `"Sx"` has twice as
   many, but a pathway and its mirror image (k and b exchanged) have complex conjugate signals if
   `density_matrix` is Hermitian (or not set), and need one expansion. If there is more than one,
-  the run prints the number of expansions and pathways at each orientation. The run time grows
+  the run prints the number of expansions and pathways at each orientation, and once, for the first
+  orientation, the elements and the zero-delay amplitude of each pathway (only for up to 32
+  pathways). The run time grows
   with this number; for a stimulated echo with 8 pathways it was 9 times as long. Each further
   π/2 pulse multiplies the number by about 4. A run **prints a warning** (once) before the
   calculation if there are more than 32 pathways, mirror images included. It is not stopped.
+  `central_spin.coherence_transfer_pathways` selects pathways (see below).
 - **Pulses without a delay between them.** Each `"pi/2"` pulse adds expansions, also if no delay
   separates it from the pulse before it. The signal is right, but the run takes longer. Write
   `"pi"` instead of two `"pi/2"` in a row: π/2 – τ – π/2 – π/2 – τ – detect needs 8 expansions, and
@@ -871,6 +875,70 @@ the pathway after each pulse.
   The estimate is then large, so the run prints the warning about the dropped part.
 - For a stimulated echo of three protons (whole bath in one cluster), the error of order 2 is
   3e-5 of the zero-delay amplitude for a thermal bath and 8e-5 for a sampled one.
+
+#### Selecting pathways
+
+`central_spin.coherence_transfer_pathways` is an array of rows. A row has **one entry for each
+pulse**, π pulses included, which names the elements |v_k⟩⟨v_b| of the density matrix that are
+allowed after this pulse. The signal is the sum of all pathways that match at least one row.
+
+| Entry | Elements |
+|-------|----------|
+| `"-"` | The coherence between the levels of `transition` that `"S+"` detects. |
+| `"+"` | The other coherence, which `"S-"` detects. |
+| `"a"`, `"b"` | The population of the upper (`"a"`) or the lower (`"b"`) level of `transition`, by **energy**. |
+| `"0"` | The population of either of these two levels. |
+| `[k, b]` | The element \|v_k⟩⟨v_b\|, for any two levels (0 = ground state), for example the population `[2, 2]` of a level outside `transition`. |
+| `"*"` | Every element, those with other levels included. |
+
+- **The entries describe the density matrix, and not the detection operator.** For the lower level l
+  and the upper level u, `"-"` is |v_l⟩⟨v_u| and `"+"` is |v_u⟩⟨v_l|. For `frame = "zeeman"` and a central
+  spin that precesses in the opposite sense to an electron (section 5), they are exchanged. A row
+  for `"S+"` therefore ends in `"-"`. `detection_operator = [i, j]` detects the element `[j, i]`, so a row
+  for `[1, 0]` ends in `[0, 1]`.
+- **Several `detect` steps.** A row applies to every `detect` step with as many pulses before it as the
+  row has entries. Each step needs a row; to leave a step out, delete its `["detect"]`. The signals of
+  the steps are added, so separate signals need separate runs. A step before the first pulse
+  needs an empty row, `[]`. Example, with a primary echo after two pulses and a stimulated echo after three:
+
+  ```toml
+  [pulse_sequence]
+  sequence = [
+    ["pulse", "pi/2"], ["delay", 40],
+    ["pulse", "pi/2"], ["delay", 40],
+    ["detect"],                     # step 1: 2 pulses before it
+    ["delay", "tau"],
+    ["pulse", "pi/2"], ["delay", 40],
+    ["detect"],                     # step 2: 3 pulses before it
+  ]
+
+  [central_spin]
+  detection_operator = "S+"         # detects "-"
+  coherence_transfer_pathways = [
+    ["+", "-"],                     # used for step 1
+    ["+", "0", "-"],                # used for step 2
+  ]
+  ```
+
+  For S = 1/2, this makes 3 expansions, instead of 10 without the key.
+- If the sequence **starts with a delay**, the element of the initial state cannot be selected: all
+  initial elements that lead to a selected pathway are used.
+- A pathway that matches several rows is used once. A **mirror image** (k and b exchanged) is
+  included only if a row matches it as well.
+- **Run time.** Other pathways are neither listed nor calculated, so one pathway of 30 π/2 pulses is
+  as fast as another sequence with 30 pulses. Without the key, or with many `"*"`, the number of
+  expansions still grows by about 4 with each π/2 pulse.
+- **Zero-delay amplitude.** `zero_delay.csv` has the amplitude of the selected pathways (section 13).
+- **Rows without a signal.** A row that the pulses can never complete, such as `["+", "+", "-"]` for
+  π/2 – π – π/2, is an error. If a row can be completed, but has no signal of the central spin alone at an
+  orientation (for example `["0", "+", "-"]` for a thermal S = 1/2, whose populations are equal after
+  a π/2 pulse), it adds nothing there, and the run prints a warning (once).
+- **Dropped part.** The estimate of the dropped part is that of the whole sequence, with and
+  without the key. With the key, it is compared with the zero-delay amplitude of the **whole** sequence at the
+  same orientation (or with ‖ρ_S − Tr(ρ_S)/d‖·‖D‖ if this is zero), and the largest ratio is saved in
+  `clue_manifest.toml`. The warning, above 1e-3, shows how strongly the bath mixes the levels. It is not
+  the error of the selected signal. One orientation at which the amplitude of the whole sequence is very
+  small, but not zero, can cause the warning by itself.
 
 ## 9. `[cluster_expansion]`
 
@@ -1088,7 +1156,8 @@ For a custom sequence, the subdirectories are `detect_<n>_pathway_<k>-<b>_<k>-<b
 each coherence transfer pathway (section 8): n is the number of the `detect` step (from 1), and
 the pairs are the levels k and b of the element |v_k⟩⟨v_b| after the first pulse and after each
 later `"pi/2"` pulse. π pulses only exchange levels and have no pair. If the sequence starts with a
-delay, the first pair is the element of the initial state.
+delay, the first pair is the element of the initial state. If the name would be longer than 255
+characters, it is `detect_<n>_pathway_<m>/`, with the number m of the pathway in the list (from 1).
 
 **Missing methyl partitions.** The weighted average of a methyl partition does not exist if the sum of
 the weights, the signals of the empty cluster, is zero (not above `tolerance` in `zero_delay.csv`) at
@@ -1100,8 +1169,8 @@ files of these partitions are then not written, and the run prints a line that s
 
 | Column | Meaning |
 |--------|---------|
-| `re_zero_delay`, `im_zero_delay` | The zero-delay amplitude a = Tr[ρ_S P† D P]: the signal of the bare central spin with all delays set to zero, fixed and inverse delays included. P is the product of the pulses before a `detect` step, and several `detect` steps are summed. |
-| `tolerance` | The amplitude counts as zero if \|a\| is not larger than this: the larger of 1e-6·‖ρ_S − Tr(ρ_S)/d‖·‖D‖ and 1e-14·‖ρ_S‖·‖D‖ (Frobenius norms, d = 2S + 1). |
+| `re_zero_delay`, `im_zero_delay` | The zero-delay amplitude a = Tr[ρ_S P† D P]: the signal of the bare central spin with all delays set to zero, fixed and inverse delays included. P is the product of the pulses before a `detect` step, and several `detect` steps are summed. With `central_spin.coherence_transfer_pathways`, it is the part of a from the selected pathways. |
+| `tolerance` | The amplitude counts as zero if \|a\| is not larger than this: the larger of 1e-6·‖ρ_S − Tr(ρ_S)/d‖·‖D‖ and 1e-14·‖ρ_S‖·‖D‖ (Frobenius norms, d = 2S + 1). With `central_spin.coherence_transfer_pathways`: 1e-6 times the sum of the absolute values of the amplitudes of the selected pathways. |
 
 Both are calculated at each orientation and averaged with the same weights as
 the signal in the same directory. One amplitude is used for all orders. **To
@@ -1356,6 +1425,14 @@ a run); all problems are reported together.
     is used). With `density_matrix`, the state is ρ_S ⊗ (bath thermal state,
     or identity/d without a temperature).
   - `density_matrix = "thermal"` requires `conditions.temperature`.
+- `central_spin.coherence_transfer_pathways` (section 8, "Selecting pathways"):
+  - `sequence` must be a custom sequence.
+  - There must be at least one row. Levels in `[k, b]` must be in 0…m−1.
+  - Each row must have as many entries as there are pulses before one of the `detect` steps, and
+    each `detect` step needs such a row.
+  - The pulses must be able to complete each row, for some initial state, to an element
+    that `detection_operator` detects. For a matrix or `"Sz"` in the Zeeman frame, whose elements
+    depend on the orientation, any last element is accepted.
 - `appa` and `lce`: multiplicity must be 2, `conditions.temperature` must
   not be set, `max_cluster_size` ≤ 2, `partitioning` must be `"singles"`;
   only `sequence = "hahn"` (or `"cp-1"`) is supported.

@@ -75,6 +75,18 @@ impl ZeroDelay{
     ZeroDelay{amplitude: ONE, tolerance: 0.0}
   }
   //----------------------------------------------------------------------------
+  /// This function returns the sum of `amplitudes`, those of selected coherence
+  /// transfer pathways. The tolerance is `RELATIVE_TOLERANCE` times the sum of 
+  /// their absolute values, since each π/2 pulse halves the amplitude of a 
+  /// pathway, so that a long one is small compared with ρ_S and D 
+  /// (plan_norm.md, Q44).
+  pub fn from_pathways(amplitudes: impl Iterator<Item = Complex64>) -> Self{
+    amplitudes.fold(Self::zero(), |sum, a| ZeroDelay{
+      amplitude: sum.amplitude + a,
+      tolerance: sum.tolerance + RELATIVE_TOLERANCE*a.norm(),
+    })
+  }
+  //----------------------------------------------------------------------------
   /// This function adds `other` with the weight `weight`.
   pub fn add_weighted(&mut self, other: &ZeroDelay, weight: f64){
     self.amplitude += other.amplitude*weight;
@@ -83,7 +95,9 @@ impl ZeroDelay{
   //----------------------------------------------------------------------------
   /// This function returns the scale ‖ρ_S - Tr(ρ_S)/d‖ ‖D‖ of the amplitude,
   /// from the tolerance. It is larger if ρ_S has almost no polarization, since 
-  /// the tolerance is then that for rounding errors.
+  /// the tolerance is then that for rounding errors. For selected coherence 
+  /// transfer pathways, it is the sum of the absolute values of their amplitudes
+  /// (`from_pathways()`).
   pub fn scale(&self) -> f64{
     self.tolerance/RELATIVE_TOLERANCE
   }
@@ -350,7 +364,8 @@ is zero ({} with the tolerance {}), so the signal cannot be normalized and \
 T_dec is not calculated. The raw signal is saved. It is zero if the central \
 spin has no signal without a bath at any time, since the cluster correlation \
 expansion is then undefined and left out. Check central_spin.density_matrix, \
-central_spin.detection_operator, conditions.temperature, and the pulse \
+central_spin.detection_operator, \
+central_spin.coherence_transfer_pathways, conditions.temperature, and the pulse \
 sequence.", v0.amplitude, v0.tolerance);
   }
 }

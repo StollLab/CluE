@@ -19,6 +19,19 @@ NOTE:
   names.
 
 ADDED:
+  central_spin.coherence_transfer_pathways selects coherence transfer pathways
+  of a custom pulse sequence for gCCE (plan_norm.md, step 6b), with one entry for 
+  each pulse, for example [["+", "0", "-"]] for a stimulated echo. The entries are
+  "+", "-", "a", "b", "0", "*", or two energy levels [k, b], and name elements of 
+  the density matrix after the pulse; "S+" detects "-". The signal and
+  zero_delay.csv are those of the selected pathways. The run time does not grow
+  with the number of the others, so a sequence can have many pi/2 pulses. Signals
+  without the key do not change. The estimate of the dropped pathways is 
+  calculated faster and changes by rounding, and a run prints the elements and
+  amplitudes of up to 32 pathways once.
+  Library: PathwaySearch::max_number() is now number_by_row();
+  ClusterSpinOperators::get_pathway_projectors() is now get_pathway_propagation().
+
   A warning for gCCE with a custom pulse sequence if the part of the signal that
   is missing, because coherence transfer pathways without a signal of the 
   central spin alone are dropped, is not small: above 1e-3 of the zero-delay 
@@ -540,7 +553,7 @@ CHANGED:
   The physics fingerprint has a new entry, coherence_transfer_pathways, for 
   every method, so outputs of earlier versions are not resumed, although only
   the signals of custom sequences change: move these outputs, or calculate them
-  again. No input key sets this entry yet.
+  again.
 
   gCCE does not write methyl partitions that are averages with a total weight of
   zero, as for pi/2 - tau - pi/2 - detect, and prints a line that says so. Commit

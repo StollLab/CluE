@@ -83,7 +83,8 @@ const STRUCTURE_FILE_KEYS: [&str; 2] = [
   "weight",
 ];
 
-const CENTRAL_SPIN_KEYS: [&str; 12] = [
+const CENTRAL_SPIN_KEYS: [&str; 13] = [
+  "coherence_transfer_pathways",
   "density_matrix",
   "detection_operator",
   "drop_unpolarized_density_matrix",
@@ -1018,6 +1019,8 @@ central_spin.density_matrix = \"{}\"", KEY_DENSITY_MATRIX_THERMAL)),
         _ => (),
       }
     }
+
+    problems.append(&mut self.pathway_selection_problems());
 
     // Files and directories.
     let mut number_structure_files = 0;

@@ -76,7 +76,13 @@ use crate::quantum::{
     resonance_frequency,
   },
   cluster_operators::{ClusterSpinOperators,DetectionElement},
-  coherence_pathways::{CoherencePathway,PathwaySearch},
+  coherence_pathways::{
+    CoherencePathway,
+    ElementTransfers,
+    PathwaySearch,
+    calculate_signal_zero_delay,
+    zero_delay_of_pathways,
+  },
   spin_states::SpinStates,
 };
 use crate::math;
@@ -98,6 +104,8 @@ const SMALL_BARE_SIGNAL: f64 = 1e-3;
 // (plan_norm.md, step 6). Three π/2 pulses give 8, and four 32, for S = 1/2 and
 // "S+".
 const MANY_PATHWAYS: u128 = 32;
+// The largest length of the name of a directory in common file systems.
+const MAX_NAME_LENGTH: usize = 255;
 // The polarization of a bath spin is small compared with that of the central
 // spin if the ratio of their Zeeman frequencies is not above this value
 // (`polarized_bath_warning()`). It is a choice, not a derived limit: the ratio
@@ -528,7 +536,7 @@ fn load_or_calculate_zero_delay(ori_path_opt: &Option<String>,
   }
   let mut rotated_tensors = tensors.clone();
   rotated_tensors.rotate_pasive(rot_dir)?;
-  let zero_delay = calculate_zero_delay_amplitude(&rotated_tensors, config)?;
+  let zero_delay = calculate_signal_zero_delay(&rotated_tensors, config)?;
   if let Some(file) = &file_opt{
     write_zero_delay(&zero_delay, file)?;
   }
@@ -591,8 +599,9 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   // Rotate the coupling tensor to the specified orientation.
   tensors.rotate_pasive(&rot_dir)?;
 
-  // The populations of the central spin depend on the orientation.
-  let zero_delay = calculate_zero_delay_amplitude(&tensors, config)?;
+  // The populations of the central spin depend on the orientation. The amplitude 
+  // is that of the whole pulse sequence until pathways are selected.
+  let mut zero_delay = calculate_zero_delay_amplitude(&tensors, config)?;
 
   // The central-spin density matrix, detection operator and pulses 
   // depend on the orientation through the eigenvectors of the central-spin
@@ -719,23 +728,37 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   {
     let search = PathwaySearch::new(&tensors, &zero_delay, config)?;
     // Before the list, which can be too long for the memory.
-    let number = search.max_number();
+    let numbers = search.number_by_row();
+    let number = numbers.iter().fold(0u128, |sum, n| sum.saturating_add(*n));
     if number > MANY_PATHWAYS{
       output.warn_once_about("many pathways", format!("the pulse sequence has \
-{} coherence transfer pathways. gCCE makes one cluster correlation expansion \
+{}{} coherence transfer pathways. gCCE makes one cluster correlation expansion \
 for each, or for a pathway and its mirror image, so the run time grows with \
-this number. Each further \"pi/2\" pulse multiplies it by about 4", number));
+this number. Each further \"pi/2\" pulse multiplies it by about 4. \
+central_spin.coherence_transfer_pathways selects pathways", 
+            if search.rows_can_overlap(){ "up to " }else{ "" }, number));
+    }
+    let has_selection = config.coherence_transfer_pathways.is_some();
+    if has_selection{
+      for (ii, _) in numbers.iter().enumerate().filter(|(_, n)| **n == 0){
+        output.warn_once_about(&format!("pathway row {}", ii + 1), format!(
+              "row {} of central_spin.coherence_transfer_pathways has no \
+pathway with a signal of the central spin alone at one or more orientations, and \
+adds nothing to the signal there", ii + 1));
+      }
     }
     let pathways = search.list();
-    if pathways.len() > 1{
-      clue_println!("{} cluster correlation expansions, for {} coherence \
-transfer pathways.", pathways.len(), 
-          pathways.iter().map(|p| p.number()).sum::<usize>());
+    print_pathways(&pathways, has_selection, output);
+
+    let size = estimate_dropped_signal(search.transfers(), &cluster_set, 
+        spin_ops, &states, &tensors, config)?;
+    warnings.extend(size.map(|size| ElementWarning::dropped_pathways(size, 
+            has_selection.then_some(&zero_delay))));
+    if has_selection{
+      zero_delay = zero_delay_of_pathways(&pathways);
     }
-    let size = estimate_dropped_signal(&pathways, &cluster_set, spin_ops, 
-        &states, &tensors, config)?;
-    warnings.extend(size.map(ElementWarning::dropped_pathways));
-    pathways.into_iter().map(Expansion::Pathway).collect()
+    pathways.into_iter().enumerate()
+      .map(|(ii, pathway)| Expansion::Pathway(ii, pathway)).collect()
   }else if is_gcce{
     let split = split_elements_without_bare_signal(spin_ops, &states, &tensors,
         &zero_delay, config)?;
@@ -785,7 +808,7 @@ transfer pathways.", pathways.len(),
     match expansion{
       Expansion::Whole => (),
       Expansion::Element(element) => spin_ops.set_detection_element(element)?,
-      Expansion::Pathway(pathway) => spin_ops.set_pathway(pathway)?,
+      Expansion::Pathway(_, pathway) => spin_ops.set_pathway(pathway)?,
     }
 
     let batch_files = save_path_opt.as_ref().map(|path| BatchFiles{
@@ -865,14 +888,41 @@ transfer pathways.", pathways.len(),
   Ok((order_n_signals, zero_delay, warnings))
 } 
 //------------------------------------------------------------------------------
+// This function prints the number of coherence transfer pathways and of their
+// expansions at an orientation, if there are several or if pathways are 
+// selected. The first time in a run, it prints the elements and the zero-delay 
+// amplitudes as well, unless there are more than `MANY_PATHWAYS`.
+fn print_pathways(pathways: &[CoherencePathway], has_selection: bool, 
+    output: &mut OutputState)
+{
+  if pathways.len() <= 1 && !has_selection{
+    return;
+  }
+  let number = pathways.iter().map(|p| p.number()).sum::<usize>();
+  clue_println!("{} cluster correlation expansions, for {} coherence transfer \
+pathways.", pathways.len(), number);
+  if number as u128 > MANY_PATHWAYS || pathways.is_empty()
+    || !output.is_first_message_about("pathways")
+  {
+    return;
+  }
+  clue_println!("Elements [k, b] of the density matrix after each pulse, and \
+zero-delay amplitudes at this orientation:");
+  for pathway in pathways.iter(){
+    clue_println!("  \"detect\" step {}: {}; {:.3e}", pathway.detect_step + 1, 
+        pathway.label(), pathway.amplitudes().sum::<Complex64>());
+  }
+}
+//------------------------------------------------------------------------------
 // `Expansion` is what one cluster correlation expansion is made for.
 enum Expansion{
   // The only coherence of a method without a central spin in its clusters.
   Whole,
   // A matrix element of the detection operator, for a named pulse sequence. 
   Element(DetectionElement),
-  // A coherence transfer pathway of a custom pulse sequence.
-  Pathway(CoherencePathway),
+  // A coherence transfer pathway of a custom pulse sequence, with its index in
+  // the list of the pathways.
+  Pathway(usize, CoherencePathway),
 }
 impl Expansion{
   //----------------------------------------------------------------------------
@@ -880,7 +930,7 @@ impl Expansion{
     match self{
       Expansion::Whole => None,
       Expansion::Element(element) => Some(element),
-      Expansion::Pathway(pathway) => Some(&pathway.element),
+      Expansion::Pathway(_, pathway) => Some(&pathway.element),
     }
   }
   //----------------------------------------------------------------------------
@@ -893,9 +943,19 @@ impl Expansion{
         let [i, j] = element.levels;
         Some(format!("{}{}_{}", SAVE_DIR_ELEMENT_PREFIX, i, j))
       },
-      Expansion::Pathway(pathway) => Some(format!("{}{}_{}{}", 
+      Expansion::Pathway(index, pathway) => {
+        let with_name = |name: String| format!("{}{}_{}{}", 
             SAVE_DIR_DETECT_PREFIX, pathway.detect_step + 1, 
-            SAVE_DIR_PATHWAY_PREFIX, pathway.name())),
+            SAVE_DIR_PATHWAY_PREFIX, name);
+        let dir = with_name(pathway.name());
+        // The name has 4 characters for each π/2 pulse. A number is no name of a 
+        // pathway, which has a "-".
+        if dir.len() > MAX_NAME_LENGTH{
+          Some(with_name((index + 1).to_string()))
+        }else{
+          Some(dir)
+        }
+      },
     }
   }
   //----------------------------------------------------------------------------
@@ -1004,15 +1064,15 @@ fn estimate_left_out_signal(undefined: &[DetectionElement],
 }
 //------------------------------------------------------------------------------
 // This function estimates the signal that a custom sequence loses because only 
-// `pathways`, those with a signal of the bare central spin, are calculated. 
+// pathways with a signal of the bare central spin are calculated. 
 // The bath can mix the levels during a delay, and then gives other pathways a 
 // signal as well. The estimate is the largest difference between the signal of
-// the whole sequence and the sum of the pathways in a cluster of size 1, or 
-// `None` if there are no such clusters. It is for one cluster, and not for the 
+// the whole sequence and the sum of these pathways, `transfers`, in a cluster of 
+// size 1. The sum includes the pathways that are not selected. It returns `None` if there are no such clusters. It is for one cluster, and not for the 
 // whole bath (plan_norm.md, Q37). The `detect` steps are summed, as in the output, 
 // so missing parts of different steps can cancel (Q42).
 // Call it before a pathway is set in `spin_ops`.
-fn estimate_dropped_signal(pathways: &[CoherencePathway], 
+fn estimate_dropped_signal(transfers: ElementTransfers, 
     cluster_set: &ClusterSet, spin_ops: &mut ClusterSpinOperators, 
     states: &SpinStates, tensors: &HamiltonianTensors, config: &Config)
   -> Result<Option<f64>,CluEError>
@@ -1037,16 +1097,11 @@ fn estimate_dropped_signal(pathways: &[CoherencePathway],
     }
   };
 
-  let mut differences = calculate(spin_ops)?;
-  for pathway in pathways.iter(){
-    spin_ops.set_pathway(pathway)?;
-    for (difference, signal) in differences.iter_mut()
-      .zip(calculate(spin_ops)?)
-    {
-      *difference = &*difference - &pathway.element.add_conjugate(signal);
-    }
-  }
-  Ok(Some(differences.iter().map(largest_absolute_value)
+  let whole = calculate(spin_ops)?;
+  spin_ops.set_sum_of_pathways(transfers);
+  let sum = calculate(spin_ops)?;
+  Ok(Some(whole.iter().zip(sum.iter())
+        .map(|(whole, sum)| largest_absolute_value(&(whole - sum)))
         .fold(0.0, f64::max)))
 }
 //------------------------------------------------------------------------------
@@ -1394,6 +1449,7 @@ fn get_orientation_save_dir(
 #[cfg(test)]
 mod tests{
   use super::*;
+  use crate::config::pulse_sequence::PulseStepSpecifier;
   use crate::io::FromTOMLString;
   use crate::output_manifest::{instance_dir_name,structure_output_dirs};
 
@@ -1630,5 +1686,24 @@ mod tests{
 
     let rmsd_low = rmsd_cce_gcce("1.2");
     assert!(rmsd_low > 1e-2, "{}", rmsd_low);
+  }
+  //----------------------------------------------------------------------------
+  // The names of file systems have up to 255 characters, so a long sequence uses
+  // the number of the pathway.
+  #[test]
+  fn test_directories_of_long_pathways(){
+    let pathway = |number_pulses: usize| Expansion::Pathway(6, CoherencePathway{
+      detect_step: 1,
+      steps: vec![PulseStepSpecifier::Pulse("pi/2".to_string()); number_pulses],
+      initial: None,
+      after_pulses: vec![[1,0]; number_pulses],
+      element: DetectionElement{levels: [0,1], operator: CxMat::eye(2), 
+        relative_size: 1.0, conjugate_ratio: None},
+      amplitude: ONE,
+    });
+    assert_eq!(pathway(2).dir().unwrap(), "detect_2_pathway_1-0_1-0");
+    // 17 characters, and 4 for each pulse except for the last "_".
+    assert_eq!(pathway(59).dir().unwrap().len(), 252);
+    assert_eq!(pathway(60).dir().unwrap(), "detect_2_pathway_7");
   }
 }

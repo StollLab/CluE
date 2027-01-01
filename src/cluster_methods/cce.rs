@@ -100,8 +100,8 @@ fn with_fid_phase(signal: Signal, spin_ops: &ClusterSpinOperators) -> Signal{
 //------------------------------------------------------------------------------
 // This function calculate the cluster signal for the cluster specified by
 // tensor_indices. For a custom pulse sequence, it is that of the coherence 
-// transfer pathway set by `ClusterSpinOperators::set_pathway()`, or of the whole
-// sequence if none is set.
+// transfer pathway set by `ClusterSpinOperators::set_pathway()`, of the sum of the
+// pathways (`set_sum_of_pathways()`), or of the whole sequence if none is set.
 pub fn gcce(tensor_indices: &[usize], states: &SpinStates, 
     spin_ops: &ClusterSpinOperators, tensors: &HamiltonianTensors, 
     config: &Config) 
@@ -178,8 +178,8 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
   let signal = match pulse_sequence{
     PulseSequence::Custom(whole_sequence) =>{
       let pathway = spin_ops.get_pathway();
-      let projectors = pathway.map(|pathway| spin_ops.get_pathway_projectors(
-            pathway, spin_multiplicity, cluster_size)).transpose()?;
+      let propagation = spin_ops.get_pathway_propagation(spin_multiplicity, 
+          cluster_size)?;
       let pulse_sequence_specifier = pathway
         .map_or(whole_sequence, |pathway| &pathway.steps);
       let pulse_sequence = generate_pulse_sequence(
@@ -188,7 +188,7 @@ pub fn gcce(tensor_indices: &[usize], states: &SpinStates,
 
       propagate_custom_pulse_sequence(
           &pulse_sequence, &density_matrix,&h_eigvals, &h_eigvecs,
-          rotating_frame.as_ref(), projectors.as_ref(), config
+          rotating_frame.as_ref(), &propagation, config
       )?
     }  
     PulseSequence::CarrPurcell(_) | PulseSequence::RefocusedHahnEcho =>{ 

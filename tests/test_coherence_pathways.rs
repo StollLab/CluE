@@ -1,5 +1,6 @@
 // Integration tests of the gCCE for each coherence transfer pathway and each 
-// `detect` step of a custom pulse sequence (plan_norm.md, step 6a). They run the 
+// `detect` step of a custom pulse sequence, and for selected pathways 
+// (plan_norm.md, steps 6a and 6b). They run the 
 // clue_oxide binary as a subprocess, so that no other test shares the output 
 // log.
 use clue_oxide::signal::load_csv_to_vec_signals;
@@ -476,5 +477,247 @@ fn int_test_methyl_partitions_of_pathways_that_cancel(){
     assert!(signal.iter().all(|v| v.norm() < 1.1), "{}: {:?}", name, signal);
   }
   assert!(!texts[0].contains(message), "{}", texts[0]);
+}
+//------------------------------------------------------------------------------
+// The input lines of a selection of pathways.
+fn select(rows: &str) -> String{
+  format!("coherence_transfer_pathways = {}", rows)
+}
+//------------------------------------------------------------------------------
+// Selected pathways that together are all pathways add up to the signal without
+// a selection, and different names of the same pathway give the same signal.
+#[test]
+fn int_test_selected_pathways_add_up(){
+  let run = |name: &str, detect: &str, rows: &str|{
+    let central_spin = if rows.is_empty(){ String::new() }else{ select(rows) };
+    let (signals, a, text) = Input{detect, central_spin: &central_spin, 
+      protons: &PROTONS[..2], max_cluster_size: 2,
+      ..Input::new(&format!("select_{}", name), STIMULATED)}.run();
+    let number = if rows.is_empty(){ 8 }else{ rows.matches("], [").count() + 1 };
+    (signals, a, text, number)
+  };
+  let sum_is = |parts: &[&(Signals, Complex::<f64>, String, usize)], 
+      whole: &(Signals, Complex::<f64>, String, usize)|
+  {
+    let a = parts.iter().map(|part| part.1).sum::<Complex::<f64>>();
+    assert!((a - whole.1).norm() < 1e-12*whole.1.norm(), "{} {}", a, whole.1);
+    for order in 0..=2{
+      let sum = (0..whole.0[order].len()).map(|ii| parts.iter()
+          .map(|part| part.0[order][ii]).sum()).collect::<Vec::<_>>();
+      let difference = max_difference(&sum, &whole.0[order])/whole.1.norm();
+      assert!(difference < 1e-12, "{}: {}", order, difference);
+    }
+  };
+  let all = run("all", S_PLUS, "");
+  let plus = run("plus", S_PLUS, r#"[["+", "*", "*"]]"#);
+  let minus = run("minus", S_PLUS, r#"[["-", "*", "*"]]"#);
+  sum_is(&[&plus, &minus], &all);
+  let every = run("every", S_PLUS, r#"[["*", "*", "*"], ["+", "0", "-"]]"#);
+  sum_is(&[&every], &all);
+  assert!(every.2.contains("8 cluster correlation expansions"), "{}", every.2);
+
+  let zero = run("zero", S_PLUS, r#"[["+", "0", "-"]]"#);
+  let upper = run("upper", S_PLUS, r#"[["+", "a", "-"]]"#);
+  let lower = run("lower", S_PLUS, r#"[["+", "b", "-"]]"#);
+  sum_is(&[&upper, &lower], &zero);
+  assert!(upper.2.contains("\"detect\" step 1: [1, 0] -> [1, 1] -> [0, 1]; "), 
+      "{}", upper.2);
+  sum_is(&[&run("levels", S_PLUS, "[[[1, 0], [1, 1], [0, 1]]]")], &upper);
+  // The bath contributes, and differs between the pathways.
+  assert!(max_difference(&upper.0[2], &lower.0[2]) > 1e-3*upper.1.norm());
+
+  // Sx = (S+ + S-)/2 also detects the mirror image, which is not selected.
+  let mut half = run("half", "\"Sx\"", r#"[["+", "0", "-"]]"#);
+  assert!(!half.2.contains("mirror image"), "{}", half.2);
+  half.1 *= 2.0;
+  half.0.iter_mut().flatten().for_each(|v| *v *= 2.0);
+  sum_is(&[&half], &zero);
+}
+//------------------------------------------------------------------------------
+// A row applies to the `detect` steps with as many pulses before them as it has
+// entries. The rows select the primary and the stimulated echo. If the sequence
+// starts with a delay, every initial element is used. An empty row belongs to a 
+// `detect` step before the first pulse.
+#[test]
+fn int_test_rows_of_several_detect_steps(){
+  let first = r#"["pulse","pi/2"], ["delay",8], ["pulse","pi/2"], 
+    ["delay",8]"#;
+  let second = r#"["delay","tau"], ["pulse","pi/2"], ["delay",8]"#;
+  let detect = r#"["detect"]"#;
+  let run = |name: &str, sequence: String, rows: &str| Input{
+    central_spin: &select(rows), max_cluster_size: 2,
+    ..Input::new(&format!("rows_{}", name), &sequence)}.run();
+  let (both, a, text) = run("both", format!("[{}, {}, {}, {}]", first, detect,
+        second, detect), r#"[["+", "-"], ["+", "0", "-"]]"#);
+  assert!(text.contains("3 cluster correlation expansions"), "{}", text);
+  let (one, a_one, _) = run("one", format!("[{}, {}]", first, detect), 
+      r#"[["+", "-"]]"#);
+  let (two, a_two, _) = run("two", format!("[{}, {}, {}]", first, second, 
+        detect), r#"[["+", "0", "-"]]"#);
+  assert!((a - a_one - a_two).norm() < 1e-12*a_two.norm());
+  for order in 0..=2{
+    let sum = one[order].iter().zip(two[order].iter()).map(|(v, w)| v + w)
+      .collect::<Vec::<_>>();
+    assert!(max_difference(&both[order], &sum) < 1e-12*a_two.norm());
+  }
+
+  let fid = r#"["pulse","pi/2"], ["delay","tau"], ["detect"]"#;
+  let (delayed, a, text) = run("delay", format!("[[\"delay\",8], {}]", fid), 
+      r#"[["-"]]"#);
+  assert!(text.contains("2 cluster correlation expansions"), "{}", text);
+  let (all, a_all, _) = Input{max_cluster_size: 2, 
+    ..Input::new("rows_delay_all", &format!("[[\"delay\",8], {}]", fid))}.run();
+  assert_eq!((delayed, a), (all, a_all));
+
+  // The thermal state has no coherence before the first pulse.
+  let (_, a, text) = run("empty_row", format!("[{}, {}]", detect, fid), 
+      r#"[[], ["-"]]"#);
+  assert!(a.norm() > 1e-3 && text.contains("1 cluster correlation expansions"),
+      "{}", text);
+  assert_eq!(text.matches("Warning: row 1 of").count(), 1, "{}", text);
+}
+//------------------------------------------------------------------------------
+// The population of a level outside `transition` has only its own name. "0" does
+// not include it, which the input check reports.
+#[test]
+fn int_test_populations_of_other_levels(){
+  let fid = r#"[["pulse","pi/2"], ["delay","tau"], ["detect"]]"#;
+  let input = |name: &str, rows: &str|{
+    let central_spin = format!("{}\n{}", TRIPLET, select(rows));
+    Input{detect: "[2, 2]", central_spin: &central_spin, max_cluster_size: 1,
+      ..Input::new(name, fid)}.write()
+  };
+  let [any, level] = [("level_any", "[[\"*\"]]"), ("level_2", "[[[2, 2]]]")]
+    .map(|(name, rows)|{
+      let dir = input(name, rows);
+      run_in(&dir);
+      let signals = read_signals(&dir.join("out/signal.csv"));
+      std::fs::remove_dir_all(&dir).unwrap();
+      signals
+    });
+  assert!(any[1].iter().all(|v| v.norm() > 1e-3));
+  assert_eq!(any, level);
+
+  let dir = input("level_0", "[[\"0\"]]");
+  for args in [vec!["-c", "input.toml"], vec!["input.toml"]]{
+    let output = Command::new(env!("CARGO_BIN_EXE_clue_oxide")).args(&args)
+      .current_dir(&dir).output().unwrap();
+    let text = format!("{}{}", String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap());
+    assert!(!output.status.success() && text.contains("row 1 of \
+central_spin.coherence_transfer_pathways selects no pathway"), "{}", text);
+  }
+  std::fs::remove_dir_all(&dir).unwrap();
+}
+//------------------------------------------------------------------------------
+// In the Zeeman frame, "S+" detects the other coherence if the central spin 
+// precesses in the opposite sense to an electron. It is "-" in both cases.
+#[test]
+fn int_test_sign_of_the_detected_coherence(){
+  let fid = r#"[["pulse","pi/2"], ["delay","tau"], ["detect"]]"#;
+  for (name, g, label) in [("electron", 2.0, "[0, 1];"), 
+    ("reversed", -2.0, "[1, 0];")]
+  {
+    let central_spin = format!("frame = \"zeeman\"
+g_matrix = [[{g:?}, 0.0, 0.0], [0.0, {g:?}, 0.0], [0.0, 0.0, {g:?}]]\n{}", 
+        select("[[\"-\"]]"));
+    let (_, a, text) = Input{central_spin: &central_spin, max_cluster_size: 1,
+      ..Input::new(&format!("sign_{}", name), fid)}.run();
+    assert!(a.norm() > 1e-3 && text.contains(&format!("step 1: {}", label)), 
+        "{}", text);
+  }
+}
+//------------------------------------------------------------------------------
+// The populations after the first pulse are equal for a thermal S = 1/2, so this 
+// row has no signal. The run says so once, and gives zero.
+#[test]
+fn int_test_row_without_a_signal(){
+  let (signals, a, text) = Input{
+    central_spin: &select(r#"[["0", "+", "-"]]"#), max_cluster_size: 1,
+    orientations: vec![[0.48, 0.60, 0.64, 0.5], [0.0, 0.0, 1.0, 0.5]],
+    ..Input::new("no_signal", STIMULATED)}.run();
+  assert_eq!(a, Complex{re: 0.0, im: 0.0});
+  assert!(signals.iter().flatten().all(|v| v.norm() == 0.0));
+  for message in ["Warning: row 1 of central_spin.coherence_transfer_pathways \
+has no pathway with a signal", 
+    "Warning: the zero-delay amplitude of the averaged signal is zero"]
+  {
+    assert_eq!(text.matches(message).count(), 1, "{}: {}", message, text);
+  }
+}
+//------------------------------------------------------------------------------
+// The estimate of the dropped pathways is that of the whole sequence, with and 
+// without a selection. It is compared with the amplitude of the whole sequence:
+// it is above 1e-3 of that of the selected pathway, which has a quarter of it.
+#[test]
+fn int_test_estimate_with_a_selection(){
+  let central_spin = select(r#"[["+", "a", "-"]]"#);
+  let run = |name: &str, central_spin: &str|{
+    let dir = Input{field: 0.08, protons: &PROTONS[..1], ensemble: true, 
+      max_cluster_size: 1, central_spin, ..Input::new(name, STIMULATED)}
+      .write();
+    let text = run_in(&dir);
+    let size = dropped_size(&dir);
+    let a = load_zero_delay(dir.join("out/zero_delay.csv").to_str().unwrap())
+      .unwrap().amplitude;
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!text.contains(DROPPED), "{}", text);
+    (size, a)
+  };
+  let (size_all, a_all) = run("estimate_all", "");
+  let (size, a) = run("estimate_selected", &central_spin);
+  assert_eq!(size, size_all);
+  assert!(size < 1e-3*a_all.norm() && size > 1e-3*a.norm(), "{} {} {}", size, 
+      a_all, a);
+
+  // Near the level crossing, the run warns, also if the output is loaded or 
+  // completed from saved orientations. The amplitude of the selected pathways is
+  // calculated again if its file cannot be read.
+  let central_spin = format!("{}\n{}", TRIPLET, central_spin);
+  let dir = Input{detect: "[1, 0]", field: 0.5358, ensemble: true, 
+    central_spin: &central_spin, max_cluster_size: 1,
+    orientations: vec![[0.0, 0.0, 1.0, 1.0]], 
+    output: "orientation_signals = true",
+    ..Input::new("crossing_selected", STIMULATED)}.write();
+  let message = "of the zero-delay amplitude of the whole sequence";
+  let first = run_in(&dir);
+  assert_eq!(first.matches(message).count(), 1, "{}", first);
+  let loaded = run_in(&dir);
+  assert!(loaded.contains("already complete"), "{}", loaded);
+  assert_eq!(loaded.matches(message).count(), 1, "{}", loaded);
+
+  let zero_delay = |dir: &Path| load_zero_delay(
+      dir.join("out/zero_delay.csv").to_str().unwrap()).unwrap();
+  let (signals, a) = (read_signals(&dir.join("out/signal.csv")), 
+      zero_delay(&dir));
+  for path in ["structure_1/run_1", "structure_1", "."]{
+    std::fs::remove_file(dir.join("out").join(path).join("signal.csv")).unwrap();
+  }
+  std::fs::write(dir.join(
+        "out/structure_1/run_1/ori_theta_0deg_phi_0deg/zero_delay.csv"), 
+      "re_zero_delay,im_zero_delay\n0,0\n").unwrap();
+  let resumed = run_in(&dir);
+  assert!(resumed.contains("Loaded the saved signal of this orientation"), "{}", 
+      resumed);
+  assert_eq!(resumed.matches(message).count(), 1, "{}", resumed);
+  assert_eq!(read_signals(&dir.join("out/signal.csv")), signals);
+  assert_eq!(zero_delay(&dir), a);
+  std::fs::remove_dir_all(&dir).unwrap();
+}
+//------------------------------------------------------------------------------
+// One pathway of 30 π/2 pulses, which have 2·4^28. A run that listed or 
+// propagated the others would not finish.
+#[test]
+fn int_test_one_pathway_of_many(){
+  let sequence = format!(r#"[{}["delay","tau"], ["detect"]]"#, 
+      r#"["pulse","pi/2"], ["delay",1], "#.repeat(30));
+  let row = format!(r#"[["+", {}"-"]]"#, "\"a\", ".repeat(28));
+  let (signals, a, text) = Input{central_spin: &select(&row), 
+    max_cluster_size: 2, ..Input::new("thirty", &sequence)}.run();
+  assert!(text.contains("1 cluster correlation expansions"), "{}", text);
+  assert!(!text.contains("Warning: the pulse sequence has"), "{}", text);
+  assert!(!text.contains("Warning: the zero-delay amplitude"), "{}", text);
+  assert!(a.norm() > 0.0 && signals[2].iter().all(|v| v.is_finite()));
+  assert!((signals[0][0]/a - 1.0).norm() < 1e-9, "{} {}", signals[0][0], a);
 }
 //------------------------------------------------------------------------------
