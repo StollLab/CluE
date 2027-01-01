@@ -7,11 +7,17 @@ use crate::config::Config;
 use crate::config::pulse_sequence::PulseSequence;
 use crate::HamiltonianTensors;
 use crate::signal::Signal;
+use crate::quantum::coherence_pathways::CoherencePathway;
 use crate::quantum::general_spin_hamiltonian::{
+  SequenceState,
   build_single_spin_hamiltonian,
   get_free_evolutions_propagators,
   get_2nd_free_evolutions_propagators,
+  propagate_sequence_state,
+  trace_of_product,
 };
+use crate::quantum::pulse_sequences::pulse_steps;
+use crate::quantum::rotating_frame::RotatingFrame;
 
 use ndarray::{Array1,Array2};
 use ndarray_linalg::UPLO;
@@ -170,7 +176,8 @@ pub fn propagate_pulse_sequence_block_diag(
       PulseSequence::Custom(_) => return Err(
           CluEError::PulseSequenceNotImplemented(
             "cluster_expansion.method = \"cce\"".to_string(),
-            "custom pulse sequences".to_string(),
+            "custom pulse sequences without a coherence transfer pathway"
+              .to_string(),
             )),
     }
 
@@ -181,6 +188,85 @@ pub fn propagate_pulse_sequence_block_diag(
   }
 
   Ok(Signal{data: signal})
+}
+//------------------------------------------------------------------------------
+/// This function returns the bath part Tr[ρ V† U] of the CCE signal of the 
+/// coherence transfer pathway `pathway` of a custom pulse sequence. U and V are
+/// the products of the bath propagators of the ket and of the bra: in each delay,
+/// those of the m_S blocks of the levels k and b of the current element 
+/// |k⟩⟨b| (report_norm.md, 14.1). 
+/// The pulses act only on the central spin. They, the detection operator, and 
+/// the phase of the central spin (`rotating_frame::cce_pathway_phase()`) are the
+/// same for every cluster and are left out, so the signal starts at Tr ρ = 1.
+pub fn propagate_pathway_block_diag(density_matrix: &CxMat, 
+    hamiltonian: &BlockDiagSpinHamiltonian, pathway: &CoherencePathway, 
+    config: &Config) -> Result<Signal,CluEError>
+{
+  let Some(transition) = config.central_spin_transition else{
+    return Err(CluEError::NoCentralSpinTransition);
+  };
+  // The blocks are in the order of `transition`: 0 is β, and 1 is α.
+  let to_blocks = |element: &[usize;2]| -> Result<[usize;2],CluEError>{
+    let block = |level: usize| transition.iter().position(|l| *l == level)
+      .ok_or(CluEError::PathwayLevelNotInTransition(level, transition));
+    Ok([block(element[0])?, block(element[1])?])
+  };
+  let initial = pathway.initial.as_ref().map(to_blocks).transpose()?;
+  let after_pulses = pathway.after_pulses.iter().map(to_blocks)
+    .collect::<Result<Vec::<[usize;2]>,CluEError>>()?;
+
+  // `BathPropagators` does not use the operators of the steps.
+  let no_operator = CxMat::eye(0);
+  let steps = pulse_steps(&pathway.steps, |_| Ok(&no_operator), 
+      || Ok(&no_operator))?;
+
+  let dim = density_matrix.dim().0;
+  propagate_sequence_state(&steps, 
+      &[(&hamiltonian.beta_eigvals, &hamiltonian.beta_eigvecs),
+        (&hamiltonian.alpha_eigvals, &hamiltonian.alpha_eigvecs)], None, 
+      || BathPropagators{
+        density_matrix,
+        sides: [CxMat::eye(dim), CxMat::eye(dim)],
+        blocks: initial,
+        after_pulses: after_pulses.iter(),
+      }, config)
+}
+//------------------------------------------------------------------------------
+// `BathPropagators` holds the bath propagators of the ket and of the bra for the
+// pathway so far. `blocks` are the m_S blocks of the two in the next delay, and 
+// `after_pulses` those after the pulses that are still to come.
+struct BathPropagators<'a>{
+  density_matrix: &'a CxMat,
+  sides: [CxMat;2],
+  blocks: Option<[usize;2]>,
+  after_pulses: std::slice::Iter<'a,[usize;2]>,
+}
+impl SequenceState for BathPropagators<'_>{
+  //----------------------------------------------------------------------------
+  // `blocks` is set in every delay: a pathway has an initial element if the 
+  // sequence starts with a delay (`CoherencePathway::initial`).
+  fn evolve(&mut self, u_steps: &[CxMat]){
+    for (side, block) in self.sides.iter_mut()
+      .zip(self.blocks.iter().flatten())
+    {
+      *side = u_steps[*block].dot(side);
+    }
+  }
+  //----------------------------------------------------------------------------
+  fn apply_pulse(&mut self, _pulse: &CxMat, 
+      _rotating_frame: Option<&RotatingFrame>, _time: f64)
+  {
+    self.blocks = self.after_pulses.next().copied();
+  }
+  //----------------------------------------------------------------------------
+  fn detect(&self, _detection_op: &CxMat, 
+      _rotating_frame: Option<&RotatingFrame>, _time: f64) -> Complex<f64>
+  {
+    let [ket, bra] = &self.sides;
+    let bra_dag = bra.t().map(|v| v.conj());
+    trace_of_product(self.density_matrix, &bra_dag.dot(ket))
+  }
+  //----------------------------------------------------------------------------
 }
 //<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<
 //------------------------------------------------------------------------------

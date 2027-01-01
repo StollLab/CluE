@@ -77,6 +77,8 @@ pub enum CluEError{
   ClusterTOMLNoClusters,
   ClusterTOMLNoNumberClusters,
   PulseSequenceNotSupported(String,String),
+  NoRotatingFrameFrequency,
+  PathwayLevelNotInTransition(usize,[usize;2]),
   PulseSequenceNotImplemented(String,String),
   DensityMatrixTraceVanishes(String,f64),
   CentralSpinDoesNotHaveAnActiveIndex,
@@ -533,6 +535,13 @@ structure.infer_bonds = false", file, width, cutoff),
 require.distance, since distances are measured from the central spin",
           label),
 
+      CluEError::NoRotatingFrameFrequency => write!(f,
+          "the frequency of the rotating frame is not set for a custom pulse \
+sequence"),
+      CluEError::PathwayLevelNotInTransition(level,[i, j]) => write!(f,
+          "a coherence transfer pathway has the energy level {}, which is not in \
+central_spin.transition = [{}, {}]; cluster_expansion.method = \"cce\" has only \
+these two levels", level, i, j),
       CluEError::PulseSequenceNotImplemented(place,seq) => write!(f,
         "{} does not support {}", place, seq),
 
@@ -1418,6 +1427,10 @@ several spins or from a cluster_expansion.clustering.file"),
           s("custom pulse sequences")),
        "cluster_expansion.method = \"cce\" does not support custom pulse \
 sequences"),
+      (CluEError::PathwayLevelNotInTransition(2,[0,1]),
+       "a coherence transfer pathway has the energy level 2, which is not in \
+central_spin.transition = [0, 1]; cluster_expansion.method = \"cce\" has only \
+these two levels"),
       (CluEError::PulseSequenceNotSupported(s("lce"),s("hahn")),
        "cluster method \"lce\" only supports pulse_sequence.sequence = \
 \"hahn\""),

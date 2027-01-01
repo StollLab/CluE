@@ -121,7 +121,8 @@ pub struct Config{
   /// `central_spin.drop_unpolarized_density_matrix`: subtract the part of
   /// the gCCE initial states that is proportional to the identity of the
   /// central spin 
-  /// (`general_spin_hamiltonian::remove_unpolarized_central_spin()`).
+  /// (`general_spin_hamiltonian::remove_unpolarized_central_spin()`). CCE uses
+  /// it for the weights of the pathways of a custom pulse sequence.
   pub drop_unpolarized_density_matrix: Option<bool>,
   /// `central_spin.coherence_transfer_pathways`: the coherence transfer 
   /// pathways of a custom pulse sequence to use (`config::pathway_selection`); 

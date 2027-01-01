@@ -72,6 +72,7 @@ use crate::quantum::{
   general_spin_hamiltonian::build_central_spin_hamiltonian,
   rotating_frame::{
     cce_fid_phase,
+    cce_pathway_phase,
     mean_resonance_frequency,
     resonance_frequency,
   },
@@ -486,8 +487,8 @@ fn calculate_structure_signal(seed: u64, config: &Config,
   Ok((order_n_signals, zero_delay))
 }
 //------------------------------------------------------------------------------
-// This function returns a warning if gCCE drops the unpolarized part of the
-// central spin 
+// This function returns a warning if CCE or gCCE drops the unpolarized part of 
+// the central spin 
 // (`general_spin_hamiltonian::remove_unpolarized_central_spin()`) although 
 // its signal is not small. This signal comes from the polarization of the 
 // bath and needs two π/2 pulses; relative to the main signal, it is of the 
@@ -500,7 +501,8 @@ fn polarized_bath_warning(tensors: &HamiltonianTensors, config: &Config)
 {
   let number_half_pi_pulses = config.pulse_sequence.as_ref()?
     .number_half_pi_pulses();
-  if config.cluster_method != Some(ClusterMethod::GCCE)
+  if !matches!(config.cluster_method, 
+      Some(ClusterMethod::CCE) | Some(ClusterMethod::GCCE))
     || config.drop_unpolarized_density_matrix != Some(true)
     || config.temperature.is_none() || number_half_pi_pulses < 2
   {
@@ -609,6 +611,12 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
   // has no coupling to the bath (plan_populations.md, S2-A, S2-D).
   // The frame of the FID depends on it as well, also for CCE.
   let is_gcce = config.cluster_method == Some(ClusterMethod::GCCE);
+  let is_cce = config.cluster_method == Some(ClusterMethod::CCE);
+  let has_pathways = (is_cce || is_gcce)
+    && matches!(config.pulse_sequence, Some(PulseSequence::Custom(_)));
+  // The resonance frequency and that of the frame, for the phases of the 
+  // pathways in CCE.
+  let mut cce_frequencies: Option<(f64,f64)> = None;
   if is_gcce || rotating_frame_frequency.is_some(){
     let central_spin = build_central_spin_hamiltonian(&tensors)?;
 
@@ -618,6 +626,9 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
       };
       if is_gcce{
         spin_ops.set_rotating_frame(frequency, &central_spin.1, transition)?;
+      }else if has_pathways{
+        cce_frequencies = Some((resonance_frequency(&central_spin.0, 
+                transition), frequency));
       }else{
         spin_ops.set_cce_fid_phase(cce_fid_phase(
               resonance_frequency(&central_spin.0, transition), frequency,
@@ -718,21 +729,19 @@ fn calculate_signal_at_orientation(rng: &mut ChaCha20Rng,
 
 
   // The gCCE is made for each matrix element of the detection operator 
-  // (`DetectionElement`), or for each coherence transfer pathway of a custom
-  // sequence (`CoherencePathway`), and the signals are summed. The elements are
-  // those of this orientation, so they are summed before the average. The other
-  // methods have one coherence.
+  // (`DetectionElement`), or, as the CCE, for each coherence transfer pathway of
+  // a custom sequence (`CoherencePathway`), and the signals are summed. The 
+  // elements are those of this orientation, so they are summed before the 
+  // average. Otherwise, the other methods have one coherence.
   let mut warnings = Vec::<ElementWarning>::new();
-  let expansions = if is_gcce 
-    && matches!(config.pulse_sequence, Some(PulseSequence::Custom(_)))
-  {
+  let expansions = if has_pathways{
     let search = PathwaySearch::new(&tensors, &zero_delay, config)?;
     // Before the list, which can be too long for the memory.
     let numbers = search.number_by_row();
     let number = numbers.iter().fold(0u128, |sum, n| sum.saturating_add(*n));
     if number > MANY_PATHWAYS{
       output.warn_once_about("many pathways", format!("the pulse sequence has \
-{}{} coherence transfer pathways. gCCE makes one cluster correlation expansion \
+{}{} coherence transfer pathways. CluE makes one cluster correlation expansion \
 for each, or for a pathway and its mirror image, so the run time grows with \
 this number. Each further \"pi/2\" pulse multiplies it by about 4. \
 central_spin.coherence_transfer_pathways selects pathways", 
@@ -750,10 +759,13 @@ adds nothing to the signal there", ii + 1));
     let pathways = search.list();
     print_pathways(&pathways, has_selection, output);
 
-    let size = estimate_dropped_signal(search.transfers(), &cluster_set, 
-        spin_ops, &states, &tensors, config)?;
-    warnings.extend(size.map(|size| ElementWarning::dropped_pathways(size, 
-            has_selection.then_some(&zero_delay))));
+    // In CCE, the bath does not mix the levels, so nothing is missing.
+    if is_gcce{
+      let size = estimate_dropped_signal(search.transfers(), &cluster_set, 
+          spin_ops, &states, &tensors, config)?;
+      warnings.extend(size.map(|size| ElementWarning::dropped_pathways(size, 
+              has_selection.then_some(&zero_delay))));
+    }
     if has_selection{
       zero_delay = zero_delay_of_pathways(&pathways);
     }
@@ -824,8 +836,21 @@ adds nothing to the signal there", ii + 1));
     // same for every cluster, so it multiplies the signal of each order once,
     // as in the gCCE product (report_norm.md, 16.2). It depends on the
     // orientation, so it must enter before the average. It is 1 without a 
-    // temperature.
-    if config.cluster_method == Some(ClusterMethod::CCE){
+    // temperature. A pathway has its own amplitude, and a phase.
+    let cce_pathway = match expansion{
+      Expansion::Pathway(_, pathway) if is_cce => Some(pathway),
+      _ => None,
+    };
+    if let Some(pathway) = cce_pathway{
+      let Some((resonance, frame)) = cce_frequencies else{
+        return Err(CluEError::NoRotatingFrameFrequency);
+      };
+      let bare_signal = cce_pathway_phase(resonance, frame, pathway, config)?
+        .scale(pathway.amplitude);
+      for signal in signals.iter_mut(){
+        *signal = &*signal * &bare_signal;
+      }
+    }else if is_cce{
       for signal in signals.iter_mut(){
         signal.scale_mut(zero_delay.amplitude);
       }
@@ -846,8 +871,17 @@ adds nothing to the signal there", ii + 1));
     }
     if save_methyl_partitions{
       // The empty cluster is that of order 0.
-      let partitions = calculate_methyl_partitions(clusters, structure, 
+      let mut partitions = calculate_methyl_partitions(clusters, structure, 
           config)?;
+      // The empty cluster of CCE does not hold the signal of the central spin,
+      // which is the weight of the pathway (plan_norm.md, Q49).
+      if cce_pathway.is_some(){
+        for (product, has_empty_cluster) in partitions.values_mut(){
+          if *has_empty_cluster{
+            *product = &*product * &signals[0];
+          }
+        }
+      }
       methyl_partitions.add(partitions, &signals[0], contribution);
     }
     add_signals(&mut order_n_signals, 
@@ -916,7 +950,8 @@ zero-delay amplitudes at this orientation:");
 //------------------------------------------------------------------------------
 // `Expansion` is what one cluster correlation expansion is made for.
 enum Expansion{
-  // The only coherence of a method without a central spin in its clusters.
+  // The only coherence of a method without a central spin in its clusters, for a
+  // named pulse sequence.
   Whole,
   // A matrix element of the detection operator, for a named pulse sequence. 
   Element(DetectionElement),

@@ -127,10 +127,12 @@ impl Config{
   /// it is not set. "S+" detects |lower⟩⟨upper| in the eigen frame. In the Zeeman
   /// frame, it does so for a central spin that precesses like an electron, and 
   /// |upper⟩⟨lower| otherwise (`cluster_operators::resonant_detection_operator()`;
-  /// plan_norm.md, Q32).
+  /// plan_norm.md, Q32). CCE has no frame, and uses the signs of the eigen 
+  /// frame.
   pub fn driven_levels(&self) -> Option<DrivenLevels>{
     let (lower, upper) = lower_and_upper(&self.central_spin_transition?);
-    let is_reversed = self.central_spin_frame == Some(CentralSpinFrame::Zeeman)
+    let is_reversed = self.cluster_method != Some(ClusterMethod::CCE)
+      && self.central_spin_frame == Some(CentralSpinFrame::Zeeman)
       && !self.central_spin_precesses_like_an_electron();
     let minus = if is_reversed{ [upper, lower] }else{ [lower, upper] };
     Some(DrivenLevels{lower, upper, minus})
@@ -191,7 +193,9 @@ delete it from pulse_sequence.sequence", KEY, ii + 1, number));
       }
     }
 
-    if problems.is_empty() && self.cluster_method == Some(ClusterMethod::GCCE){
+    if problems.is_empty() && matches!(self.cluster_method, 
+        Some(ClusterMethod::CCE) | Some(ClusterMethod::GCCE))
+    {
       problems.append(&mut self.incomplete_row_problems(rows, &to_steps));
     }
     problems
@@ -225,13 +229,18 @@ delete it from pulse_sequence.sequence", KEY, ii + 1, number));
       last_entries.join(", ")
     };
 
+    let detector = if self.cluster_method == Some(ClusterMethod::CCE){
+      "cluster_expansion.method = \"cce\""
+    }else{
+      "central_spin.detection_operator"
+    };
+
     rows.iter().enumerate().filter(|(_, row)| !to_steps.iter()
         .filter(|steps| number_pulses(steps) == row.len())
         .any(|steps| row_can_be_completed(row, steps, &driven, &detected)))
       .map(|(ii, _)| format!("row {} of {} selects no pathway: the pulses cannot \
 transfer the central spin through its entries to an element that \
-central_spin.detection_operator detects. It detects {}", ii + 1, KEY, 
-          last_entries)).collect()
+{} detects. It detects {}", ii + 1, KEY, detector, last_entries)).collect()
   }
   //----------------------------------------------------------------------------
 }
@@ -311,6 +320,34 @@ mod tests{
       assert!(PathwayEntry::Plus.allows([minus[1], minus[0]], &driven));
       assert!(PathwayEntry::Upper.allows([1, 1], &driven));
       assert!(PathwayEntry::Lower.allows([0, 0], &driven));
+    }
+  }
+  //----------------------------------------------------------------------------
+  // CCE detects |v_j⟩⟨v_i| for `transition = [i, j]`, whatever 
+  // `detection_operator` and `frame` are: "-" for [0, 1], and "+" for [1, 0].
+  #[test]
+  fn test_rows_of_cce(){
+    for (transition, good, bad) in [("[0, 1]", "-", "+"), ("[1, 0]", "+", "-")]{
+      for lines in ["", "detection_operator = \"Sz\"", 
+        "frame = \"zeeman\"\ng_matrix = [[-2.0, 0.0, 0.0], [0.0, -2.0, 0.0], \
+[0.0, 0.0, -2.0]]"]
+      {
+        let found = |last: &str|{
+          let mut config = config(ECHO, &format!("[[\"*\", \"*\", \"{}\"]]", 
+                last), &format!("transition = {}\n{}", transition, lines))
+            .unwrap();
+          config.cluster_method = Some(ClusterMethod::CCE);
+          config.magnetic_field = Some(crate::space_3d::Vector3D::from(
+                [0.0, 0.0, 1.2]));
+          config.pathway_selection_problems()
+        };
+        assert!(found(good).is_empty(), "{} {}", transition, lines);
+        let problems = found(bad);
+        assert_eq!(problems.len(), 1, "{} {}", transition, lines);
+        assert!(problems[0].contains("method = \"cce\" detects") 
+            && problems[0].ends_with(&format!("(\"{}\")", good)), "{}", 
+            problems[0]);
+      }
     }
   }
   //----------------------------------------------------------------------------

@@ -11,7 +11,8 @@
 //! ρ_S is the thermal state of the bare central spin; the hyperfine 
 //! couplings, which change the amplitude of a cluster slightly, are left out.
 //! With central_spin.drop_unpolarized_density_matrix = true (default), ρ_S is
-//! replaced by ρ_S - Tr(ρ_S)/d in gCCE, for the amplitude as for the clusters.
+//! replaced by ρ_S - Tr(ρ_S)/d in gCCE, for the amplitude as for the clusters,
+//! and in CCE for the amplitudes of the pathways of a custom pulse sequence.
 use crate::clue_errors::CluEError;
 use crate::clue_println;
 use crate::config::{CentralSpinPopulation,ClusterMethod,Config,DetectionOp};
@@ -165,6 +166,25 @@ impl BareCentralSpin{
 //>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
 
 //------------------------------------------------------------------------------
+/// This function returns `config` with the initial state and the detection 
+/// operator that the cluster method uses. CCE ignores those of the input: its
+/// signal is the coherence of `central_spin.transition = [i, j]`, so ρ_S is the
+/// thermal state and D = |v_j⟩⟨v_i|. Other methods do not change `config`.
+pub(crate) fn with_central_spin_of_method(config: &Config) 
+  -> Result<Config,CluEError>
+{
+  let mut config = config.clone();
+  if config.cluster_method == Some(ClusterMethod::CCE){
+    let Some([level_i, level_j]) = config.central_spin_transition else{
+      return Err(CluEError::NoCentralSpinTransition);
+    };
+    config.central_spin_population = Some(CentralSpinPopulation::Thermal);
+    config.detection_operator 
+      = Some(DetectionOp::Transition(level_j, level_i));
+  }
+  Ok(config)
+}
+//------------------------------------------------------------------------------
 /// This function returns the zero-delay amplitude at the orientation to 
 /// which `tensors` are rotated, with its tolerance.
 /// * gCCE uses `central_spin.density_matrix` (or the thermal state of the
@@ -174,29 +194,23 @@ impl BareCentralSpin{
 ///   `central_spin.transition = [i, j]`, so ρ_S is the thermal state and
 ///   D = |v_j⟩⟨v_i|. The CCE signals of an orientation are multiplied by 
 ///   this amplitude (`calculate_signal_at_orientation()`), which puts them
-///   on the scale of gCCE signals. Without a temperature, it is 1.
+///   on the scale of gCCE signals. For a custom pulse sequence, those of each
+///   coherence transfer pathway have the amplitude of the pathway. Without a 
+///   temperature, it is 1.
 /// * APPA and LCE have no temperature, so the amplitude is 1.
 pub fn calculate_zero_delay_amplitude(tensors: &HamiltonianTensors, 
     config: &Config) -> Result<ZeroDelay,CluEError>
 {
-  let mut config = config.clone();
   match config.cluster_method{
     Some(ClusterMethod::GCCE) => (),
-    Some(ClusterMethod::CCE) => {
-      if config.temperature.is_none(){
-        return Ok(ZeroDelay::one());
-      }
-      let Some([level_i, level_j]) = config.central_spin_transition else{
-        return Err(CluEError::NoCentralSpinTransition);
-      };
-      config.central_spin_population = Some(CentralSpinPopulation::Thermal);
-      config.detection_operator 
-        = Some(DetectionOp::Transition(level_j, level_i));
+    Some(ClusterMethod::CCE) => if config.temperature.is_none(){
+      return Ok(ZeroDelay::one());
     },
     Some(ClusterMethod::APPA) | Some(ClusterMethod::LCE) => return Ok(ZeroDelay::one()),
     None => return Err(CluEError::NoClusterMethod),
   }
 
+  let config = with_central_spin_of_method(config)?;
   let central_spin = BareCentralSpin::new(tensors, &config)?;
   let BareCentralSpin{multiplicity, spin_ops, density_matrix, ..} 
     = &central_spin;
@@ -349,7 +363,18 @@ pub fn warn_if_negligible(v0: &ZeroDelay, config: &Config){
   if !v0.is_negligible(){
     return;
   }
-  if config.cluster_method == Some(ClusterMethod::CCE){
+  if config.cluster_method == Some(ClusterMethod::CCE) 
+    && matches!(config.pulse_sequence, Some(PulseSequence::Custom(_)))
+  {
+    // Each pathway has its own amplitude, so the signal need not be zero.
+    clue_println!("Warning: the zero-delay amplitude of the averaged signal \
+is zero ({} with the tolerance {}), so the signal cannot be normalized and \
+T_dec is not calculated. The raw signal is saved. For method = \"cce\" with a \
+custom pulse sequence, each coherence transfer pathway is multiplied by its own \
+amplitude. Either these amplitudes cancel each other at zero delay, and the \
+signal can differ from zero later, or all of them are zero, as for \
+conditions.magnetic_field = 0.", v0.amplitude, v0.tolerance);
+  }else if config.cluster_method == Some(ClusterMethod::CCE){
     // The CCE signals are multiplied by the amplitude of each orientation.
     clue_println!("Warning: the zero-delay amplitude of the averaged signal \
 is zero ({} with the tolerance {}), so the signal cannot be normalized and \

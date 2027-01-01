@@ -40,7 +40,9 @@ type CxMat = Array2::<Complex64>;
 /// (2009).
 //------------------------------------------------------------------------------
 // This function calculate the cluster signal for the cluster specified by
-// tensor_indices.
+// tensor_indices. For a custom pulse sequence, it is that of the coherence 
+// transfer pathway set by `ClusterSpinOperators::set_pathway()`, without the 
+// amplitude and the phase of the central spin.
 pub fn cce(tensor_indices: &[usize],states: &SpinStates, 
     spin_ops: &ClusterSpinOperators, tensors: &HamiltonianTensors, 
     config: &Config) 
@@ -80,8 +82,12 @@ pub fn cce(tensor_indices: &[usize],states: &SpinStates,
     states.density_matrix_for(tensor_indices)?
   };
 
-  let signal = propagate_pulse_sequence_block_diag(
-      &density_matrix, &hamiltonian, config)?;
+  let signal = match spin_ops.get_pathway(){
+    Some(pathway) => propagate_pathway_block_diag(
+        &density_matrix, &hamiltonian, pathway, config)?,
+    None => propagate_pulse_sequence_block_diag(
+        &density_matrix, &hamiltonian, config)?,
+  };
   Ok(Some(with_fid_phase(signal, spin_ops)))
 }
 //------------------------------------------------------------------------------

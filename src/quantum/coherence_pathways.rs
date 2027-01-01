@@ -1,4 +1,4 @@
-//! Coherence transfer pathways of custom pulse sequences (gCCE).
+//! Coherence transfer pathways of custom pulse sequences (gCCE and CCE).
 //!
 //! A pathway names the element |k⟩⟨b| of the central-spin density matrix, 
 //! between eigenstates of the bare central spin, after each pulse, and ends at
@@ -9,7 +9,7 @@
 //!
 //! A pathway without a signal of the bare central spin is dropped, since the 
 //! signals of the clusters are divided by it. This is exact if the bath does 
-//! not mix the levels of the central spin (plan_norm.md, Q37).
+//! not mix the levels of the central spin (plan_norm.md, Q37), as in CCE.
 //!
 //! `central_spin.coherence_transfer_pathways` selects pathways 
 //! (`config::pathway_selection`). The number of pathways grows by about 4 with 
@@ -47,6 +47,7 @@ use crate::signal::zero_delay::{
   BareCentralSpin,
   ZeroDelay,
   calculate_zero_delay_amplitude,
+  with_central_spin_of_method,
 };
 
 use ndarray::{Array2,s};
@@ -231,6 +232,7 @@ impl PathwaySearch{
     let Some(PulseSequence::Custom(sequence)) = &config.pulse_sequence else{
       return Err(CluEError::NoPulseSequence);
     };
+    let config = &with_central_spin_of_method(config)?;
     let central_spin = BareCentralSpin::new(tensors, config)?;
     let eigvecs = &central_spin.eigvecs;
     let eigvecs_dag = eigvecs.t().map(|v| v.conj());
@@ -536,14 +538,16 @@ pub fn zero_delay_of_pathways(pathways: &[CoherencePathway]) -> ZeroDelay{
   ZeroDelay::from_pathways(pathways.iter().flat_map(|p| p.amplitudes()))
 }
 //------------------------------------------------------------------------------
-/// This function returns the elements of the density matrix that 
-/// `central_spin.detection_operator` detects, as far as they are known from
+/// This function returns the elements of the density matrix that the cluster 
+/// method detects, for gCCE with `central_spin.detection_operator` and for CCE 
+/// the coherence of `central_spin.transition`, as far as they are known from
 /// `config`. If they can depend on the orientation, all elements are returned. It
 /// returns `None` if a setting is missing or invalid.
 pub(crate) fn detected_elements(config: &Config) -> Option<ElementSet>{
   let dim = config.central_spin_multiplicity.filter(|&m| m >= 2)?;
   let transition = config.central_spin_transition.filter(|[i, j]| i != j 
       && *i.max(j) < dim)?;
+  let config = &with_central_spin_of_method(config).ok()?;
   let is_zeeman = config.central_spin_frame == Some(CentralSpinFrame::Zeeman);
 
   // The elements D_bk of the detection operator, between levels. In the eigen 
@@ -716,10 +720,12 @@ fn pair_mirror_images(pathways: Vec::<CoherencePathway>, eigvecs: &CxMat)
 #[cfg(test)]
 mod tests{
   use super::*;
-  use crate::cluster_methods::cce::gcce;
+  use crate::cluster_methods::cce::{cce,gcce};
+  use crate::config::ClusterMethod;
   use crate::io::FromTOMLString;
   use crate::quantum::cluster_operators::ClusterSpinOperators;
   use crate::quantum::general_spin_hamiltonian::build_central_spin_hamiltonian;
+  use crate::quantum::rotating_frame::{cce_pathway_phase,resonance_frequency};
   use crate::quantum::spin_states::SpinStates;
   use crate::quantum::tensors::{Spin1Tensors,Spin2Tensors,SpinSphericalTensors};
   use crate::signal::zero_delay::calculate_zero_delay_amplitude;
@@ -756,13 +762,21 @@ mod tests{
     }
   }
   //----------------------------------------------------------------------------
-  // `steps` are "90" and "180" for pulses, "t" for τ, and "d" for a `detect` 
-  // step.
+  // `steps` are "90" and "180" for pulses, "t" and "t2" for τ and τ2, numbers 
+  // for fixed delays, and "d" for a `detect` step.
   fn config(steps: &str, central_spin: &str) -> Config{
     let sequence = steps.split(' ').map(|step| match step{
       "90" => r#"["pulse","pi/2"]"#,
       "180" => r#"["pulse","pi"]"#,
       "t" => r#"["delay","tau"]"#,
+      "-t" => r#"["delay","-tau"]"#,
+      "3" => r#"["delay",3]"#,
+      "-2" => r#"["delay",-2]"#,
+      "t2" => r#"["delay2","tau2"]"#,
+      "-t2" => r#"["delay2","-tau2"]"#,
+      "-3" => r#"["delay",-3]"#,
+      "-2@1" => r#"["delay2",-2,1]"#,
+      "2@1" => r#"["delay2",2,1]"#,
       "d" => r#"["detect"]"#,
       _ => panic!("{}", step),
     }).collect::<Vec::<&str>>().join(", ");
@@ -947,6 +961,171 @@ detection_operator = [[0.7, 0.3, 0.1], [0.2, -0.4, [0.1, 0.5]], [0.3, 0.1, 0.2]]
     ("d 90 t d", GENERAL), 
     ("t d 90 90 t d", GENERAL),
   ];
+  //----------------------------------------------------------------------------
+  // The CCE signal of a cluster, with the amplitude and the phase of the pathway,
+  // is that of gCCE, which has the central spin in the cluster. They are equal 
+  // without the element A_xz, and otherwise up to terms of the order of 
+  // A_xz/ν_e. CCE ignores the detection operator, the density matrix, and the
+  // frame of the input.
+  #[test]
+  fn test_cce_gives_the_pathways_of_gcce(){
+    let triplet = "multiplicity = 3\ntransition = [1, 2]";
+    for steps in ["90 t d", "90 t 180 t d", "90 3 90 t 90 3 d", 
+      "90 t 90 t2 d 90 -2 180 t d", "t 90 2@1 90 -t2 90 -t 3 d"]
+    {
+      for (lines, multiplicity, transition) in [
+        ("transition = [0, 1]", 2, [0,1]),
+        ("transition = [1, 0]", 2, [1,0]), (triplet, 3, [1,2])]
+      {
+        for (a_xz, drop, frequency) in [(0.0, true, 32.9e9), (0.0, false, 0.0),
+          (3.0e6, true, 0.0), (3.0e6, false, 32.9e9)]
+        {
+          let name = format!("{} {:?} {} {}", steps, transition, a_xz, drop);
+          let with_time_axes = |mut config: Config|{
+            config.number_timepoints = vec![4, 3];
+            // The central spin must not make whole turns in these steps, or the
+            // test does not see its phase.
+            config.tau_increments = vec![1.317e-7, 2.131e-7];
+            config.number_timepoints2 = vec![2, 2];
+            config.tau2_increments = vec![0.723e-7, 1.919e-7];
+            config.drop_unpolarized_density_matrix = Some(drop);
+            config.set_tau_axis().unwrap();
+            config
+          };
+          let [i, j] = transition;
+          let gcce_config = with_time_axes(config(steps, &format!(
+                "{}\ndetection_operator = [{}, {}]\n\
+density_matrix = \"thermal\"", lines, j, i)));
+          let mut cce_config = with_time_axes(config(steps, &format!(
+                "{}\ndetection_operator = \"Sx\"\ndensity_matrix = \"Sx\"\n\
+frame = \"zeeman\"", lines)));
+          cce_config.cluster_method = Some(ClusterMethod::CCE);
+
+          let mut tensors = tensors(multiplicity, a_xz);
+          // A low nuclear frequency, for a deep modulation by A_xz.
+          tensors.spin1_tensors.set(1, Vector3D::from([0.0, 0.0, -3.0e6]));
+          if multiplicity > 2{
+            tensors.spin2_tensors.set(0, 0, SymmetricTensor3D::from([
+                  -5.0e9, 0.0, 0.0, -5.0e9, 0.0, 10.0e9]));
+          }
+          let (of_gcce, a) = pathways(&tensors, &gcce_config);
+          let (of_cce, a_cce) = pathways(&tensors, &cce_config);
+          assert_eq!(a, a_cce, "{}", name);
+          assert_eq!(of_gcce, of_cce, "{}", name);
+          assert!(!of_cce.is_empty(), "{}", name);
+
+          let central_spin = build_central_spin_hamiltonian(&tensors).unwrap();
+          let resonance = resonance_frequency(&central_spin.0, &transition);
+          let mut gcce_ops = ClusterSpinOperators::new(central_spin.clone(), 
+              &[2, 3], 2, &gcce_config).unwrap();
+          gcce_ops.set_rotating_frame(frequency, &central_spin.1, &transition)
+            .unwrap();
+          let mut cce_ops = ClusterSpinOperators::new(
+              (ndarray::Array1::zeros(1), CxMat::eye(1)), &[2, 3], 1, 
+              &cce_config).unwrap();
+          let mut rng = ChaCha20Rng::seed_from_u64(0);
+          let states = SpinStates::generate(&mut rng, &tensors, &gcce_config)
+            .unwrap();
+
+          let mut largest_decay = 0.0f64;
+          for pathway in of_cce.iter(){
+            gcce_ops.set_pathway(pathway).unwrap();
+            cce_ops.set_pathway(pathway).unwrap();
+            let bare = cce_pathway_phase(resonance, frequency, pathway, 
+                &cce_config).unwrap().scale(pathway.amplitude);
+            for cluster in [&[][..], &[1]]{
+              let signal = cce(cluster, &states, &cce_ops, &tensors, &cce_config)
+                .unwrap().unwrap();
+              let expected = gcce(cluster, &states, &gcce_ops, &tensors, 
+                  &gcce_config).unwrap().unwrap();
+              assert_eq!(signal.data.len(), 7*4);
+              let error = (&(&signal*&bare) - &expected).data.iter()
+                .map(|v| v.norm()).fold(0.0, f64::max)/pathway.amplitude.norm();
+              let limit = if a_xz == 0.0 || cluster.is_empty(){ 1e-8 }
+                else{ 2e-3 };
+              assert!(error < limit, "{} {}: {}", name, pathway.name(), error);
+              largest_decay = signal.data.iter().map(|v| (v - 1.0).norm())
+                .fold(largest_decay, f64::max);
+            }
+          }
+          // The bath contributes. Without A_xz, a Hahn echo refocuses it.
+          assert!(a_xz == 0.0 || largest_decay > 0.1, "{}: {}", name, 
+              largest_decay);
+        }
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // A delay followed by its inverse changes nothing. This does not compare the two
+  // methods, which use the same loop over the delays 
+  // (`general_spin_hamiltonian::propagate_sequence_state()`), so an error there
+  // shows here. The delay alone changes the signal.
+  #[test]
+  fn test_inverse_delays(){
+    for method in [ClusterMethod::CCE, ClusterMethod::GCCE]{
+      let signal = |steps: &str| -> Vec::<Complex64>{
+        let mut config = config(steps, 
+            "detection_operator = [1, 0]\ndensity_matrix = \"thermal\"");
+        config.cluster_method = Some(method.clone());
+        config.number_timepoints = vec![4, 3];
+        config.tau_increments = vec![1.317e-7, 2.131e-7];
+        config.number_timepoints2 = vec![2, 2];
+        config.tau2_increments = vec![0.723e-7, 1.919e-7];
+        config.set_tau_axis().unwrap();
+        let mut tensors = tensors(2, 3.0e6);
+        tensors.spin1_tensors.set(1, Vector3D::from([0.0, 0.0, -3.0e6]));
+        let (list, _) = pathways(&tensors, &config);
+        assert_eq!(list.len(), 1);
+        let central_spin = build_central_spin_hamiltonian(&tensors).unwrap();
+        let resonance = resonance_frequency(&central_spin.0, &[0,1]);
+        let is_cce = method == ClusterMethod::CCE;
+        // The clusters of CCE do not contain the central spin.
+        let hamiltonian = if is_cce{ 
+          (ndarray::Array1::zeros(1), CxMat::eye(1)) 
+        }else{ 
+          central_spin.clone() 
+        };
+        let mut ops = ClusterSpinOperators::new(hamiltonian, &[2, 3], 2, &config)
+          .unwrap();
+        if !is_cce{
+          ops.set_rotating_frame(32.9e9, &central_spin.1, &[0,1]).unwrap();
+        }
+        ops.set_pathway(&list[0]).unwrap();
+        let mut rng = ChaCha20Rng::seed_from_u64(0);
+        let states = SpinStates::generate(&mut rng, &tensors, &config).unwrap();
+        if is_cce{
+          let bare = cce_pathway_phase(resonance, 32.9e9, &list[0], &config)
+            .unwrap().scale(list[0].amplitude);
+          (&cce(&[1], &states, &ops, &tensors, &config).unwrap().unwrap()
+            *&bare).data
+        }else{
+          gcce(&[1], &states, &ops, &tensors, &config).unwrap().unwrap().data
+        }
+      };
+      let largest = |a: &[Complex64], b: &[Complex64]| a.iter().zip(b.iter())
+        .map(|(v, w)| (v - w).norm()).fold(0.0, f64::max)/b[0].norm();
+      let reference = signal("90 3 d");
+      for (forward, back) in [("t", "-t"), ("t2", "-t2"), ("3", "-3"), 
+        ("2@1", "-2@1")]
+      {
+        let there_and_back = signal(&format!("90 3 {} {} d", forward, back));
+        let error = largest(&there_and_back, &reference);
+        let change = largest(&signal(&format!("90 3 {} d", forward)), &reference);
+        assert!(error < 1e-8 && change > 0.1, "{:?} {}: {} {}", method, 
+            forward, error, change);
+      }
+    }
+  }
+  //----------------------------------------------------------------------------
+  // CCE has only the two levels of `transition`.
+  #[test]
+  fn test_cce_pathway_with_another_level(){
+    let config = config("90 t d", TRIPLET);
+    let (mut pathways, _) = pathways(&tensors(3, 0.0), &config);
+    pathways[0].after_pulses[0] = [2, 1];
+    assert_eq!(cce_pathway_phase(33.0e9, 0.0, &pathways[0], &config)
+        .unwrap_err(), CluEError::PathwayLevelNotInTransition(2, [0, 1]));
+  }
   //----------------------------------------------------------------------------
   // One block for each element of the density matrix gives the sum over the 
   // single pathways, in the lab and the rotating frame.

@@ -10,7 +10,12 @@ use crate::clue_errors::CluEError;
 use crate::config::Config;
 use crate::integration_grid::IntegrationGrid;
 use crate::physical_constants::{I,ONE,PI};
+use crate::quantum::block_diagonal_spin_hamiltonian::{
+  BlockDiagSpinHamiltonian,
+  propagate_pathway_block_diag,
+};
 use crate::quantum::cluster_operators::DetectionSpinOpList;
+use crate::quantum::coherence_pathways::CoherencePathway;
 use crate::quantum::general_spin_hamiltonian::build_central_spin_hamiltonian;
 use crate::quantum::tensors::HamiltonianTensors;
 use crate::signal::Signal;
@@ -89,6 +94,35 @@ pub fn cce_fid_phase(resonance_frequency: f64, rotating_frame_frequency: f64,
   Signal{
     data: tau_axis.iter().map(|tau| (I*2.0*PI*offset*tau).exp()).collect()
   }
+}
+//------------------------------------------------------------------------------
+/// This function returns the phase factor of the central spin in the rotating 
+/// frame for the coherence transfer pathway `pathway` of a custom pulse 
+/// sequence: the product over the delays t of exp(-i2π(E_k - E_b)t) for the element 
+/// |k⟩⟨b| in the delay. E is the energy in the frame, 0 for the lower level of 
+/// `central_spin.transition` and ν_res - ν_rotating_frame for the upper one. 
+/// Populations have no phase, and inverse delays count negatively.
+/// It is the same for every cluster, so `cce` multiplies the signals of the 
+/// pathway by it after the CCE product (report_norm.md, 14.1).
+pub fn cce_pathway_phase(resonance_frequency: f64, 
+    rotating_frame_frequency: f64, pathway: &CoherencePathway, config: &Config) 
+  -> Result<Signal,CluEError>
+{
+  let Some(transition) = &config.central_spin_transition else{
+    return Err(CluEError::NoCentralSpinTransition);
+  };
+  let (_, upper) = lower_and_upper(transition);
+  let offset = resonance_frequency - rotating_frame_frequency;
+  let energy = |level: usize| 
+    Array1::from_vec(vec![if level == upper{ offset }else{ 0.0 }]);
+  // The central spin without a bath, whose two blocks are numbers.
+  let hamiltonian = BlockDiagSpinHamiltonian{
+    beta_eigvals: energy(transition[0]),
+    beta_eigvecs: CxMat::eye(1),
+    alpha_eigvals: energy(transition[1]),
+    alpha_eigvecs: CxMat::eye(1),
+  };
+  propagate_pathway_block_diag(&CxMat::eye(1), &hamiltonian, pathway, config)
 }
 //------------------------------------------------------------------------------
 

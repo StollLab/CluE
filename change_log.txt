@@ -19,6 +19,17 @@ NOTE:
   names.
 
 ADDED:
+  Custom pulse sequences for cluster_expansion.method = "cce" (plan_norm.md, step 
+  6c), with conditions.temperature. As for gCCE, there is one cluster correlation
+  expansion for each coherence transfer pathway, and 
+  central_spin.coherence_transfer_pathways selects pathways. The bath part of a 
+  pathway is the product of the bath propagators of its ket and its bra; the 
+  amplitude and the phase of the central spin multiply it after the expansion.
+  central_spin.drop_unpolarized_density_matrix applies to the amplitudes of the
+  pathways. methyl_partitions/bath.csv contains them, so it starts at the 
+  zero-delay amplitude and not at 1. Named sequences and gCCE do not change.
+  Library: propagate_pathway_block_diag(), cce_pathway_phase().
+
   central_spin.coherence_transfer_pathways selects coherence transfer pathways
   of a custom pulse sequence for gCCE (plan_norm.md, step 6b), with one entry for 
   each pulse, for example [["+", "0", "-"]] for a stimulated echo. The entries are

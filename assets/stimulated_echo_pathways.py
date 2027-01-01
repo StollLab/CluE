@@ -1,10 +1,11 @@
-"""Reference values for the gCCE of each coherence transfer pathway.
+"""Reference values for the gCCE and CCE of each coherence transfer pathway.
 
 This program calculates the stimulated echo pi/2 - 0.4 us - pi/2 - tau - pi/2 -
 0.4 us of an electron with three protons, at the orders 1 and 2 of the cluster
 correlation expansion (CCE). It uses only physical constants and numpy, and no
-CluE code. The test int_test_stimulated_echo_reference
-(tests/test_coherence_pathways.rs) holds the printed values.
+CluE code. The tests int_test_stimulated_echo_reference (gCCE) and
+int_test_cce_stimulated_echo_reference (CCE) in
+tests/test_coherence_pathways.rs hold the printed values.
 
 Usage: python3 stimulated_echo_pathways.py      (needs numpy)
 
@@ -23,6 +24,11 @@ Method:
   of the auxiliary signals and the signal of the electron alone. Pathways
   without a signal of the electron alone are left out. The sum over the pathways
   is divided by the zero-delay amplitude a.
+- CCE (method = "cce") differs in one point: the electron is not part of the
+  clusters. The protons evolve with H_bath + m_S (A_zx I_x + A_zy I_y + A_zz I_z),
+  with the m_S of the electron level, separately for the ket and the bra. The
+  pulses give each pathway a weight, which multiplies the bath signal. The
+  electron is on resonance with the rotating frame, so it has no phase.
 """
 import itertools
 
@@ -152,9 +158,49 @@ def cluster_signal(cluster, pathway, tau):
     return np.trace(in_lab_frame(S_PLUS, time) @ ket @ state @ bra.conj().T)
 
 
-def cce_signals(pathway, tau, amplitude):
+def pathway_weight(pathway):
+    """Return the amplitude of one pathway of the electron alone: the product of
+    the matrix elements of the pulses, the initial state, and S+."""
+    u = pulse()
+    k, b = pathway[0]
+    weight = (u @ electron_state() @ u.conj().T)[k, b]
+    for m, n in pathway[1:]:
+        weight = weight*u[m, k]*u[n, b].conj()
+        k, b = m, n
+    return weight*S_PLUS[b, k]
+
+
+def secular_cluster_signal(cluster, pathway, tau):
+    """Return the CCE signal of the protons in `cluster` for one pathway, with
+    its weight: Tr[K rho B^dagger] with the propagators K and B of the protons
+    for the ket and the bra."""
+    spins = [[embed(s, i, len(cluster)) for s in SPIN]
+             for i in range(len(cluster))]
+    bath = bath_hamiltonian(cluster, spins)
+    hyperfine = 0*bath
+    for p, operators in zip(cluster, spins):
+        tensor = (MU0_OVER_4PI*ELECTRON_G*BOHR_MAGNETON*PROTON_GAMMA/(2*np.pi)
+                  * dipolar_tensor(PROTONS[p]))
+        hyperfine = hyperfine + sum(tensor[2, j]*operators[j] for j in range(3))
+
+    def evolution(level, t):
+        m_s = [0.5, -0.5][level]
+        energies, vectors = np.linalg.eigh(bath + m_s*hyperfine)
+        return (vectors*np.exp(-2j*np.pi*energies*t)) @ vectors.conj().T
+
+    ket = np.eye(len(bath), dtype=complex)
+    bra = ket.copy()
+    for (k, b), delay in zip(pathway, [FIXED_DELAY, tau, FIXED_DELAY]):
+        ket = evolution(k, delay) @ ket
+        bra = evolution(b, delay) @ bra
+    return (pathway_weight(pathway)
+            * np.trace(ket @ thermal_state(bath) @ bra.conj().T))
+
+
+def cce_signals(pathway, tau, amplitude, cluster_signal):
     """Return the signals of the orders 1 to MAX_ORDER for one pathway, or None
-    if the electron alone has no signal."""
+    if the electron alone has no signal. `cluster_signal` is the function for
+    the signal of one cluster."""
     bare = cluster_signal([], pathway, tau)
     if abs(bare) < 1e-8*abs(amplitude):
         return None
@@ -180,14 +226,23 @@ def main():
 
     elements = list(itertools.product(range(2), repeat=2))
     print(f"zero-delay amplitude a = {amplitude.real:.10f}")
-    print("tau (us)  Re(V/a), order 1  Re(V/a), order 2  pathways")
-    for tau in TAUS:
-        signals = [cce_signals(pathway, tau, amplitude)
-                   for pathway in itertools.product(elements, repeat=3)]
-        signals = [s for s in signals if s is not None]
-        order_1, order_2 = sum(signals).real/amplitude.real
-        print(f"{tau*1e6:8.2f}  {order_1:16.8f}  {order_2:16.8f}"
-              f"  {len(signals):8d}")
+    every = list(itertools.product(elements, repeat=3))
+    # ["+", "-", "-"]: "+" is |upper><lower|, and index 0 is the upper level.
+    plus, minus = (0, 1), (1, 0)
+    for name, pathways, cluster_function in [
+            ("gCCE, all pathways", every, cluster_signal),
+            ("CCE, all pathways", every, secular_cluster_signal),
+            ('CCE, pathway ["+", "-", "-"]', [(plus, minus, minus)],
+             secular_cluster_signal)]:
+        print(name)
+        print("tau (us)  Re(V/a), order 1  Re(V/a), order 2  pathways")
+        for tau in TAUS:
+            signals = [cce_signals(pathway, tau, amplitude, cluster_function)
+                       for pathway in pathways]
+            signals = [s for s in signals if s is not None]
+            order_1, order_2 = sum(signals).real/amplitude.real
+            print(f"{tau*1e6:8.2f}  {order_1:16.8f}  {order_2:16.8f}"
+                  f"  {len(signals):8d}")
 
 
 if __name__ == "__main__":

@@ -941,10 +941,14 @@ clusters must be single spins and spin pairs", method, KEY_PARTITION_PARTICLE)),
           "cluster_expansion.method = \"cce\" does not support \
 pulse_sequence.sequence = \"free_evolution\"; use \
 cluster_expansion.method = \"gcce\"".to_string()),
-      Some(PulseSequence::Custom(_)) if is_cce => problems.push(
-          "cluster_expansion.method = \"cce\" does not support custom pulse \
-sequences (pulse_sequence.sequence is an array of steps); use \
-cluster_expansion.method = \"gcce\"".to_string()),
+      // The coherence transfer pathways need their relative weights 
+      // (plan_norm.md, Q35).
+      Some(PulseSequence::Custom(_)) if is_cce => if !has_temperature{
+        problems.push("conditions.temperature is required for \
+cluster_expansion.method = \"cce\" with a custom pulse sequence \
+(pulse_sequence.sequence is an array of steps): the polarization of the central \
+spin gives the weights of the coherence transfer pathways".to_string())
+      },
       Some(PulseSequence::CarrPurcell(1)) | None => (),
       Some(_) => if let Some(method) = pair_method{
         problems.push(CluEError::PulseSequenceNotSupported(
@@ -1142,8 +1146,11 @@ spin".to_string());
       if self.central_spin_population.is_some(){
         ignored.push("central_spin.density_matrix");
       }
-      // `true` is the default, so it cannot be told from an unset key.
-      if self.drop_unpolarized_density_matrix == Some(false){
+      // `true` is the default, so it cannot be told from an unset key. CCE uses 
+      // the key for the pathways of a custom sequence (plan_norm.md, Q36). 
+      let has_pathways = method == "cce" 
+        && matches!(self.pulse_sequence, Some(PulseSequence::Custom(_)));
+      if self.drop_unpolarized_density_matrix == Some(false) && !has_pathways{
         ignored.push("central_spin.drop_unpolarized_density_matrix");
       }
       if !ignored.is_empty(){
@@ -2154,7 +2161,7 @@ used", name)]);
       ("\"refocused_hahn_echo\"", true, true, false),
       ("\"free_evolution\"", false, true, false),
       (r##"[["pulse","pi/2"], ["delay","tau"], ["detect"]]"##, 
-       false, true, false),
+       true, true, false),
     ];
 
     let cce = Config::from_toml_file(
@@ -2532,8 +2539,31 @@ the orientations depends on arbitrary choices")).count()
     }
   }
   //----------------------------------------------------------------------------
-  // Only gCCE uses the detection operator, the density matrix, and the key
-  // for its unpolarized part. The default `true` of the key is not reported.
+  // A custom sequence in CCE needs a temperature, and uses the key for the 
+  // unpolarized part (plan_norm.md, Q35 and Q36).
+  #[test]
+  fn test_custom_sequence_of_cce(){
+    use crate::config::pulse_sequence::PulseStepSpecifier;
+    let mut config = Config::from_toml_file(
+        "assets/1omp_K26R1_0.003228966616048703.toml").unwrap();
+    config.pulse_sequence = Some(PulseSequence::Custom(vec![
+          PulseStepSpecifier::Pulse("pi/2".to_string()), 
+          PulseStepSpecifier::TauDelay, PulseStepSpecifier::Detect]));
+    config.drop_unpolarized_density_matrix = Some(false);
+    assert_eq!(problems_of(&config), Vec::<String>::new());
+    assert_eq!(config.warnings(), Vec::<String>::new());
+
+    config.temperature = None;
+    let problems = problems_of(&config);
+    assert_eq!(problems.len(), 1, "{:?}", problems);
+    assert!(problems[0].starts_with("conditions.temperature is required for \
+cluster_expansion.method = \"cce\" with a custom pulse sequence"), "{}", 
+        problems[0]);
+  }
+  //----------------------------------------------------------------------------
+  // Only gCCE uses the detection operator, the density matrix, and, for named 
+  // pulse sequences, the key for its unpolarized part. The default `true` of the
+  // key is not reported.
   #[test]
   fn test_ignored_central_spin_keys_are_reported(){
     let mut config = Config::from_toml_file(

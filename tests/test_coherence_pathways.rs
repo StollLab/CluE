@@ -1,6 +1,6 @@
-// Integration tests of the gCCE for each coherence transfer pathway and each 
-// `detect` step of a custom pulse sequence, and for selected pathways 
-// (plan_norm.md, steps 6a and 6b). They run the 
+// Integration tests of the gCCE and the CCE for each coherence transfer pathway 
+// and each `detect` step of a custom pulse sequence, and for selected pathways 
+// (plan_norm.md, steps 6a to 6c). They run the 
 // clue_oxide binary as a subprocess, so that no other test shares the output 
 // log.
 use clue_oxide::signal::load_csv_to_vec_signals;
@@ -24,12 +24,17 @@ of the central spin alone are dropped";
 // The input of an electron with protons.
 struct Input<'a>{
   name: &'a str,
+  method: &'a str,
   // A toml value.
   sequence: &'a str,
+  // More lines of [pulse_sequence].
+  pulse_sequence: &'a str,
   detect: &'a str,
   density_matrix: &'a str,
   // More lines of [central_spin].
   central_spin: &'a str,
+  // More lines of [conditions].
+  conditions: &'a str,
   field: f64,
   protons: &'a [[f64;3]],
   ensemble: bool,
@@ -44,10 +49,13 @@ impl<'a> Input<'a>{
   fn new(name: &'a str, sequence: &'a str) -> Self{
     Input{
       name,
+      method: "gcce",
       sequence,
+      pulse_sequence: "",
       detect: S_PLUS,
       density_matrix: "\"thermal\"",
       central_spin: "",
+      conditions: "",
       field: 1.2,
       protons: &PROTONS,
       ensemble: false,
@@ -80,12 +88,14 @@ density_matrix = {}
 [conditions]
 magnetic_field = {:?}
 temperature = 50
+{}
 [pulse_sequence]
 sequence = {}
 number_timepoints = [21]
 tau_increments = [0.05]
+{}
 [cluster_expansion]
-method = "gcce"
+method = "{}"
 max_cluster_size = {}
 ensemble = {}
 [orientations]
@@ -97,7 +107,8 @@ rng_seed = 1
 directory = "out"
 {}
 "##, self.detect, self.density_matrix, self.central_spin, self.field, 
-      self.sequence, self.max_cluster_size, 
+      self.conditions, self.sequence, self.pulse_sequence, self.method, 
+      self.max_cluster_size, 
       self.ensemble, self.orientations, self.output)).unwrap();
     dir
   }
@@ -402,7 +413,7 @@ fn int_test_many_pathways_are_reported(){
       ..Input::new(&format!("many_{}", n), 
           &format!(r#"[{}["delay","tau"], ["detect"]]"#, pulses))}.run().2
   };
-  let warning = "coherence transfer pathways. gCCE makes one cluster \
+  let warning = "coherence transfer pathways. CluE makes one cluster \
 correlation expansion for each";
   let text = run(5);
   assert_eq!(text.matches(warning).count(), 1, "{}", text);
@@ -421,9 +432,17 @@ type NamedSignal = (String,Vec::<Complex::<f64>>);
 fn run_methyl_partitions(name: &str, sequence: &str) 
   -> (Vec::<NamedSignal>, [String;2])
 {
+  run_methyl_partitions_of(name, "_gcce", sequence)
+}
+//------------------------------------------------------------------------------
+// `method` is the end of the name of the input file in assets/.
+fn run_methyl_partitions_of(name: &str, method: &str, sequence: &str) 
+  -> (Vec::<NamedSignal>, [String;2])
+{
   let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
   let mut toml = std::fs::read_to_string(
-      root.join("1omp_K26R1_0.003228966616048703_gcce.toml")).unwrap();
+      root.join(format!("1omp_K26R1_0.003228966616048703{}.toml", method)))
+    .unwrap();
   for (old, new) in [("assets/", format!("{}/", root.display())), 
     ("radius = 300", "radius = 8".to_string()), 
     ("[301]", "[11]".to_string()), 
@@ -719,5 +738,230 @@ fn int_test_one_pathway_of_many(){
   assert!(!text.contains("Warning: the zero-delay amplitude"), "{}", text);
   assert!(a.norm() > 0.0 && signals[2].iter().all(|v| v.is_finite()));
   assert!((signals[0][0]/a - 1.0).norm() < 1e-9, "{} {}", signals[0][0], a);
+}
+//------------------------------------------------------------------------------
+// A custom FID, Hahn echo or refocused echo has one pathway, whose CCE is that of 
+// the named sequence. The FID has the phase of the frame, here 3 MHz off 
+// resonance, and the echoes refocus it. With `transition = [1, 0]`, CCE gives the
+// complex conjugate. The named sequences have other code for the delays; the 
+// refocused echo covers τ2.
+#[test]
+fn int_test_cce_custom_and_named_sequences(){
+  let hahn = r#"[["pulse","pi/2"], ["delay","tau"], ["pulse","pi"], 
+    ["delay","tau"], ["detect"]]"#;
+  let fid = r#"[["pulse","pi/2"], ["delay","tau"], ["detect"]]"#;
+  let refocused = r#"[["pulse","pi/2"], ["delay","tau"], ["pulse","pi"], 
+    ["delay","tau"], ["delay2","tau2"], ["pulse","pi"], ["delay2","tau2"], 
+    ["detect"]]"#;
+  let tau2 = "number_timepoints2 = [3]\ntau2_increments = [0.13]";
+  for (name, custom, named, pulse_sequence) in [("fid", fid, "\"fid\"", ""), 
+    ("hahn", hahn, "\"hahn\"", ""), 
+    ("refocused", refocused, "\"refocused_hahn_echo\"", tau2)]
+  {
+    for transition in ["[0, 1]", "[1, 0]"]{
+      for ensemble in [true, false]{
+        let central_spin = format!("transition = {}", transition);
+        let run = |kind: &str, sequence: &str| Input{method: "cce", ensemble,
+          central_spin: &central_spin, pulse_sequence,
+          conditions: if kind == "named" && name != "fid"{ "" }
+            else{ "rotating_frame_frequency = 33633.0" },
+          ..Input::new(&format!("cce_{}_{}_{}_{}", name, kind, 
+                &transition[1..2], ensemble), sequence)}.run();
+        let (custom, a, text) = run("custom", custom);
+        let (named, a_named, _) = run("named", named);
+        assert_eq!(a, a_named);
+        let number = if name == "refocused"{ 63 }else{ 21 };
+        assert_eq!((custom[0].len(), named[0].len()), (number, number));
+        assert!(!text.contains("Warning: the"), "{}", text);
+        for (order, (v, w)) in custom.iter().zip(named.iter()).enumerate(){
+          let difference = max_difference(v, w)/a.norm();
+          assert!(difference < 1e-9, "{} {} {}: {}", name, transition, order,
+              difference);
+        }
+        let decay = max_difference(&custom[3], &custom[0])/a.norm();
+        assert!(decay > 0.01, "{}", decay);
+        let turns = custom[0].iter().any(|v| (v/a - 1.0).norm() > 1.0);
+        assert_eq!(turns, name == "fid");
+      }
+    }
+  }
+}
+//------------------------------------------------------------------------------
+// The orders 1 and 2 of CCE at τ = 0, 0.25, 0.5 and 1 μs, against the CCE of the
+// numpy program assets/stimulated_echo_pathways.py, which uses no CluE code, but
+// takes the sense of the pulses from it: the sum of all pathways, and one whose 
+// signal decays to zero. Both are divided by `a` of the whole sequence. This 
+// covers S = 1/2, a thermal bath, a field along z, and a frame on resonance.
+#[test]
+fn int_test_cce_stimulated_echo_reference(){
+  // The index of τ, and Re(V/a) at the orders 1 and 2.
+  let all = [
+    (0, 0.98196138, 0.98192925),
+    (5, 0.85385900, 0.85377362),
+    (10, 0.56064448, 0.56052984),
+    (20, 0.34231563, 0.34234823),
+  ];
+  let one = [
+    (0, 0.24549035, 0.24548231),
+    (5, 0.20562673, 0.20560490),
+    (10, 0.11041315, 0.11038332),
+    (20, -0.00841114, -0.00841692),
+  ];
+  let run = |name: &str, central_spin: &str| Input{method: "cce", central_spin,
+    ensemble: true, max_cluster_size: 2, 
+    orientations: vec![[0.0, 0.0, 1.0, 1.0]], ..Input::new(name, STIMULATED)}
+    .run();
+  let (signals, a, _) = run("cce_reference", "");
+  let (signals_one, a_one, _) = run("cce_reference_one", 
+      &select(r#"[["+", "-", "-"]]"#));
+  assert!((a_one*4.0/a - 1.0).norm() < 1e-9, "{} {}", a_one, a);
+  for (name, signals, reference) in [("all", signals, all), 
+    ("one", signals_one, one)]
+  {
+    for (index, order_1, order_2) in reference{
+      for (order, expected) in [(1, order_1), (2, order_2)]{
+        let v = (signals[order][index]/a).re;
+        assert!((v - expected).abs() < 1e-6, "{}, order {}, point {}: {} {}", 
+            name, order, index, v, expected);
+      }
+    }
+  }
+}
+//------------------------------------------------------------------------------
+// Without a field, a named sequence in CCE has no signal. The warning explains 
+// this, and not the amplitudes of pathways.
+#[test]
+fn int_test_cce_without_a_field(){
+  let (signals, a, text) = Input{method: "cce", field: 0.0, max_cluster_size: 1,
+    ..Input::new("cce_no_field", "\"hahn\"")}.run();
+  assert_eq!(a, Complex{re: 0.0, im: 0.0});
+  assert!(signals.iter().flatten().all(|v| v.norm() == 0.0));
+  assert!(text.contains("are multiplied by this amplitude at each orientation: \
+the two levels of central_spin.transition have equal populations"), "{}", text);
+  assert!(!text.contains("pathway"), "{}", text);
+}
+//------------------------------------------------------------------------------
+// The stimulated echo of CCE against that of gCCE, which has the central spin in
+// the clusters. Order 3 is the whole bath. The settings of the detection 
+// operator, the density matrix and the frame do not change CCE.
+#[test]
+fn int_test_cce_stimulated_echo(){
+  for ensemble in [true, false]{
+    for drop in [true, false]{
+      let central_spin = format!("drop_unpolarized_density_matrix = {}", drop);
+      let run = |method: &str| Input{method, ensemble, detect: "[1, 0]",
+        central_spin: &central_spin, ..Input::new(&format!("stimulated_{}_{}_{}",
+              method, ensemble, drop), STIMULATED)}.run();
+      let (cce, a, text) = run("cce");
+      let (gcce, a_gcce, _) = run("gcce");
+      assert!((a - a_gcce).norm() < 1e-12*a.norm());
+      let number = if drop{ 8 }else{ 16 };
+      assert!(text.contains(&format!("{} cluster correlation expansions", 
+              number)), "{}", text);
+      let order_0 = max_difference(&cce[0], &gcce[0])/a.norm();
+      assert!(order_0 < 1e-9, "{}", order_0);
+      let scale = if drop{ a.norm() }else{ 0.5 };
+      let whole = max_difference(&cce[3], &gcce[3])/scale;
+      let order_2 = max_difference(&cce[2], &cce[3])/scale;
+      assert!(whole < 1e-3 && order_2 < 1e-3, "{} {}: {} {}", ensemble, drop, 
+          whole, order_2);
+      assert!(max_difference(&cce[3], &cce[0]) > 0.1*a.norm());
+    }
+  }
+  let run = |name: &str, detect: &str, density_matrix: &str, central_spin: &str| 
+    Input{method: "cce", detect, density_matrix, central_spin, 
+      ..Input::new(name, STIMULATED)}.run();
+  let (expected, a, _) = run("ignored_0", S_PLUS, "\"thermal\"", "");
+  let (signals, b, _) = run("ignored_1", "\"Sz\"", "\"Sx\"", 
+      "frame = \"zeeman\"");
+  assert_eq!((signals, b), (expected, a));
+}
+//------------------------------------------------------------------------------
+// Rows in CCE: selections add up, for two `detect` steps and orientations, and 
+// the batch files of each pathway are loaded by a resumed run.
+#[test]
+fn int_test_cce_selected_pathways(){
+  let sequence = r#"[["pulse","pi/2"], ["delay",8], ["pulse","pi/2"], ["delay",8],
+    ["detect"], ["delay","tau"], ["pulse","pi/2"], ["delay",8], ["detect"]]"#;
+  let input = |name: &str, rows: &str|{
+    let central_spin = if rows.is_empty(){ String::new() }else{ select(rows) };
+    Input{method: "cce", central_spin: &central_spin, 
+      orientations: vec![[0.48, 0.60, 0.64, 0.3], [0.0, 0.0, 1.0, 0.7]],
+      output: "auxiliary_signals = true\norientation_signals = true",
+      ..Input::new(&format!("cce_{}", name), sequence)}.write()
+  };
+  let run = |name: &str, rows: &str|{
+    let dir = input(name, rows);
+    let text = run_in(&dir);
+    let signals = read_signals(&dir.join("out/signal.csv"));
+    let a = load_zero_delay(dir.join("out/zero_delay.csv").to_str().unwrap())
+      .unwrap().amplitude;
+    (signals, a, text, dir)
+  };
+  let all = run("all", "");
+  let plus = run("plus", r#"[["+", "-"], ["+", "*", "-"]]"#);
+  let minus = run("minus", r#"[["-", "-"], ["-", "*", "-"]]"#);
+  assert!(all.2.contains("10 cluster correlation expansions"), "{}", all.2);
+  assert!(plus.2.contains("5 cluster correlation expansions"), "{}", plus.2);
+  assert!((plus.1 + minus.1 - all.1).norm() < 1e-12*all.1.norm());
+  for order in 0..=3{
+    let sum = plus.0[order].iter().zip(minus.0[order].iter())
+      .map(|(v, w)| v + w).collect::<Vec::<_>>();
+    assert!(max_difference(&sum, &all.0[order]) < 1e-12*all.1.norm());
+  }
+
+  let run_dir = plus.3.join("out/structure_1/run_1");
+  for path in ["structure_1/run_1", "structure_1", ".", 
+    "structure_1/run_1/ori_theta_0deg_phi_0deg"]
+  {
+    std::fs::remove_file(plus.3.join("out").join(path).join("signal.csv"))
+      .unwrap();
+  }
+  let batches = std::fs::read_dir(run_dir.join(
+        "ori_theta_0deg_phi_0deg/auxiliary_signals")).unwrap().count();
+  assert_eq!(batches, 5);
+  run_in(&plus.3);
+  let resumed = read_signals(&plus.3.join("out/signal.csv"));
+  for (v, w) in resumed.iter().zip(plus.0.iter()){
+    assert!(max_difference(v, w) < 1e-12*plus.1.norm());
+  }
+  for dir in [all.3, plus.3, minus.3]{
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+}
+//------------------------------------------------------------------------------
+// In CCE, `bath.csv` is the sum of the pathways with their amplitudes, for one
+// pathway as well (plan_norm.md, Q49). That of a named sequence starts at 1.
+#[test]
+fn int_test_cce_methyl_partitions(){
+  let hahn = r#"[["pulse","pi/2"], ["delay","tau"], ["pulse","pi"], 
+    ["delay","tau"], ["detect"]]"#;
+  let (named, _) = run_methyl_partitions_of("cce_named", "", "\"hahn\"");
+  let (custom, _) = run_methyl_partitions_of("cce_custom", "", hahn);
+  assert_eq!(named.len(), custom.len());
+  assert!(named.len() > 2);
+  for ((name, v), (name_custom, w)) in named.iter().zip(custom.iter()){
+    assert_eq!(name, name_custom);
+    assert!((v[0] - 1.0).norm() < 1e-9);
+    let a = w[0];
+    if name == "bath"{
+      assert!((a.norm() - 0.00808).abs() < 1e-4, "{}", a);
+    }else{
+      assert!((a - 1.0).norm() < 1e-9, "{}", a);
+    }
+    let scaled = v.iter().map(|v| v*a).collect::<Vec::<_>>();
+    assert!(max_difference(&scaled, w) < 1e-9*a.norm(), "{}", name);
+  }
+
+  let (files, texts) = run_methyl_partitions_of("cce_cancel", "",
+      r#"[["pulse","pi/2"], ["delay","tau"], ["pulse","pi/2"], ["detect"]]"#);
+  let names = files.iter().map(|(name, _)| name.as_str())
+    .collect::<Vec::<_>>();
+  assert_eq!(names, ["bath"]);
+  assert!(files[0].1[0].norm() < 1e-12, "{}", files[0].1[0]);
+  assert!(files[0].1.iter().all(|v| v.norm() < 0.0081), "{:?}", files[0].1);
+  assert!(texts[0].contains("each coherence transfer pathway is multiplied by its \
+own amplitude. Either these amplitudes cancel"), "{}", texts[0]);
+  assert!(!texts[0].contains("multiplied by this amplitude"), "{}", texts[0]);
 }
 //------------------------------------------------------------------------------

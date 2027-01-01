@@ -408,8 +408,9 @@ require.elements = \"H\"\nisotopes = {e = 1.0}\n[output]");
       "position = [0.0, 0.0, 0.0]\nidentity = \"1H\"");
   // The name, the number of warnings, and the replacements.
   type Case<'a> = (&'a str, usize, Vec::<(&'a str,&'a str)>);
-  let cases: [Case; 9] = [
+  let cases: [Case; 10] = [
     ("electrons", 1, vec![electrons]),
+    ("cce", 1, vec![electrons, ("method = \"gcce\"", "method = \"cce\"")]),
     ("two_instances", 1, vec![electrons, 
      ("number_runs = 1", "number_runs = 2")]),
     ("proton", 1, vec![proton]),

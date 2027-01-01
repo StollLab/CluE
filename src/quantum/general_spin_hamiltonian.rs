@@ -58,14 +58,14 @@ pub fn propagate_custom_pulse_sequence(
   -> Result<Signal,CluEError>
 {
   let propagators = |projectors: Option<&PathwayProjectors>|{
-    propagate_sequence_state(pulse_sequence, h_eigvals, h_eigvecs, 
+    propagate_sequence_state(pulse_sequence, &[(h_eigvals, h_eigvecs)], 
         rotating_frame, || Propagators::new(density_matrix, projectors), config)
   };
   match propagation{
     PathwayPropagation::Whole => propagators(None),
     PathwayPropagation::Pathway(projectors) => propagators(Some(projectors)),
     PathwayPropagation::Blocks{transfers, projectors} 
-      => propagate_sequence_state(pulse_sequence, h_eigvals, h_eigvecs, 
+      => propagate_sequence_state(pulse_sequence, &[(h_eigvals, h_eigvecs)], 
           rotating_frame, || DensityMatrixBlocks{density_matrix, transfers, 
             projectors, blocks: None, pulse_index: 0}, config),
   }
@@ -73,8 +73,10 @@ pub fn propagate_custom_pulse_sequence(
 //------------------------------------------------------------------------------
 // `SequenceState` is what a custom pulse sequence propagates at one time point.
 // `time` is the time since the start of the sequence.
-trait SequenceState{
-  fn evolve(&mut self, u_step: &CxMat);
+pub(crate) trait SequenceState{
+  // `u_steps` are the propagators of a delay, one for each Hamiltonian given to
+  // `propagate_sequence_state()`.
+  fn evolve(&mut self, u_steps: &[CxMat]);
   fn apply_pulse(&mut self, pulse: &CxMat, 
       rotating_frame: Option<&RotatingFrame>, time: f64);
   // This function returns the signal of the detection operator.
@@ -110,9 +112,9 @@ impl<'a> Propagators<'a>{
 }
 impl SequenceState for Propagators<'_>{
   //----------------------------------------------------------------------------
-  fn evolve(&mut self, u_step: &CxMat){
+  fn evolve(&mut self, u_steps: &[CxMat]){
     for u_sequence in self.sides.iter_mut(){
-      *u_sequence = u_step.dot(u_sequence);
+      *u_sequence = u_steps[0].dot(u_sequence);
     }
   }
   //----------------------------------------------------------------------------
@@ -173,11 +175,11 @@ impl DensityMatrixBlocks<'_>{
 }
 impl SequenceState for DensityMatrixBlocks<'_>{
   //----------------------------------------------------------------------------
-  fn evolve(&mut self, u_step: &CxMat){
+  fn evolve(&mut self, u_steps: &[CxMat]){
     let mut blocks = self.blocks.take()
       .unwrap_or_else(|| self.initial_blocks());
     for (_, block) in blocks.iter_mut(){
-      *block = both_sides(block, |mat| u_step.dot(mat));
+      *block = both_sides(block, |mat| u_steps[0].dot(mat));
     }
     self.blocks = Some(blocks);
   }
@@ -252,16 +254,20 @@ fn both_sides(density_matrix: &CxMat, u_dot: impl Fn(&CxMat) -> CxMat) -> CxMat{
 }
 //------------------------------------------------------------------------------
 // This function returns Tr[ρ D] = Σ_ij ρ_ji D_ij.
-fn trace_of_product(density_matrix: &CxMat, operator: &CxMat) -> Complex<f64>{
+pub(crate) fn trace_of_product(density_matrix: &CxMat, operator: &CxMat) 
+  -> Complex<f64>
+{
   std::iter::zip(density_matrix.t(), operator)
     .map(|(rho_ji,u_ij)| rho_ji*u_ij).sum::<Complex<f64>>()
 }
 //------------------------------------------------------------------------------
 // This function propagates a new state from `new_state` through a custom pulse 
 // sequence at each time point, and returns the signal, summed over the `detect`
-// steps.
-fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
-    h_eigvals: &Array1::<f64>, h_eigvecs: &CxMat,
+// steps. `hamiltonians` are the eigenvalues and eigenvectors of one Hamiltonian
+// for gCCE, and of one for each block for CCE.
+pub(crate) fn propagate_sequence_state<S: SequenceState>(
+    pulse_sequence: &[PulseStep], 
+    hamiltonians: &[(&Array1::<f64>,&CxMat)],
     rotating_frame: Option<&RotatingFrame>, 
     new_state: impl Fn() -> S, config: &Config)
   -> Result<Signal,CluEError>
@@ -292,17 +298,38 @@ fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
 
   let mut signal = Vec::<Complex<f64>>::with_capacity(n_tot);
 
-  let dus = get_propagators_from_eig(h_eigvals,h_eigvecs,tau_increments)?;
+  // Indices: the time increment, and the Hamiltonian.
+  let propagators = |increments: &[f64]| 
+    -> Result<Vec::<Vec::<CxMat>>,CluEError>
+  {
+    let by_hamiltonian = hamiltonians.iter().map(|(eigvals, eigvecs)|
+        get_propagators_from_eig(eigvals, eigvecs, increments))
+      .collect::<Result<Vec::<Vec::<CxMat>>,CluEError>>()?;
+    Ok((0..increments.len()).map(|ii| by_hamiltonian.iter()
+          .map(|dus| dus[ii].clone()).collect()).collect())
+  };
+  let identities = || hamiltonians.iter()
+    .map(|(eigvals, _)| CxMat::eye(eigvals.len())).collect::<Vec::<CxMat>>();
+  let daggers = |us: &[CxMat]| us.iter()
+    .map(|u| u.t().map(|u_ij| u_ij.conj())).collect::<Vec::<CxMat>>();
+  let powers = |us: &[CxMat], n: usize| us.iter()
+    .map(|u| cxmat_pow_n(u, n)).collect::<Vec::<CxMat>>();
+  let step_forward = |us: &mut [CxMat], dus: &[CxMat]| 
+    for (u, du) in us.iter_mut().zip(dus.iter()){
+      *u = du.dot(u);
+    };
 
-  let du2s = get_propagators_from_eig(h_eigvals,h_eigvecs,tau2_increments)?;
+  let dus = propagators(tau_increments)?;
 
-  let mut u_of_tau = CxMat::eye(dus[0].dim().0);
+  let du2s = propagators(tau2_increments)?;
+
+  let mut u_of_tau = identities();
   let mut tau = 0.0;
   for (idt,dt) in tau_increments.iter().enumerate(){
     let n_timepoints = number_timepoints[idt];
     for _inumt in 0..n_timepoints{
 
-    let mut u_of_tau2 = CxMat::eye(du2s[0].dim().0);
+    let mut u_of_tau2 = identities();
     let mut tau2 = 0.0;
       for (idt2,dt2) in tau2_increments.iter().enumerate(){
         let n_timepoints2 = number_timepoints2[idt2];
@@ -323,7 +350,7 @@ fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
                   None => idt,
                 };
 
-                let u_step = cxmat_pow_n(&dus[delay_idx],*number);
+                let u_step = powers(&dus[delay_idx],*number);
                 time += (*number as f64)*tau_increments[delay_idx];
                 state.evolve(&u_step);
 
@@ -334,9 +361,9 @@ fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
                   None => idt,
                 };
 
-                let u = dus[delay_idx].t().map(|u_ij| u_ij.conj() );
+                let u = daggers(&dus[delay_idx]);
                 time -= (*number as f64)*tau_increments[delay_idx];
-                let u_step = cxmat_pow_n(&u,*number);
+                let u_step = powers(&u,*number);
                 state.evolve(&u_step);
               }, 
               PulseStep::FixedDelay2(number, index_opt) =>{
@@ -345,7 +372,7 @@ fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
                   None => idt2,
                 };
 
-                let u_step = cxmat_pow_n(&du2s[delay_idx],*number);
+                let u_step = powers(&du2s[delay_idx],*number);
                 time += (*number as f64)*tau2_increments[delay_idx];
                 state.evolve(&u_step);
 
@@ -356,9 +383,9 @@ fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
                   None => idt2,
                 };
 
-                let u = du2s[delay_idx].t().map(|u_ij| u_ij.conj() );
+                let u = daggers(&du2s[delay_idx]);
                 time -= (*number as f64)*tau2_increments[delay_idx];
-                let u_step = cxmat_pow_n(&u,*number);
+                let u_step = powers(&u,*number);
                 state.evolve(&u_step);
               }, 
               PulseStep::TauDelay => {
@@ -366,7 +393,7 @@ fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
                   time += tau;
               },
               PulseStep::InvTauDelay => {
-                  let u_of_tau_dag = u_of_tau.t().map(|u_ij| u_ij.conj() );
+                  let u_of_tau_dag = daggers(&u_of_tau);
                   state.evolve(&u_of_tau_dag);
                   time -= tau;
               },
@@ -375,7 +402,7 @@ fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
                   time += tau2;
               },
               PulseStep::InvTau2Delay => {
-                  let u_of_tau2_dag = u_of_tau2.t().map(|u_ij| u_ij.conj() );
+                  let u_of_tau2_dag = daggers(&u_of_tau2);
                   state.evolve(&u_of_tau2_dag);
                   time -= tau2;
               },
@@ -403,11 +430,11 @@ fn propagate_sequence_state<S: SequenceState>(pulse_sequence: &[PulseStep],
 
           signal.push(v);
 
-          u_of_tau2 = du2s[idt2].dot(&u_of_tau2);
+          step_forward(&mut u_of_tau2, &du2s[idt2]);
           tau2 += dt2;
         }
       }
-      u_of_tau = dus[idt].dot(&u_of_tau);
+      step_forward(&mut u_of_tau, &dus[idt]);
       tau += dt;
 
     }

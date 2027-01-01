@@ -60,15 +60,28 @@ pub fn generate_pulse_sequence<'a>(
     )
     -> Result<Vec::<PulseStep<'a>>,CluEError>
 {
+  pulse_steps(pulse_sequence_specifier, 
+      |pulse_name| spin_operators.get_pulse_operator(pulse_name,
+        spin_multiplicity, cluster_size),
+      || spin_operators.get_detection_operator(spin_multiplicity,cluster_size))
+}
+//------------------------------------------------------------------------------
+/// This function returns the steps of a custom pulse sequence with the operators
+/// that `pulse` returns for the name of a pulse, and `detection` for a `detect` 
+/// step.
+pub(crate) fn pulse_steps<'a>(
+    pulse_sequence_specifier: &[PulseStepSpecifier],
+    pulse: impl Fn(&str) -> Result<&'a CxMat,CluEError>,
+    detection: impl Fn() -> Result<&'a CxMat,CluEError>)
+    -> Result<Vec::<PulseStep<'a>>,CluEError>
+{
   let mut pulse_sequence = Vec::<PulseStep<'a>>::with_capacity(
       pulse_sequence_specifier.len());
 
   for step in pulse_sequence_specifier.iter(){
     let seq_step = match step{
-      PulseStepSpecifier::Pulse(pulse_name) => PulseStep::Pulse(
-        spin_operators.get_pulse_operator(pulse_name,
-        spin_multiplicity, cluster_size)?
-      ),
+      PulseStepSpecifier::Pulse(pulse_name) 
+        => PulseStep::Pulse(pulse(pulse_name)?),
       PulseStepSpecifier::TauDelay => PulseStep::TauDelay,
       PulseStepSpecifier::Tau2Delay => PulseStep::Tau2Delay,
       PulseStepSpecifier::InvTauDelay => PulseStep::InvTauDelay,
@@ -87,10 +100,7 @@ pub fn generate_pulse_sequence<'a>(
           PulseStep::InvFixedDelay2((*number).unsigned_abs() as usize, *index_opt)
         }  
       },
-      PulseStepSpecifier::Detect =>PulseStep::Detect(
-        spin_operators.get_detection_operator(
-            spin_multiplicity,cluster_size)?
-      ),  
+      PulseStepSpecifier::Detect =>PulseStep::Detect(detection()?),
     };
     pulse_sequence.push(seq_step);
   }

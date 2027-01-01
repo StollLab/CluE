@@ -194,10 +194,10 @@ impl<'a> ClusterSpinOperators {
     Ok(())
   }
   //----------------------------------------------------------------------------
-  /// This function selects the coherence transfer pathway of the gCCE signals
-  /// of a custom pulse sequence, until the next call of this function or of 
-  /// `set_central_spin()`. The detection operator is replaced by the element 
-  /// that detects the pathway.
+  /// This function selects the coherence transfer pathway of the CCE or gCCE 
+  /// signals of a custom pulse sequence, until the next call of this function or
+  /// of `set_central_spin()`. The detection operator is replaced by the element 
+  /// that detects the pathway; CCE has no detection operator.
   pub fn set_pathway(&mut self, pathway: &CoherencePathway)
     -> Result<(),CluEError>
   {

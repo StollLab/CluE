@@ -6,10 +6,10 @@
 > code is right; please report or fix the discrepancy.
 >
 > **Code version.** This reference describes the input format of commit
-> `9d02aa5` ("gCCE signal no longer auto-normalized", branch `dev`, crate
-> version `1.0.0-dev`), with the uncommitted changes of step 6b of
-> `plan_norm.md` (`central_spin.coherence_transfer_pathways`) included. Keys, defaults, or behavior
-> added or changed after that are not covered.
+> `650d3ee` ("implemented coherence pathway selection", branch `dev`, crate
+> version `1.0.0-dev`), with the uncommitted changes of step 6c of
+> `plan_norm.md` (custom pulse sequences with `method = "cce"`) included. Keys,
+> defaults, or behavior added or changed after that are not covered.
 
 The sources of truth are:
 
@@ -513,8 +513,8 @@ infer_bonds.metal_radii = "high-spin"
 | `transition` | `[i, j]` integers | `[0, 1]` if multiplicity = 2, otherwise none | The two energy levels (0 = ground state) driven by the ideal `pi/2` and `pi` pulses and used by CCE. `cce` takes level l as the state m_S with the l-th lowest energy ⟨m_S\|H_S\|m_S⟩ (Zeeman and zero-field terms, equal energies in ascending order of m_S), at each orientation; it assumes that the levels are states of m_S, so use `gcce` if the zero-field term mixes them strongly. Required by `cce` and `gcce` when multiplicity > 2; must be two different levels in 0…m−1. |
 | `detection_operator` | `[i, j]`, matrix, or spin-operator name | none | Detected observable; **required for `gcce`**. `[i, j]` (integers): \|v_i⟩⟨v_j\| between energy levels i and j (0 = ground). A matrix (m×m, floats or complex, section 15). A name: `"Sx"`, `"Sy"`, `"Sz"`, `"S+"`, `"S-"`, `"S^2"` (or lower-case `s`). Example: `[[0.0, 0.0], [1.0, 0.0]]`. Used only by `gcce`; `cce` ignores it (a run prints a warning) and returns the coherence \|v_j⟩⟨v_i\| of `transition = [i, j]` for every pulse sequence. With a thermal central-spin state, `gcce` has the same scale (section 13) with `[j, i]` for `transition = [i, j]`, or, for multiplicity 2 and `transition = [0, 1]`, with `"S+"` in the eigen frame. |
 | `density_matrix` | matrix, `"thermal"`, or spin-operator name | none | Initial central-spin state ρ_S for `gcce`. `"thermal"` (requires `conditions.temperature`) is exp(−βH_S)/Z. A name is the matrix of that spin operator. Used only by `gcce` (`cce` ignores it, and a run prints a warning); see section 16 for when it is required, and `drop_unpolarized_density_matrix` for the part that is subtracted. |
-| `coherence_transfer_pathways` | array of rows | all pathways | `gcce` with a custom pulse sequence only (otherwise an error): the coherence transfer pathways to calculate, with one entry for each pulse, for example `[["+", "0", "-"]]` for a stimulated echo. See section 8, "Selecting pathways". |
-| `drop_unpolarized_density_matrix` | bool | `true` | `gcce` only: subtract the unpolarized part of the central-spin state, Tr(ρ_S)/(2S+1)·1. See "The unpolarized part of the density matrix" below. |
+| `coherence_transfer_pathways` | array of rows | all pathways | `cce` and `gcce` with a custom pulse sequence only (otherwise an error): the coherence transfer pathways to calculate, with one entry for each pulse, for example `[["+", "0", "-"]]` for a stimulated echo. See section 8, "Selecting pathways". |
+| `drop_unpolarized_density_matrix` | bool | `true` | `gcce`, and `cce` with a custom pulse sequence: subtract the unpolarized part of the central-spin state, Tr(ρ_S)/(2S+1)·1. See "The unpolarized part of the density matrix" below. |
 | `frame` | `"eigen"` or `"zeeman"` | `"eigen"` | Basis in which the matrices and operator names of `density_matrix` and `detection_operator` are read. `"zeeman"`: index i is \|m_S = S − i⟩. (The names `"S+"`, `"S-"`, `"Sx"`, and `"Sy"` of `detection_operator` keep only their resonant part, see below.) `"eigen"`: eigenbasis of the central-spin Hamiltonian at each orientation, in descending energy (index i is level m−1−i, ground state bottom-right). Level indices (`transition`, `detection_operator = [i, j]`) name energy levels in both frames, and `"thermal"` does not depend on the frame. For an electron whose eigenstates are its Zeeman states, both frames are identical. For averages over orientations, see "`frame` and orientation averages" below. |
 | `weight_tolerance` | float in [0, 1) | `1e-9` | Allowed deviation from 1 of the sum of the weights of a `position` distribution or of group-centroid sites; weights within tolerance are renormalized (a message is printed if the change exceeds rounding), otherwise it is an error. |
 | `max_spherical_tensor_rank` | non-negative integer | `0` | Highest rank k of the spherical/Stevens tensor terms (section 15) included in the Hamiltonian. Applies to the central spin **and the bath spins**. With the default 0, rank-2/4/6 coefficients are ignored. |
@@ -547,13 +547,15 @@ amplitude (section 13) use the same rule.
   nucleus as central spin (`identity = "1H"`), hyperpolarized nuclei, or a
   simulation of polarization transfer. With three electrons 28 to 38 Å away, the
   part was 1.1% of the amplitude of a stimulated echo at 50 K.
-- A run **prints a warning** (once) if the key is `true`, the sequence has two or more
+- A run of `gcce` or `cce` **prints a warning** (once) if the key is `true`, the sequence has two or more
   π/2 pulses, `conditions.temperature` is set, and an active bath spin has a Zeeman
   frequency above 1% of that of the central spin (0.15% for protons and an
   electron). The 1% is a choice, not a derived limit.
 
-`cce`, `appa`, and `lce` have no central-spin density matrix, so the key does not
-change their signals. A run prints a warning if the key is `false`, or if
+`cce` uses the key for the weights of the coherence transfer pathways of a custom pulse
+sequence (section 8), whose initial state is the thermal one. For named sequences, `cce`,
+`appa`, and `lce` have no central-spin density matrix, so the key does not
+change their signals. A run prints a warning if the key is `false` and has no effect, or if
 `detection_operator` or `density_matrix` is set, with one of these methods.
 
 ### Matrix elements of `detection_operator`
@@ -563,7 +565,7 @@ the central spin is a product over independent bath spins. `gcce` therefore writ
 as D = Σ_ij D_ij |v_i⟩⟨v_j| in the energy levels v_i of the bare central spin at each
 orientation, makes one expansion for each element with D_ij ≠ 0, and sums the
 signals before the average over orientations. This section describes the named pulse
-sequences. For custom sequences, `gcce` makes one expansion for each coherence transfer
+sequences. For custom sequences, `gcce` and `cce` make one expansion for each coherence transfer
 pathway, which ends in one element (section 8, "Coherence transfer pathways").
 
 - `[i, j]`, and `"S+"` or `"S-"` with S = 1/2 in the eigen frame, have one element.
@@ -782,7 +784,7 @@ polarized central-spin state that is diagonal in the eigenbasis (such as the
 thermal state), and `mean_fields = false`. The other named sequences are echoes, which refocus this phase and
 do not depend on the frame.
 
-### Custom sequences (`gcce` only)
+### Custom sequences (`cce` and `gcce`)
 
 An array of steps, each an array:
 
@@ -794,7 +796,7 @@ An array of steps, each an array:
 | `["delay", n]` | Fixed delay of n time steps of the current τ segment's increment (n < 0: the inverse). |
 | `["delay", n, k]` | n steps of `tau_increments[k]` (k ≥ 0). |
 | `["delay2", n]`, `["delay2", n, k]` | The same with `tau2_increments`. |
-| `["detect"]` | Adds Tr[ρ U† D U] (D = `detection_operator`) at this point; several `detect` steps add up. |
+| `["detect"]` | Adds Tr[ρ U† D U] (D = `detection_operator`; for `cce`, \|v_j⟩⟨v_i\| of `transition = [i, j]`) at this point; several `detect` steps add up. |
 
 Unlike the named sequences, a custom sequence has **no implicit initial
 π/2 pulse**. The signal is not normalized; section 13 explains how to divide
@@ -823,15 +825,40 @@ refocuses the phase of the frame, but differs slightly from the named echo,
 whose pulses are fixed in the lab frame, through the non-secular terms; with
 `rotating_frame_frequency = 0` the two are the same.
 
+**Custom sequences with `cce`** need `conditions.temperature`, since the polarization of the
+central spin gives the weights of the pathways below.
+
+- The initial state is the thermal one, and the signal is the coherence of `transition`, as for the
+  named sequences. `density_matrix`, `detection_operator`, and `frame` are not used.
+- The bath part of each pathway is the product of the bath propagators of its ket and its bra. The
+  amplitude of the pathway and the phase of the central spin in the rotating frame are the same for all
+  clusters, and multiply the finished expansion.
+- A custom FID, Hahn echo, or refocused echo equals the named one.
+- `cce` neglects that the bath mixes the levels of the central spin, so no part of the signal is
+  dropped, and there is no estimate of a dropped part. For a stimulated echo of three protons at
+  1.2 T and S = 1/2, the signals of `cce` and `gcce` differ by about 1e-3 of the zero-delay amplitude.
+- **For S > 1/2, the difference can be larger.** `cce` assumes that the levels are states of m_S, and a
+  zero-field splitting D that is tilted against the field mixes them. A stimulated echo depends on this much
+  more than a Hahn echo. Largest difference between `cce` and `gcce`, relative to the zero-delay amplitude,
+  for S = 1 and three protons at 3.4 T:
+
+  | D | Stimulated echo | `"hahn"` |
+  |---|---|---|
+  | 600 MHz, tilted | 1.4e-2 | 1.4e-5 |
+  | 150 MHz, tilted | 3.6e-3 | 3.7e-6 |
+  | 600 MHz, along the field | 1.5e-4 | 5.9e-7 |
+
+  Use `gcce` for custom sequences if D is tilted and not small compared with the Zeeman frequency.
+
 #### Coherence transfer pathways
 
 After each pulse, the central spin is in one element |v_k⟩⟨v_b| of its density matrix:
 a coherence (k ≠ b) or a population (k = b) of the energy levels. A pathway names this
 element after every pulse, and ends at one `detect` step with one matrix element
 D_bk |v_b⟩⟨v_k| of `detection_operator`. The cluster correlation expansion is a product,
-which holds for one pathway at one time, but not for a sum. `gcce` therefore makes **one
-expansion for each pathway and `detect` step** of a custom sequence, and sums the raw
-signals before the average over orientations. In every cluster, the ket and the bra of
+which holds for one pathway at one time, but not for a sum. `gcce` and `cce` therefore make **one
+expansion for each pathway and `detect` step** of a custom sequence, and sum the raw
+signals before the average over orientations. In every cluster of `gcce`, the ket and the bra of
 the density matrix are propagated separately, and are projected onto the two levels of
 the pathway after each pulse.
 
@@ -857,7 +884,7 @@ the pathway after each pulse.
   undefined. This is exact unless the bath mixes the levels of the central spin during a delay.
   This also applies to sequences with one pathway, so a custom Hahn echo can differ slightly from
   `"hahn"` (3e-7 of the zero-delay amplitude or less for three protons at 2.8 to 3.8 Å).
-- **Estimated size of the dropped part.** For each cluster of size 1, the sum of the pathways is
+- **Estimated size of the dropped part** (`gcce` only). For each cluster of size 1, the sum of the pathways is
   compared with the signal of the whole sequence. The largest difference, over all time points,
   orientations, instances, and structures, is saved in `clue_manifest.toml`, and a run (also one
   that loads the signals) prints a warning if it exceeds 1e-3 of the zero-delay amplitude of the
@@ -895,7 +922,8 @@ allowed after this pulse. The signal is the sum of all pathways that match at le
   and the upper level u, `"-"` is |v_l⟩⟨v_u| and `"+"` is |v_u⟩⟨v_l|. For `frame = "zeeman"` and a central
   spin that precesses in the opposite sense to an electron (section 5), they are exchanged. A row
   for `"S+"` therefore ends in `"-"`. `detection_operator = [i, j]` detects the element `[j, i]`, so a row
-  for `[1, 0]` ends in `[0, 1]`.
+  for `[1, 0]` ends in `[0, 1]`. In `cce`, which has no `frame`, `"-"` is always |v_l⟩⟨v_u|; a row ends in
+  `"-"` for `transition = [0, 1]`, and in `"+"` for `[1, 0]`.
 - **Several `detect` steps.** A row applies to every `detect` step with as many pulses before it as the
   row has entries. Each step needs a row; to leave a step out, delete its `["detect"]`. The signals of
   the steps are added, so separate signals need separate runs. A step before the first pulse
@@ -944,7 +972,7 @@ allowed after this pulse. The signal is the sum of all pathways that match at le
 
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
-| `method` | string (case insensitive) | **required** | `"cce"`: CCE with the Hamiltonian block-diagonal in the central spin's levels (W. Yang and R.-B. Liu, Phys. Rev. B 78, 085315 (2008); Phys. Rev. B 79, 115320 (2009)). `"gcce"`: generalized CCE with the central spin included in every cluster Hamiltonian; needed for custom sequences, `free_evolution`, and non-secular central-spin terms. `"appa"`: analytic pair approximation of the Hahn echo (Witzel–Das Sarma pair formula). `"lce"`: second-order 2-spin linked-cluster expansion of the Hahn echo. |
+| `method` | string (case insensitive) | **required** | `"cce"`: CCE with the Hamiltonian block-diagonal in the central spin's levels (W. Yang and R.-B. Liu, Phys. Rev. B 78, 085315 (2008); Phys. Rev. B 79, 115320 (2009)). `"gcce"`: generalized CCE with the central spin included in every cluster Hamiltonian; needed for `free_evolution`, other initial states and detection operators, and non-secular central-spin terms. `"appa"`: analytic pair approximation of the Hahn echo (Witzel–Das Sarma pair formula). `"lce"`: second-order 2-spin linked-cluster expansion of the Hahn echo. |
 | `max_cluster_size` | positive integer | **required** | Truncation order: the largest number of partition blocks (section 10) in a cluster; also the size of the local clusters of local CCE (section 10). With the default `partitioning = "singles"`, this is the number of bath spins. At most 2 for `appa` and `lce`. |
 | `ensemble` | bool | `false` | `true`: ensemble (thermal or T = ∞) bath state in every cluster. `false`: the bath state is a product of single-spin eigenstates sampled once per instance (with `run.number_runs` instances). For `gcce` see section 16. |
 | `mean_fields` | bool | `false` | Adds the mean field of the sampled states of the spins outside each cluster. Not implemented with `ensemble = true` (error). |
@@ -1132,7 +1160,8 @@ marked "always" are written whenever the output is saved):
 Tr[ρ U† D U] of the central spin and its bath, not divided by the first point.
 With `conditions.temperature`, `cce` signals have the **same scale**: at each
 orientation, the signals of all orders, which start at 1, are multiplied by the
-zero-delay amplitude a below. Both are small, about 0.008 at 1.2 T and 50 K for
+zero-delay amplitude a below (for a custom sequence, those of each pathway by the
+amplitude and the phase of the pathway). Both are small, about 0.008 at 1.2 T and 50 K for
 S = 1/2, and can be negative, for example for an FID. The orientations of an
 average therefore count with their polarization, and for `gcce` also with their
 matrix element of `detection_operator`. `cce` without a temperature, `appa`, and
@@ -1141,7 +1170,9 @@ the grid.
 
 For `cce`, a is in `signal.csv` and `sans_spin_signals.csv`, but not in
 `cluster_signals`, `auxiliary_signals`, and `methyl_partitions`, whose empty
-cluster starts at 1. For `gcce`, the empty cluster holds it in these files.
+cluster starts at 1. The exception is `methyl_partitions/bath.csv` of a custom sequence,
+also of one with a single pathway: it is the sum of the pathways with their amplitudes, and starts
+at a, apart from the decay during fixed delays. For `gcce`, the empty cluster holds it in these files.
 
 **Several matrix elements of `detection_operator`** (`gcce`; section 5). If more
 than one expansion is made at an orientation, `auxiliary_signals/` and `cluster_signals/`
@@ -1183,15 +1214,16 @@ If a of the averaged signal counts as zero, the signal is saved as it is and a
 warning is printed. Such a signal cannot be normalized. For `gcce`, it is
 zero if the central spin has no signal without a bath at any time (section 5, "Matrix elements of
 `detection_operator`"). For `cce`
-with a temperature, all signals are then zero, for example with
-`magnetic_field = 0`, where the two levels of `transition` have equal populations.
+with a temperature and a named sequence, all signals are then zero, for example with
+`magnetic_field = 0`, where the two levels of `transition` have equal populations. In a custom
+sequence, the pathways can also cancel at zero delay, as for π/2 – τ – π/2 – detect.
 Without `conditions.temperature`, `cce` signals start at 1, but the bath is then at
 infinite temperature as well.
 
 | `method` | ρ_S | D |
 |----------|-----|---|
 | `gcce` | `density_matrix`; if it is not set, the thermal state exp(−βH_S)/Z of the bare central spin. Without its unpolarized part if `drop_unpolarized_density_matrix = true` | `detection_operator` |
-| `cce` with `conditions.temperature` | exp(−βH_S)/Z (`density_matrix` is not used) | \|v_j⟩⟨v_i\| for `transition = [i, j]` (`detection_operator` is not used) |
+| `cce` with `conditions.temperature` | exp(−βH_S)/Z (`density_matrix` is not used); for the pathways of a custom sequence, without its unpolarized part if `drop_unpolarized_density_matrix = true` | \|v_j⟩⟨v_i\| for `transition = [i, j]` (`detection_operator` is not used) |
 | `cce` without a temperature, `appa`, `lce` | — | — (a = 1) |
 
 For `gcce` with `ensemble = true` and no `density_matrix`, the hyperfine
@@ -1431,13 +1463,13 @@ a run); all problems are reported together.
   - Each row must have as many entries as there are pulses before one of the `detect` steps, and
     each `detect` step needs such a row.
   - The pulses must be able to complete each row, for some initial state, to an element
-    that `detection_operator` detects. For a matrix or `"Sz"` in the Zeeman frame, whose elements
+    that `detection_operator` detects, or for `cce`, to the coherence of `transition`. For a matrix or `"Sz"` in the Zeeman frame, whose elements
     depend on the orientation, any last element is accepted.
 - `appa` and `lce`: multiplicity must be 2, `conditions.temperature` must
   not be set, `max_cluster_size` ≤ 2, `partitioning` must be `"singles"`;
   only `sequence = "hahn"` (or `"cp-1"`) is supported.
-- `cce`: `sequence = "free_evolution"` and custom sequences are not
-  supported; use `gcce`.
+- `cce`: `sequence = "free_evolution"` is not supported; use `gcce`. A custom
+  sequence requires `conditions.temperature`.
 - `mean_fields = true` with `ensemble = true` is an error.
 - `conditions.rotating_frame_frequency` must be finite and ≥ 0.
 - `conditions.temperature` must be finite and > 0, for every method. Leave it
